@@ -20,6 +20,7 @@ MAX_MODULES=16384
 MAX_OUTPUTS=16384
 MAX_CODE=4*1024*1024
 MAX_EDGES=131072
+INTEGRATED_XCSS = 'web/vendor/xcss'
 
 
 def retain(stage,path,contents):
@@ -120,8 +121,10 @@ def vendor_inventory(root):
 
 
 class Packages:
-    def __init__(self,root):
+    def __init__(self,root,source_root,source_revision):
         self.root=root
+        self.source_root=source_root
+        self.source_revision=source_revision
         lock=sbom.load(root/'package-lock.json') if (root/'package-lock.json').exists() else {'lockfileVersion':3,'packages':{}}
         if lock.get('lockfileVersion')!=3 or not isinstance(lock.get('packages'),dict):
             raise ValueError('runtime npm graph requires the exact current lock format')
@@ -157,20 +160,23 @@ class Packages:
         return npm
 
     def git_vendor(self,path,source):
-        """Bind CSR startup inputs to the reviewed snapshot in this checkout."""
+        """Bind vendored inputs to the exact reviewed files in this checkout."""
         sbom.fields(source,['format','package','version','origin','base_revision','source_directory','files'])
         revision=source['base_revision']
+        integrated=self.root/path==self.source_root/INTEGRATED_XCSS
+        package_name,source_directory=('@xcss/web','web') if integrated else ('xcss-web','web/xcss-web')
         if (type(source['format'])is not int or source['format']!=1
                 or source['origin']!='https://github.com/isarmg/xcss'
-                or source['package']!='xcss-web' or source['source_directory']!='web/xcss-web'
+                or source['package']!=package_name or source['source_directory']!=source_directory
                 or not isinstance(revision,str) or not re.fullmatch('[0-9a-f]{40}',revision)):
             raise ValueError('runtime Git vendor differs from the current xcss source contract')
         sbom.text(source['version'])
         if not isinstance(source['files'],dict) or not 1<=len(source['files'])<=MAX_MODULES:
             raise ValueError('runtime Git vendor requires a bounded exact source inventory')
         expected={sbom.relative(name):sbom.sha(value) for name,value in source['files'].items()}
-        if not {'Cargo.toml','LICENSE'}<=expected.keys():
-            raise ValueError('runtime Git vendor lacks its package identity or original license')
+        marker='web-fonts/provenance.json' if integrated else 'Cargo.toml'
+        if not {'LICENSE',marker}<=expected.keys():
+            raise ValueError('runtime Git vendor lacks its provenance or original license')
         actual=vendor_inventory(self.root/path);actual.pop('SOURCE.json',None)
         if actual!=expected:
             raise ValueError('runtime Git vendor differs from its exact source inventory')
@@ -181,14 +187,22 @@ class Packages:
             raise ValueError('runtime source snapshots exceed their aggregate bound')
         if any(hashlib.sha256(content).hexdigest()!=expected[name] for name,content in files.items()):
             raise ValueError('runtime source snapshot changed while reading')
-        package=tomllib.loads(files['Cargo.toml'].decode())['package']
-        if package.get('name')!=source['package'] or package.get('version')!=source['version']:
-            raise ValueError('runtime vendor identity differs from the imported crate')
-        package={key:sbom.text(package[key]) for key in ('name','version','license')}
+        if integrated:
+            if not isinstance(self.source_revision,str) or not re.fullmatch('[0-9a-f]{40}',self.source_revision):
+                raise ValueError('integrated XCSS requires the exact product source revision')
+            package={'name':package_name,'version':source['version'],'license':'Apache-2.0'}
+            source_url=f'https://github.com/isarmg/xszs/tree/{self.source_revision}/{INTEGRATED_XCSS}'
+            kind='integrated'
+        else:
+            package=tomllib.loads(files['Cargo.toml'].decode())['package']
+            if package.get('name')!=source['package'] or package.get('version')!=source['version']:
+                raise ValueError('runtime vendor identity differs from the imported crate')
+            package={key:sbom.text(package[key]) for key in ('name','version','license')}
+            source_url=source['origin']+'/tree/'+revision+'/'+source_directory
+            kind='git'
         inventory=json.dumps(expected,sort_keys=True,separators=(',',':')).encode()
-        source_url=source['origin']+'/tree/'+revision+'/'+source['source_directory']
         self.vendors[path]={**package,'archive_files':{name:name for name in files}}
-        self.loaded[path]={'package':package,'files':files,'kind':'git',
+        self.loaded[path]={'package':package,'files':files,'kind':kind,
                           'source':{'url':source_url,'sha256':hashlib.sha256(inventory).hexdigest()}}
         return self.vendors[path]
 
@@ -272,14 +286,15 @@ class Packages:
                 candidates.append(path)
         if len(candidates)>1:raise ValueError('font inputs have ambiguous vendored source owners')
         if candidates:
-            owner=candidates[0];self.archive(owner)
+            owner=candidates[0];archive=self.archive(owner)
             mapping=self.vendors[owner]['archive_files']
-            original='dist/web-fonts/provenance.json'
+            directory='web-fonts' if archive.get('kind')=='integrated' else 'dist/web-fonts'
+            original=directory+'/provenance.json'
             matches=[name for name,value in mapping.items() if value==original]
             if len(matches)!=1:raise ValueError('vendored font provenance requires one original archive input')
-            return owner,(self.root/owner/matches[0]).parent
+            return owner,(self.root/owner/matches[0]).parent,directory
         owner='node_modules/@xcss/web';self.archive(owner)
-        return owner,self.root/owner/'dist/web-fonts'
+        return owner,self.root/owner/'dist/web-fonts','dist/web-fonts'
 
 
 def original_notices(package,stage,name):
@@ -309,8 +324,8 @@ def unique_fields(pairs):
     return result
 
 
-def rendered_components(source_root,root,stage,data,recorded,target_files):
-    packages=Packages(root);owners={};sources={};outputs={};aliases={}
+def rendered_components(source_root,root,stage,data,recorded,target_files,source_revision):
+    packages=Packages(root,source_root,source_revision);owners={};sources={};outputs={};aliases={}
     if not isinstance(data['modules'],list) or not 1<=len(data['modules'])<=MAX_MODULES:
         raise ValueError('rendered module graph is empty or exceeds its bound')
     covered_outputs=set();edge_count=0
@@ -418,6 +433,12 @@ def generate(source_root,stage,metadata,binary):
     compiled_hashes=set(compiled_files.values())
     if recorded!=compiled_files or any('size' in item and item['size']!=(distribution/item['path']).stat().st_size for item in compiled['files']):
         raise ValueError('rendered Web output is not present in the actual compiled Server')
+    integrated=source_root/INTEGRATED_XCSS/'SOURCE.json'
+    if integrated.is_relative_to(root) and integrated.is_file():
+        vendor_receipt='assets/vendor-sources.json'
+        vendor_key=integrated.relative_to(root).as_posix()
+        if vendor_receipt not in recorded or sbom.load(distribution/vendor_receipt).get(vendor_key)!=sbom.load(integrated):
+            raise ValueError('integrated XCSS source inventory differs from the actual compiled Server')
     if any(name.endswith('.wasm') for name in recorded):
         if 'rust' not in data:
             raise ValueError('compiled WASM has no actual Rust runtime graph receipt')
@@ -432,10 +453,11 @@ def generate(source_root,stage,metadata,binary):
     elif 'rust' in data:
         raise ValueError('Rust runtime receipt has no actual WASM output')
     target={'path':sbom.relative(binary),'sha256':sbom.digest(stage/binary),'archive_entry':None}
-    components,packages=rendered_components(source_root,root,stage,data,recorded,lambda names:[target])
-    sdk_owner,font_directory=packages.sdk_fonts()
+    source_revision=sbom.load(stage/'share/contracts/install.json')['identity']['source_revision']
+    components,packages=rendered_components(source_root,root,stage,data,recorded,lambda names:[target],source_revision)
+    sdk_owner,font_directory,source_font_directory=packages.sdk_fonts()
     sdk=packages.archive(sdk_owner)
-    provenance_raw=sdk['files']['dist/web-fonts/provenance.json']
+    provenance_raw=sdk['files'][source_font_directory+'/provenance.json']
     provenance=json.loads(provenance_raw,object_pairs_hook=unique_fields)
     provenance_path=font_directory/'provenance.json'
     if sbom.digest(provenance_path)!=hashlib.sha256(provenance_raw).hexdigest():
@@ -444,7 +466,7 @@ def generate(source_root,stage,metadata,binary):
     font_files=[]
     for name,expected in provenance['assets'].items():
         if not name.endswith('.woff2'):continue
-        original=sdk['files']['dist/web-fonts/'+name]
+        original=sdk['files'][source_font_directory+'/'+name]
         if hashlib.sha256(original).hexdigest()!=expected or expected not in compiled_hashes:
             raise ValueError('current complete font differs from its original source or compiled resource')
         path=font_directory/name
@@ -452,7 +474,7 @@ def generate(source_root,stage,metadata,binary):
         font_files.append({'path':path.relative_to(source_root).as_posix(),'sha256':expected})
     licenses=[]
     for name in ('OFL.txt','CJK-LICENSE.txt','NORMAL-LICENSE.txt'):
-        content=sdk['files']['dist/web-fonts/'+name]
+        content=sdk['files'][source_font_directory+'/'+name]
         if hashlib.sha256(content).hexdigest()!=provenance['assets'][name]:raise ValueError('font license differs from its provenance')
         path='share/licenses/frontend/maple-font/'+name;destination=retain(stage,path,content)
         licenses.append({'name':'SIL Open Font License 1.1','path':path,'sha256':sbom.digest(destination)})

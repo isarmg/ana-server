@@ -266,7 +266,7 @@ def load_adapter(path, revision):
     installer = source / 'tools/install'
     harness = Path(__file__).resolve(strict=True)
     require(harness == installer / 'tests/installed_lifecycle.py'
-            and Path(checkout_git(installer, 'rev-parse', '--show-toplevel').decode().strip()) == source,
+            and Path(checkout_git(source, '-C', 'tools/install', 'rev-parse', '--show-toplevel').decode().strip()) == source,
             'Harness must run from the installer bundled in the candidate source checkout')
     require(checkout_git(source, 'ls-files', '--error-unmatch', '--',
                          path.relative_to(source).as_posix(),

@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -157,6 +158,34 @@ class PackageBoundaryTests(unittest.TestCase):
         self.assertNotIn("github.com/isarmg/xssi",text)
         self.assertNotIn('"verify-release"',text)
         self.assertNotIn('"release-identity"',text)
+
+    def test_integrated_xcss_receipt_binds_checkout_revision_and_real_font_paths(self):
+        root = SCRIPT.resolve().parents[1]
+        path = root / "tools/install/scripts/frontend_receipt.py"
+        spec = importlib.util.spec_from_file_location("frontend_receipt", path)
+        frontend = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", [str(path.parent), *sys.path]):
+            spec.loader.exec_module(frontend)
+
+        web = root / "web"
+        vendor = web / "vendor/xcss"
+        revision = "b" * 40
+        packages = frontend.Packages(web, root, revision)
+        owner, directory, font_sources = packages.sdk_fonts()
+        self.assertEqual((owner, directory, font_sources),
+                         ("vendor/xcss", vendor / "web-fonts", "web-fonts"))
+        archive = packages.archive(owner)
+        self.assertEqual(archive["package"]["name"], "@xcss/web")
+        self.assertEqual(archive["package"]["license"], "Apache-2.0")
+        self.assertEqual(archive["files"]["LICENSE"], (vendor / "LICENSE").read_bytes())
+        source = json.loads((vendor / "SOURCE.json").read_text())
+        self.assertEqual(archive["source"]["url"],
+                         f"https://github.com/isarmg/xszs/tree/{revision}/web/vendor/xcss")
+        for filename in ("provenance.json", "CJK-LICENSE.txt", "MapleMonoFull-Regular.woff2"):
+            key = f"{font_sources}/{filename}"
+            self.assertEqual(hashlib.sha256(archive["files"][key]).hexdigest(), source["files"][key])
+        with self.assertRaisesRegex(ValueError, "source contract"):
+            packages.git_vendor(owner, {**source, "package": "xcss-web"})
 
     def test_ana_upgrade_uses_publication_repository_and_product_archive_name(self):
         path = SCRIPT.parents[1] / "tools/install/scripts/upgrade.py"
