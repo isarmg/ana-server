@@ -25,7 +25,7 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            data_dir: Some(PathBuf::from("/opt/isarmg/xszs/state")),
+            data_dir: Some(PathBuf::from("/opt/isarmg/ana-server/state")),
             storage_dir: None,
             log_level: "info".into(),
             bind: DEFAULT_BIND.parse().expect("valid default bind"),
@@ -76,7 +76,7 @@ pub(crate) fn current_rules(source_bound: bool) -> serde_json::Value {
     ]);
     rules.extend([
         json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[storage_path_spec()],"protected":xcss::server_layout::ROOT_RESERVED_DIRECTORIES}}),
-        json!({"kind":"path-relation","fields":[],"arguments":{"parent":data_path_spec(),"child":storage_path_spec(),"allow_child_subtree":true,"forbidden_child_first_component_prefixes":["xszs.sqlite3","secrets.json",".state-"]}}),
+        json!({"kind":"path-relation","fields":[],"arguments":{"parent":data_path_spec(),"child":storage_path_spec(),"allow_child_subtree":true,"forbidden_child_first_component_prefixes":["ana-server.sqlite3",".state-"]}}),
     ]);
     json!(rules)
 }

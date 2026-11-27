@@ -1,26 +1,13 @@
 #[test]
-fn embedded_xcss_revision_matches_every_locked_xcss_package() {
-    let revision = env!("XCSS_REVISION");
+fn embedded_xcss_revision_describes_the_local_import() {
+    let imported = include_str!("../../server-foundation/IMPORT_REVISION").trim();
+    assert_eq!(env!("XCSS_REVISION"), imported);
+    assert_eq!(imported.len(), 40);
     let lockfile = include_str!("../../../Cargo.lock");
-    let sources = lockfile
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("source = \"git+https://github.com/isarmg/xcss.git?rev="))
-        .collect::<Vec<_>>();
-    if sources.is_empty() {
-        #[cfg(debug_assertions)]
-        {
-            assert_eq!(revision, "unbound");
-            return;
-        }
-        #[cfg(not(debug_assertions))]
-        panic!("release builds cannot use an unbound foundation");
-    }
-    assert_eq!(revision.len(), 40);
-    assert!(!sources.is_empty());
-    assert!(
-        sources
-            .iter()
-            .all(|source| { source.contains(&format!("?rev={revision}#{revision}\"")) })
-    );
+    let packages: Vec<_> = lockfile
+        .split("[[package]]")
+        .filter(|entry| entry.lines().any(|line| line == "name = \"xcss\""))
+        .collect();
+    assert_eq!(packages.len(), 1);
+    assert!(!packages[0].lines().any(|line| line.starts_with("source =")));
 }

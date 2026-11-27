@@ -1,9 +1,10 @@
-# XSZS 发行包
+# ana-server 安装与首次运行
 
-本包运行主体为 Linux x86_64 GNU `xszs`，业务代码与管理 Web 嵌入同一可执行文件。运行入口为 `bin/xszs --root ROOT`，必须使用已完成安装的物理绝对目录，不能仅复制程序后让它自动建立管理员或数据库。
+发行包适用于 Linux x86_64 GNU。管理界面与业务程序都在 `bin/ana-server` 中，安装及离线维护工具随包提供。
 
-执行前核对外层归档 SHA-256、`share/package.json`、`share/package.sha256` 和包内文件清单。载荷含当前配置/数据材料、独立辅助程序、原始许可证、SBOM 及统一服务模板，来源由本次源码和构建记录绑定；不要求发行签名私钥或公钥。
+1. 核对归档 SHA-256、包内 `share/package.json`、`share/package.sha256` 和完整载荷清单。
+2. 解包后运行 `./install.sh --help` 查看参数。首次安装使用独立的 ROOT，默认目录为 `/opt/isarmg/ana-server`。
+3. 安装时创建初始管理员。核对配置后运行 `systemctl start ana-server.service`，再访问 HTTPS 地址的 `/admin` 页面。
+4. 在管理页面创建备份账号，然后在手机端登录并验证首次上传。
 
-安装、只读维护及升级入口由公开 [XSSI](https://github.com/isarmg/xssi)实现，完整使用说明在工具仓库。安装不自动启动或启用服务；确认配置后由管理员手动启动。默认工具安装根为 `/opt/isarmg/xszs`。私有数据库和密钥属于同一保留集，媒体或业务文件按实际配置路径保存，ROOT/logs 与 ROOT/run 留在安装根。
-
-升级只接受满足目标当前契约的数据，先下载与摘要核验，再停写、备份、检查、替换、启动和验收；失败恢复操作前完整环境。卸载和删除数据由操作者处理。
+数据库与媒体默认存放在 ROOT/state。日志与运行文件分别存放在 ROOT/logs 和 ROOT/run。新版使用全新的应用和数据库身份，部署时请使用新实例目录。

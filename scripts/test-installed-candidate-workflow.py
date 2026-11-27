@@ -2,7 +2,6 @@
 """Source gates for real candidate packaging, separate from installed tests."""
 import importlib.util
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,8 +18,8 @@ class CandidateWorkflow(unittest.TestCase):
         self.assertNotIn('    needs:', INSTALLED)
         self.assertNotIn('needs: source', INSTALLED)
         for command in ('cargo fmt --all -- --check',
-                        'cargo check --workspace --locked',
                         'cargo clippy --workspace --all-targets --locked -- -D warnings',
+                        'cargo clippy --manifest-path tools/install/Cargo.toml --all-targets --locked -- -D warnings',
                         'cargo test --workspace --locked',
                         'npx playwright install --with-deps chromium firefox',
                         'node tests/browser-acceptance.mjs',
@@ -29,14 +28,15 @@ class CandidateWorkflow(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn(command, SOURCE)
 
-    def test_one_real_release_build_feeds_pinned_producer_and_shared_lifecycle(self):
+    def test_one_real_release_build_feeds_bundled_producer_and_lifecycle(self):
         self.assertEqual(INSTALLED.count('tools/web-build/Cargo.toml -- server --product-root . --config'), 1)
         self.assertIn('--mode release --source-revision "$GITHUB_SHA"', INSTALLED)
         self.assertIn('XSSI_BUILD_METADATA_DIR: ${{ runner.temp }}/install-metadata', INSTALLED)
         self.assertIn('XSSI_FRONTEND_METADATA_FILE: ${{ runner.temp }}/install-metadata/frontend.json', INSTALLED)
         self.assertIn('scripts/package-installed-candidate.sh', INSTALLED)
-        self.assertIn('"$CARGO_TARGET_DIR/$SERVER_TARGET/release/xszs"', INSTALLED)
-        self.assertIn('git -C "$installer" fetch --quiet --depth=1 origin "$revision"', INSTALLED)
+        self.assertIn('"$CARGO_TARGET_DIR/$SERVER_TARGET/release/ana-server"', INSTALLED)
+        self.assertIn('installer="$GITHUB_WORKSPACE/tools/install"', INSTALLED)
+        self.assertNotIn('https://github.com/isarmg/xssi.git', INSTALLED)
         self.assertIn('python3 -I -B "$installer/tests/installed_lifecycle.py"', INSTALLED)
         self.assertIn('--adapter "$GITHUB_WORKSPACE/scripts/installed-lifecycle-adapter.py" "${candidates[0]}" "$GITHUB_SHA"', INSTALLED)
         self.assertIn('sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT"', INSTALLED)
@@ -49,9 +49,9 @@ class CandidateWorkflow(unittest.TestCase):
             self.assertIn("'Cargo.lock'", lane)
             self.assertIn("'tools/web-build/Cargo.lock'", lane)
             self.assertIn("'web/rust-web.toml'", lane)
-            self.assertIn("'config/xssi.lock'", lane)
+            self.assertIn("'tools/install/Cargo.lock'", lane)
             self.assertIn('fingerprint', lane)
-            self.assertIn('cargo clean --package xszs', lane)
+            self.assertIn('cargo clean --package ana-server', lane)
             self.assertNotIn('restore-keys:', lane)
             self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", lane)
             self.assertIn('steps.' + cache + '.outputs.cache-primary-key', lane)
@@ -86,44 +86,45 @@ class CandidateWorkflow(unittest.TestCase):
                     self.assertNotEqual(subprocess.run(command, cwd=root, capture_output=True).returncode, 0)
 
     def test_original_notices_are_shared_without_changing_bytes(self):
-        spec = importlib.util.spec_from_file_location('release', ROOT / 'scripts/package-server-release.py')
+        spec = importlib.util.spec_from_file_location(
+            'candidate', ROOT / 'tools/install/scripts/package-installed-candidate.py',
+        )
         release = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(release)
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory)
-            release.stage_original_notices(destination)
+            release.stage_notices(ROOT, destination)
             self.assertEqual((destination / 'LICENSE').read_bytes(), (ROOT / 'LICENSE').read_bytes())
-            self.assertEqual([path.name for path in destination.iterdir()], ['LICENSE'])
-        self.assertIn('stage_original_notices(stage/"share",source=source)',
+            self.assertEqual((destination / 'XCSS-LICENSE-APACHE').read_bytes(),
+                             (ROOT / 'crates/server-foundation/LICENSE').read_bytes())
+            self.assertEqual((destination / 'XCSC-LICENSE-APACHE').read_bytes(),
+                             (ROOT / 'tools/install/foundation/LICENSE').read_bytes())
+        self.assertIn('scripts/package-installed-candidate.sh',
                       (ROOT / 'scripts/package-server-release.py').read_text())
 
-    def test_caller_rejects_wrong_or_dirty_installer_before_execution(self):
+    def test_producer_rejects_foreign_or_dirty_installer(self):
+        spec = importlib.util.spec_from_file_location(
+            'candidate', ROOT / 'tools/install/scripts/package-installed-candidate.py',
+        )
+        candidate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(candidate)
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source = root / 'source'
-            (source / 'scripts').mkdir(parents=True)
-            (source / 'config').mkdir()
-            caller = source / 'scripts/package-installed-candidate.sh'
-            shutil.copyfile(ROOT / 'scripts/package-installed-candidate.sh', caller)
-            installer = root / 'installer'
-            (installer / 'scripts').mkdir(parents=True)
-            marker = root / 'producer-was-executed'
-            producer = installer / 'scripts/package-installed-candidate.py'
-            producer.write_text('from pathlib import Path\nPath(' + repr(str(marker)) + ').touch()\n')
-            subprocess.run(['git', 'init', '--quiet', str(installer)], check=True)
-            subprocess.run(['git', '-C', str(installer), 'add', '.'], check=True)
-            subprocess.run(['git', '-C', str(installer), '-c', 'user.name=Fixture', '-c',
-                            'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Owned source gate fixture'], check=True)
-            revision = subprocess.check_output(['git', '-C', str(installer), 'rev-parse', 'HEAD'], text=True).strip()
-            lock = source / 'config/xssi.lock'
-            args = ['bash', str(caller), str(root / 'binary'), str(root / 'metadata'), str(installer), str(root / 'output')]
-            lock.write_text('git_rev=' + 'a' * 40 + '\n')
-            self.assertNotEqual(subprocess.run(args, capture_output=True).returncode, 0)
-            self.assertFalse(marker.exists())
-            lock.write_text('git_rev=' + revision + '\n')
-            producer.write_text(producer.read_text() + '# unreviewed modification\n')
-            self.assertNotEqual(subprocess.run(args, capture_output=True).returncode, 0)
-            self.assertFalse(marker.exists())
+            source = Path(temporary) / 'source'
+            installer = source / 'tools/install'
+            installer.mkdir(parents=True)
+            manifest = installer / 'Cargo.toml'
+            manifest.write_text('[package]\n')
+            subprocess.run(['git', 'init', '--quiet', str(source)], check=True)
+            subprocess.run(['git', '-C', str(source), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(source), '-c', 'user.name=Fixture', '-c',
+                            'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Installer fixture'], check=True)
+            revision = candidate.git(source, 'rev-parse', 'HEAD')
+            candidate.verify_installer(source, installer, revision)
+            with self.assertRaisesRegex(ValueError, 'must come from the product'):
+                candidate.verify_installer(source, Path(temporary), revision)
+            manifest.write_text('[workspace]\n')
+            with self.assertRaisesRegex(ValueError, 'exact clean source revision'):
+                candidate.verify_installer(source, installer, revision)
 
 
 if __name__ == '__main__':

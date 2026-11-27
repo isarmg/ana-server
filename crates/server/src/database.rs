@@ -5,14 +5,14 @@ use std::{
 };
 
 use anyhow::{Context, ensure};
+#[cfg(test)]
+use sqlx::Connection;
 use sqlx::{
     SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use xcss::schema_identity::SchemaIdentity;
 
-#[cfg(test)]
-use sqlx::Connection;
 #[cfg(test)]
 use std::fs::{File, OpenOptions};
 #[cfg(unix)]
@@ -30,16 +30,17 @@ pub(crate) use crate::database_definition::{
 
 #[cfg(test)]
 pub(crate) async fn connect(database_url: &str) -> anyhow::Result<SqlitePool> {
-    validate_current_database(&database_path(database_url)?)?;
-    connect_validated_location(database_url).await
+    let path = database_path(database_url)?;
+    validate_current_database(&path)?;
+    connect_validated_location(&path).await
 }
 
 /// Only call after validating the original path and retaining its RuntimeLock.
-/// This accepts the lock's descriptor-rooted URL without recapturing a source
+/// This accepts the lock's descriptor-rooted path without recapturing a source
 /// database that SQLx may already have opened in this process.
-pub(crate) async fn connect_validated_location(database_url: &str) -> anyhow::Result<SqlitePool> {
+pub(crate) async fn connect_validated_location(path: &Path) -> anyhow::Result<SqlitePool> {
     let options = SqliteConnectOptions::new()
-        .filename(database_path(database_url)?)
+        .filename(path)
         .create_if_missing(false)
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true)
@@ -59,17 +60,9 @@ pub(crate) async fn connect_validated_location(database_url: &str) -> anyhow::Re
         .await?;
     // Revalidate after SQLx opens the production generation. A correctly
     // configured process holds RuntimeLock across both operations.
-    if let Err(error) =
-        xcss::sqlite::require_pool_current_schema(&pool, &current_schema_identity()?).await
-    {
+    if let Err(error) = require_runtime_schema(&pool).await {
         pool.close().await;
-        return Err(error.into());
-    }
-    if let Err(error) =
-        xcss::platform_db::require_current_platform_metadata(&pool, "server-control-plane").await
-    {
-        pool.close().await;
-        return Err(error.into());
+        return Err(error);
     }
     Ok(pool)
 }
@@ -90,20 +83,18 @@ pub(crate) fn initialize(database_url: &str) -> anyhow::Result<()> {
     }
 }
 
-pub(crate) fn connection_limits() -> xcss::sqlite::ConnectionLimits {
+pub(crate) const fn connection_limits() -> xcss::sqlite::ConnectionLimits {
     xcss::sqlite::ConnectionLimits::new(2 * 1024 * 1024)
 }
 
 pub(crate) async fn ready(pool: &SqlitePool) -> bool {
-    let Ok(expected) = current_schema_identity() else {
-        return false;
-    };
-    xcss::sqlite::require_pool_current_schema(pool, &expected)
-        .await
-        .is_ok()
-        && xcss::platform_db::require_current_platform_metadata(pool, "server-control-plane")
-            .await
-            .is_ok()
+    require_runtime_schema(pool).await.is_ok()
+}
+
+pub(crate) async fn require_runtime_schema(pool: &SqlitePool) -> anyhow::Result<()> {
+    xcss::sqlite::require_pool_current_schema(pool, &current_schema_identity()?).await?;
+    xcss::platform_db::require_current_platform_metadata(pool, "server-control-plane").await?;
+    Ok(())
 }
 
 pub(crate) async fn harden_connection(connection: &mut SqliteConnection) -> anyhow::Result<()> {
@@ -240,7 +231,7 @@ fn require_absent_sidecars(path: &Path) -> anyhow::Result<()> {
 async fn validate_current_connection(connection: &mut SqliteConnection) -> anyhow::Result<()> {
     xcss::sqlite::require_current_schema(connection, &current_schema_identity()?)
         .await
-        .context("database is not the exact current xszs schema")?;
+        .context("database is not the exact current ana-server schema")?;
     Ok(())
 }
 
@@ -251,7 +242,7 @@ pub(crate) fn current_schema_identity() -> anyhow::Result<SchemaIdentity> {
         u64::try_from(CURRENT_SCHEMA_REVISION).context("schema revision must not be negative")?,
         CURRENT_SCHEMA_SHA256,
     )
-    .context("compiled xszs schema identity is invalid")
+    .context("compiled ana-server schema identity is invalid")
 }
 
 pub(crate) fn require_secure_database_file(path: &Path) -> anyhow::Result<()> {
@@ -333,7 +324,7 @@ mod tests {
         initialize_current_database(&database).unwrap();
         let pool = connect(&url).await.unwrap();
         assert!(ready(&pool).await);
-        sqlx::query("UPDATE product_metadata SET schema_revision = 2")
+        sqlx::query("UPDATE product_metadata SET schema_revision = schema_revision + 1")
             .execute(&pool)
             .await
             .unwrap();
@@ -563,7 +554,7 @@ mod tests {
             ),
             (
                 "wrong-revision",
-                "UPDATE product_metadata SET schema_revision = 2",
+                "UPDATE product_metadata SET schema_revision = schema_revision + 1",
             ),
             (
                 "wrong-fingerprint",

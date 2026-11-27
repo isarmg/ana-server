@@ -48,7 +48,7 @@ impl Config {
         let config = normalize_config_path(config)?;
         let file = xcss::config::read_managed_file(
             &config,
-            cfg!(debug_assertions) && env!("XSZS_SOURCE_REVISION") == "unbound",
+            cfg!(debug_assertions) && env!("ANA_SERVER_SOURCE_REVISION") == "unbound",
         )?;
         let environment = xcss::config::read_environment(ENVIRONMENT, |name| env::var(name).ok())?;
         let loaded = xcss::config::resolve_validated(
@@ -60,14 +60,14 @@ impl Config {
                 crate::config_definition::validate(
                     settings,
                     root,
-                    env!("XSZS_SOURCE_REVISION") != "unbound",
+                    env!("ANA_SERVER_SOURCE_REVISION") != "unbound",
                     source,
                 )
             },
         )?;
         let settings = loaded.value;
         let data_dir = settings.data_dir.context("data_dir is required")?;
-        let database_url = format!("sqlite://{}", data_dir.join("xszs.sqlite3").display());
+        let database_url = format!("sqlite://{}", data_dir.join("ana-server.sqlite3").display());
         crate::database::database_path(&database_url)?;
         let storage_dir = settings
             .storage_dir
@@ -76,7 +76,7 @@ impl Config {
         validate_security_mode(bind, settings.development)?;
         if let Some(path) = &settings.development_web_dir {
             anyhow::ensure!(
-                settings.development && env!("XSZS_SOURCE_REVISION") == "unbound",
+                settings.development && env!("ANA_SERVER_SOURCE_REVISION") == "unbound",
                 "development_web_dir requires an unbound development build"
             );
             anyhow::ensure!(path.is_absolute(), "development_web_dir must be absolute");
@@ -106,52 +106,52 @@ use crate::config_definition::validate_intrinsic;
 
 const ENVIRONMENT: &[EnvMapping<'static>] = &[
     EnvMapping {
-        variable: "XSZS_STORAGE_DIR",
+        variable: "ANA_SERVER_STORAGE_DIR",
         path: "/storage_dir",
         kind: EnvValueKind::String,
     },
     EnvMapping {
-        variable: "XSZS_LOG_LEVEL",
+        variable: "ANA_SERVER_LOG_LEVEL",
         path: "/log_level",
         kind: EnvValueKind::String,
     },
     EnvMapping {
-        variable: "XSZS_DEVELOPMENT_WEB_DIR",
+        variable: "ANA_SERVER_DEVELOPMENT_WEB_DIR",
         path: "/development_web_dir",
         kind: EnvValueKind::String,
     },
     EnvMapping {
-        variable: "XSZS_DATA_DIR",
+        variable: "ANA_SERVER_DATA_DIR",
         path: "/data_dir",
         kind: EnvValueKind::String,
     },
     EnvMapping {
-        variable: "XSZS_BIND",
+        variable: "ANA_SERVER_BIND",
         path: "/bind",
         kind: EnvValueKind::String,
     },
     EnvMapping {
-        variable: "XSZS_MAX_PART_BYTES",
+        variable: "ANA_SERVER_MAX_PART_BYTES",
         path: "/max_part_bytes",
         kind: EnvValueKind::UnsignedInteger,
     },
     EnvMapping {
-        variable: "XSZS_UPLOAD_GLOBAL_CONCURRENCY",
+        variable: "ANA_SERVER_UPLOAD_GLOBAL_CONCURRENCY",
         path: "/upload_global_concurrency",
         kind: EnvValueKind::UnsignedInteger,
     },
     EnvMapping {
-        variable: "XSZS_UPLOAD_PER_INSTANCE_CONCURRENCY",
+        variable: "ANA_SERVER_UPLOAD_PER_INSTANCE_CONCURRENCY",
         path: "/upload_per_instance_concurrency",
         kind: EnvValueKind::UnsignedInteger,
     },
     EnvMapping {
-        variable: "XSZS_METRICS_TOKEN",
+        variable: "ANA_SERVER_METRICS_TOKEN",
         path: "/metrics_token",
         kind: EnvValueKind::String,
     },
     EnvMapping {
-        variable: "XSZS_DEVELOPMENT",
+        variable: "ANA_SERVER_DEVELOPMENT",
         path: "/development",
         kind: EnvValueKind::Boolean,
     },
@@ -307,12 +307,12 @@ mod unified_configuration_tests {
         assert!(!settings.development);
         assert_eq!(
             settings.data_dir.unwrap(),
-            PathBuf::from("/opt/isarmg/xszs/state")
+            PathBuf::from("/opt/isarmg/ana-server/state")
         );
         assert!(
             ENVIRONMENT
                 .iter()
-                .all(|mapping| mapping.variable.starts_with("XSZS_"))
+                .all(|mapping| mapping.variable.starts_with("ANA_SERVER_"))
         );
         assert!(
             !ENVIRONMENT
@@ -338,7 +338,7 @@ mod unified_configuration_tests {
     fn prefixed_environment_overrides_the_required_file() {
         let file = br#"{"bind":"127.0.0.1:19001"}"#;
         let environment = xcss::config::read_environment(ENVIRONMENT, |name| {
-            (name == "XSZS_BIND").then(|| "127.0.0.1:19002".into())
+            (name == "ANA_SERVER_BIND").then(|| "127.0.0.1:19002".into())
         })
         .unwrap();
         let loaded = xcss::config::resolve_validated(

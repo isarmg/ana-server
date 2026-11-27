@@ -56,11 +56,11 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/git/db
             target
-          key: xszs-source-rust-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-x86_64-unknown-linux-gnu-${{ steps.source_environment.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'tools/web-build/Cargo.lock', 'tools/web-build/src/**', 'web/rust-web.toml', 'web/vendor/**', 'web/xcss-web/vendor/**', 'web/xcss-web/Cargo.lock', '**/Cargo.toml', '**/build.rs', '.cargo/**', 'rust-toolchain.toml', 'config/xssi.lock', 'web/package-lock.json', 'xcss-web-build.json', '.github/workflows/ci.yml') }}
+          key: ana-server-source-rust-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-x86_64-unknown-linux-gnu-${{ steps.source_environment.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'tools/web-build/Cargo.lock', 'tools/web-build/src/**', 'web/rust-web.toml', 'web/vendor/**', 'web/xcss-web/vendor/**', 'web/xcss-web/Cargo.lock', '**/Cargo.toml', '**/build.rs', '.cargo/**', 'rust-toolchain.toml', 'tools/install/Cargo.lock', 'web/package-lock.json', 'xcss-web-build.json', '.github/workflows/ci.yml') }}
       - name: Recompile first-party checks from the current checkout
         run: |
-          cargo clean --package xszs --package xszs-protocol
-          cargo clean --package xszs --package xszs-protocol --target x86_64-unknown-linux-gnu
+          cargo clean --package ana-server --package ana-protocol
+          cargo clean --package ana-server --package ana-protocol --target x86_64-unknown-linux-gnu
       - run: npm ci --prefix web
       - name: Verify Rust web and vendor contracts
         run: npm run check:xcss --prefix web
@@ -95,9 +95,10 @@ jobs:
           python3 -I -B scripts/test-installed-lifecycle-adapter.py
           python3 -I -B scripts/test-installed-candidate-workflow.py
       - run: cargo fmt --all -- --check
-      - run: cargo check --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo clippy --manifest-path tools/install/Cargo.toml --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked -- --test-threads=2
+      - run: cargo test --manifest-path tools/install/Cargo.toml --locked -- --test-threads=2
       - name: Save successful source validation Cargo dependencies
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.source_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
@@ -163,18 +164,18 @@ jobs:
             ~/.cargo/git/db
             target
           # No fallback keys. Only a successful main push saves this cache.
-          key: xszs-installed-release-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-${{ env.SERVER_TARGET }}-${{ steps.release_environment.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'tools/web-build/Cargo.lock', 'tools/web-build/src/**', 'web/rust-web.toml', 'web/vendor/**', 'web/xcss-web/vendor/**', 'web/xcss-web/Cargo.lock', '**/Cargo.toml', '**/build.rs', '.cargo/**', 'rust-toolchain.toml', 'config/xssi.lock', 'web/package-lock.json', 'xcss-web-build.json', '.github/workflows/ci.yml') }}
+          key: ana-server-installed-release-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-${{ env.SERVER_TARGET }}-${{ steps.release_environment.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'tools/web-build/Cargo.lock', 'tools/web-build/src/**', 'web/rust-web.toml', 'web/vendor/**', 'web/xcss-web/vendor/**', 'web/xcss-web/Cargo.lock', '**/Cargo.toml', '**/build.rs', '.cargo/**', 'rust-toolchain.toml', 'tools/install/Cargo.lock', 'web/package-lock.json', 'xcss-web-build.json', '.github/workflows/ci.yml') }}
       - name: Discard cached first-party candidate products
         run: |
-          cargo clean --package xszs --release --target "$SERVER_TARGET"
-          cargo clean --package xszs-protocol --release --target "$SERVER_TARGET"
+          cargo clean --package ana-server --release --target "$SERVER_TARGET"
+          cargo clean --package ana-protocol --release --target "$SERVER_TARGET"
       - name: Restore exact source-built inventory tools
         id: inventory_cache
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ runner.temp }}/install-inventory-tools
-          key: xszs-inventory-tools-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-audit-0.22.2-cyclonedx-0.5.9-${{ steps.release_environment.outputs.fingerprint }}-${{ hashFiles('.github/workflows/ci.yml') }}
-      - name: Prepare real pinned installer and inventory tools
+          key: ana-server-inventory-tools-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-audit-0.22.2-cyclonedx-0.5.9-${{ steps.release_environment.outputs.fingerprint }}-${{ hashFiles('.github/workflows/ci.yml') }}
+      - name: Prepare inventory tools for the bundled installer
         id: install_tools
         shell: bash
         env:
@@ -193,16 +194,8 @@ jobs:
           cargo audit --version | grep -Fx 'cargo-audit-audit 0.22.2'
           cargo cyclonedx --version | grep -Fx 'cargo-cyclonedx-cyclonedx 0.5.9'
           printf '%s\n' "$tools/bin" >> "$GITHUB_PATH"
-          revision="$(python3 -I -B -c 'import pathlib,re; raw=pathlib.Path("config/xssi.lock").read_text(encoding="ascii"); match=re.fullmatch(r"git_rev=([0-9a-f]{40})\n",raw); assert match and match[1]!="0"*40; print(match[1])')"
-          installer="$RUNNER_TEMP/install-xssi"
-          git init --quiet "$installer"
-          git -C "$installer" remote add origin https://github.com/isarmg/xssi.git
-          git -C "$installer" fetch --quiet --depth=1 origin "$revision"
-          git -C "$installer" checkout --quiet --detach FETCH_HEAD
-          [[ "$(git -C "$installer" rev-parse HEAD)" == "$revision" ]]
-          [[ -z "$(git -C "$installer" status --porcelain=v1 --untracked-files=all)" ]]
-          test -f "$installer/scripts/package-installed-candidate.py"
-          test -f "$installer/tests/installed_lifecycle.py"
+          test -f tools/install/scripts/package-installed-candidate.py
+          test -f tools/install/tests/installed_lifecycle.py
           mkdir -m 0700 "$RUNNER_TEMP/install-metadata"
       - name: Save verified inventory tools
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.inventory_cache.outputs.cache-hit != 'true' && steps.install_tools.outcome == 'success' }}
@@ -217,13 +210,13 @@ jobs:
       - name: Build the source-bound release Server once
         id: release_binary
         env:
-          XSSI_BUILD_TOOLS_DIR: ${{ runner.temp }}/install-xssi
+          XSSI_BUILD_TOOLS_DIR: ${{ github.workspace }}/tools/install
           XSSI_BUILD_METADATA_DIR: ${{ runner.temp }}/install-metadata
           XSSI_FRONTEND_METADATA_FILE: ${{ runner.temp }}/install-metadata/frontend.json
-          XSZS_SOURCE_REVISION: ${{ github.sha }}
+          ANA_SERVER_SOURCE_REVISION: ${{ github.sha }}
         run: |
           cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config xcss-web-build.json --mode release --source-revision "$GITHUB_SHA"
-          "$CARGO_TARGET_DIR/$SERVER_TARGET/release/xszs" --version | grep -F 'xszs '
+          "$CARGO_TARGET_DIR/$SERVER_TARGET/release/ana-server" --version | grep -F 'ana-server '
       - name: Save successfully compiled release dependencies
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release_cache.outputs.cache-hit != 'true' && steps.release_binary.outcome == 'success' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
@@ -240,14 +233,14 @@ jobs:
         id: package_candidate
         run: |
           bash scripts/package-installed-candidate.sh \
-            "$CARGO_TARGET_DIR/$SERVER_TARGET/release/xszs" \
-            "$RUNNER_TEMP/install-metadata" "$RUNNER_TEMP/install-xssi" "$RUNNER_TEMP/install-candidate"
+            "$CARGO_TARGET_DIR/$SERVER_TARGET/release/ana-server" \
+            "$RUNNER_TEMP/install-metadata" "$RUNNER_TEMP/install-candidate"
       - name: Exercise production TLS authentication and installed systemd lifecycle
         shell: bash
         run: |
           set -euo pipefail
-          installer="$RUNNER_TEMP/install-xssi"
-          candidates=("$RUNNER_TEMP/install-candidate"/xszs-*-linux-x86_64.tar.gz)
+          installer="$GITHUB_WORKSPACE/tools/install"
+          candidates=("$RUNNER_TEMP/install-candidate"/ana-server-*-linux-x86_64.tar.gz)
           [[ ${#candidates[@]} == 1 && -f "${candidates[0]}" ]]
           sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             LIFECYCLE_DIAGNOSTICS="$RUNNER_TEMP/install-diagnostics" \

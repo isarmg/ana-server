@@ -13,6 +13,9 @@
 | from_ms | source_created_at_ms >= 此毫秒时间戳 |
 | to_ms | source_created_at_ms < 此毫秒时间戳；同时传起止时必须 from_ms < to_ms |
 | device_id | 限定当前账户的某台来源设备；其他账户设备不返回数据 |
+| capture_month | 按拍摄日期的 UTC 月份筛选，取值 1–12 |
+| capture_before_ms | 拍摄时间必须早于此 Unix 毫秒时间戳。回忆录将此设为 UTC 年初，与 capture_month 一起查询往年本月 |
+| has_location | 按是否带有有效拍摄坐标筛选。有效位置需要同一非缩略图资源的 `metadata.capture_latitude` 和 `metadata.capture_longitude` 都是范围内的数字 |
 
 筛选在 SQL 中执行，使用现有时间 + UUID 游标、默认 100、最大 250。客户端改变任何筛选必须重置游标。
 资产、资源、标签在同一读事务中批量查询；单页为一次 ID 查询和三次批量摘要查询，消除逐资产查询。

@@ -100,15 +100,18 @@ CREATE TABLE accounts (
     username TEXT NOT NULL
 );
 
+CREATE TABLE account_credentials (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL CHECK (length(password_hash) > 0)
+);
+
 CREATE TABLE devices (
     id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     platform TEXT NOT NULL,
     token_hash BLOB UNIQUE,
-    authorization_code_hash BLOB NOT NULL UNIQUE CHECK (length(authorization_code_hash) = 32),
-    authorization_code_enc BLOB NOT NULL CHECK (length(authorization_code_enc) BETWEEN 64 AND 1024),
-    pairing_status TEXT NOT NULL DEFAULT 'paired' CHECK (pairing_status IN ('pending', 'paired', 'cancelled', 'revoked')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
     created_at TEXT NOT NULL,
     last_seen_at TEXT
 );
@@ -286,7 +289,7 @@ CREATE UNIQUE INDEX accounts_storage_path_unique_idx ON accounts(storage_path);
 
 CREATE UNIQUE INDEX accounts_username_unique_idx ON accounts(lower(username));
 
-CREATE UNIQUE INDEX devices_account_unique_idx ON devices(account_id);
+CREATE INDEX devices_account_idx ON devices(account_id);
 
 CREATE UNIQUE INDEX blobs_content_unique_idx ON blobs(account_id, content_blake3);
 

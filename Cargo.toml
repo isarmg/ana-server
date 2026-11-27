@@ -2,8 +2,11 @@
 members = [
     "crates/protocol",
     "crates/server",
+    "crates/server-foundation",
 ]
+default-members = ["crates/protocol", "crates/server"]
 resolver = "3"
+exclude = ["tools/install", "tools/install/foundation"]
 
 [workspace.package]
 version = "1.0.1"
@@ -24,10 +27,9 @@ clap = { version = "4.6.7", features = ["derive"] }
 futures-util = { version = "0.3.34" }
 hex = { version = "0.4.3" }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif"] }
-xszs-protocol = { path = "crates/protocol" }
-rand = { version = "0.10.3" }
+ana-protocol = { path = "crates/protocol" }
 rustix = { version = "1.1.5", features = ["fs", "system"] }
-xcss = { git = "https://github.com/isarmg/xcss.git", rev = "d9f6f2a900d85eac0bb8c53575ccd4ca09890514", version = "=1.0.0", features = ["tracing"] }
+xcss = { path = "crates/server-foundation", version = "=1.0.0", features = ["tracing"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151" }
 sha2 = { version = "0.11.0" }

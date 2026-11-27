@@ -1,10 +1,11 @@
 use xcss_web::component::{component_props_builder, component_view};
+mod account_settings;
 pub mod common;
 mod contracts;
 mod models;
 use common::*;
 use models::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 use xcss_web::components::{AccountPage, AdminShell};
 use xcss_web::prelude::*;
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
@@ -22,7 +23,7 @@ pub fn start() {
                         .product(
                             #[allow(unused_braces)]
                             {
-                                "xszs"
+                                "ana-server"
                             },
                         )
                         .landing(
@@ -58,11 +59,9 @@ pub fn start() {
         })
     });
 }
-fn pairing(v: &str) -> String {
+fn device_status(v: &str) -> String {
     match v {
-        "pending" => t("待配对", "Awaiting pairing"),
-        "paired" => t("已配对", "Paired"),
-        "cancelled" => t("已取消", "Cancelled"),
+        "active" => t("可用", "Active"),
         "revoked" => t("已撤销", "Revoked"),
         _ => t("未知", "Unknown"),
     }
@@ -72,7 +71,6 @@ fn Application() -> impl IntoView {
     let location = route();
     let revision = RwSignal::new(0);
     let busy = RwSignal::new(false);
-    let error = RwSignal::new(None);
     let selected_state = RwSignal::new(String::new());
     Effect::new(move |_| {
         let current = location.get();
@@ -88,154 +86,183 @@ fn Application() -> impl IntoView {
         selected_state.set(selected);
     });
     let selected = Signal::derive(move || selected_state.get());
-    let create = Callback::new(move |()| {
-        navigate("instances");
-        mutation(
-            "/api/v1/admin/instances".into(),
-            "POST",
-            Some(json!({"name":t("新实例","New instance")})),
-            busy,
-            error,
-            move |_| {
-                revision.update(|v| *v += 1);
-                xcss_web::components::notify(t("实例已创建", "Instance created"));
-            },
-        );
-    });
+    let create = Callback::new(move |()| navigate("new-account"));
     View::new(
-    xcss_web::html::div()
-        .child((
-            {
-                #[allow(unreachable_code)] #[allow(unused_mut)]
-                #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
-                component_view(
-                    #[allow(clippy::needless_borrows_for_generic_args)]
-                    &HeaderActions,
-                    {
-                        let mut props = component_props_builder(
-                                &HeaderActions,
-                            )
-                            .create(#[allow(unused_braces)] { create })
-                            .revision(#[allow(unused_braces)] { revision })
-                            .busy(#[allow(unused_braces)] { busy })
-                            .build();
-                        props
-                    },
-                )
-            },
-            {
-                #[allow(unreachable_code)] #[allow(unused_mut)]
-                #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
-                component_view(
-                    #[allow(clippy::needless_borrows_for_generic_args)]
-                    &PageNav,
-                    {
-                        let mut props = component_props_builder(
-                                &PageNav,
-                            )
-                            .selected(#[allow(unused_braces)] { selected })
-                            .build();
-                        props
-                    },
-                )
-            },
-            {
-                #[allow(unreachable_code)] #[allow(unused_mut)]
-                #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
-                component_view(
-                    #[allow(clippy::needless_borrows_for_generic_args)]
-                    &Failure,
-                    {
-                        let mut props = component_props_builder(
-                                &Failure,
-                            )
-                            .error(#[allow(unused_braces)] { error })
-                            .message(
-                                #[allow(unused_braces)]
-                                {
-                                    t(
-                                        "实例未能创建，请刷新列表核对后重试。",
-                                        "The instance could not be created. Refresh the list before retrying.",
-                                    )
-                                },
-                            )
-                            .build();
-                        props
-                    },
-                )
-            },
-            IntoRender::into_render({
-                move || {
-                    let p = location.get();
-                    if p == "account" {
-                        View::new({
-    #[allow(unreachable_code)] #[allow(unused_mut)] #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
-    component_view(
-        #[allow(clippy::needless_borrows_for_generic_args)]
-        &AccountPage,
-        {
-            let mut props = component_props_builder(
-                    &AccountPage,
-                )
-                .build();
-            props
-        },
-    )
-})
+        xcss_web::html::div()
+            .child((
+                {
+                    #[allow(unreachable_code)]
+                    #[allow(unused_mut)]
+                    #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
+                    component_view(
+                        #[allow(clippy::needless_borrows_for_generic_args)]
+                        &HeaderActions,
+                        {
+                            let mut props = component_props_builder(&HeaderActions)
+                                .create(
+                                    #[allow(unused_braces)]
+                                    {
+                                        create
+                                    },
+                                )
+                                .revision(
+                                    #[allow(unused_braces)]
+                                    {
+                                        revision
+                                    },
+                                )
+                                .busy(
+                                    #[allow(unused_braces)]
+                                    {
+                                        busy
+                                    },
+                                )
+                                .build();
+                            props
+                        },
+                    )
+                },
+                {
+                    #[allow(unreachable_code)]
+                    #[allow(unused_mut)]
+                    #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
+                    component_view(
+                        #[allow(clippy::needless_borrows_for_generic_args)]
+                        &PageNav,
+                        {
+                            let mut props = component_props_builder(&PageNav)
+                                .selected(
+                                    #[allow(unused_braces)]
+                                    {
+                                        selected
+                                    },
+                                )
+                                .build();
+                            props
+                        },
+                    )
+                },
+                IntoRender::into_render({
+                    move || {
+                        let p = location.get();
+                        if p == "account" {
+                            View::new({
+                                #[allow(unreachable_code)]
+                                #[allow(unused_mut)]
+                                #[allow(
+                                    clippy::let_and_return,
+                                    clippy::let_unit_value,
+                                    clippy::unit_arg
+                                )]
+                                component_view(
+                                    #[allow(clippy::needless_borrows_for_generic_args)]
+                                    &AccountPage,
+                                    {
+                                        let mut props =
+                                            component_props_builder(&AccountPage).build();
+                                        props
+                                    },
+                                )
+                            })
                             .into_any()
-                    } else if p.starts_with("logs") {
-                        View::new({
-    #[allow(unreachable_code)] #[allow(unused_mut)] #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
-    component_view(
-        #[allow(clippy::needless_borrows_for_generic_args)]
-        &Logs,
-        {
-            let mut props = component_props_builder(&Logs)
-                .user_id(#[allow(unused_braces)] { selected.get() })
-                .revision(#[allow(unused_braces)] { revision })
-                .build();
-            props
-        },
-    )
-})
+                        } else if p == "new-account" {
+                            account_settings::create_account(revision).into_any()
+                        } else if p.starts_with("logs") {
+                            View::new({
+                                #[allow(unreachable_code)]
+                                #[allow(unused_mut)]
+                                #[allow(
+                                    clippy::let_and_return,
+                                    clippy::let_unit_value,
+                                    clippy::unit_arg
+                                )]
+                                component_view(
+                                    #[allow(clippy::needless_borrows_for_generic_args)]
+                                    &Logs,
+                                    {
+                                        let mut props = component_props_builder(&Logs)
+                                            .user_id(
+                                                #[allow(unused_braces)]
+                                                {
+                                                    selected.get()
+                                                },
+                                            )
+                                            .revision(
+                                                #[allow(unused_braces)]
+                                                {
+                                                    revision
+                                                },
+                                            )
+                                            .build();
+                                        props
+                                    },
+                                )
+                            })
                             .into_any()
-                    } else if p.starts_with("details/") {
-                        View::new({
-    #[allow(unreachable_code)] #[allow(unused_mut)] #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
-    component_view(
-        #[allow(clippy::needless_borrows_for_generic_args)]
-        &Details,
-        {
-            let mut props = component_props_builder(&Details)
-                .id(#[allow(unused_braces)] { selected.get() })
-                .revision(#[allow(unused_braces)] { revision })
-                .build();
-            props
-        },
-    )
-})
+                        } else if p.starts_with("details/") {
+                            View::new({
+                                #[allow(unreachable_code)]
+                                #[allow(unused_mut)]
+                                #[allow(
+                                    clippy::let_and_return,
+                                    clippy::let_unit_value,
+                                    clippy::unit_arg
+                                )]
+                                component_view(
+                                    #[allow(clippy::needless_borrows_for_generic_args)]
+                                    &Details,
+                                    {
+                                        let mut props = component_props_builder(&Details)
+                                            .id(
+                                                #[allow(unused_braces)]
+                                                {
+                                                    selected.get()
+                                                },
+                                            )
+                                            .revision(
+                                                #[allow(unused_braces)]
+                                                {
+                                                    revision
+                                                },
+                                            )
+                                            .build();
+                                        props
+                                    },
+                                )
+                            })
                             .into_any()
-                    } else {
-                        View::new({
-    #[allow(unreachable_code)] #[allow(unused_mut)] #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
-    component_view(
-        #[allow(clippy::needless_borrows_for_generic_args)]
-        &Overview,
-        {
-            let mut props = component_props_builder(&Overview)
-                .revision(#[allow(unused_braces)] { revision })
-                .build();
-            props
-        },
-    )
-})
+                        } else {
+                            View::new({
+                                #[allow(unreachable_code)]
+                                #[allow(unused_mut)]
+                                #[allow(
+                                    clippy::let_and_return,
+                                    clippy::let_unit_value,
+                                    clippy::unit_arg
+                                )]
+                                component_view(
+                                    #[allow(clippy::needless_borrows_for_generic_args)]
+                                    &Overview,
+                                    {
+                                        let mut props = component_props_builder(&Overview)
+                                            .revision(
+                                                #[allow(unused_braces)]
+                                                {
+                                                    revision
+                                                },
+                                            )
+                                            .build();
+                                        props
+                                    },
+                                )
+                            })
                             .into_any()
+                        }
                     }
-                }
-            }),
-        ))
-        .class("media-business xcss-content-stack"),
-)
+                }),
+            ))
+            .class("media-business xcss-content-stack"),
+    )
 }
 #[component]
 fn Overview(revision: RwSignal<u64>) -> impl IntoView {
@@ -492,7 +519,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                                                                     IntoRender::into_render({
                                                                         [
                                                                             t("实例", "Instance"),
-                                                                            t("配对状态", "Pairing status"),
+                                                                            t("设备状态", "Device status"),
                                                                             t("在线状态", "Online status"),
                                                                             t("操作系统/架构", "Operating system / architecture"),
                                                                             t("最后在线", "Last seen"),
@@ -528,7 +555,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                                                                         .as_ref()
                                                                         .map(|i| i.id.clone())
                                                                         .unwrap_or("—".into());
-                                                                    let permanent = client.as_ref().is_some_and(|i| matches!(i.status.as_str(), "cancelled" | "revoked"));
+                                                                    let permanent = client.as_ref().is_some_and(|i| i.status == "revoked");
                                                                     let action = if permanent { "delete" } else { "revoke" };
                                                                     let i2 = id.clone();
                                                                     let i3 = id.clone();
@@ -562,7 +589,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                     #[allow(unused_braces)]
                     {
                         IntoRender::into_render({
-                            pairing(
+                            device_status(
                                 &client
                                     .as_ref()
                                     .map(|i| i.status.clone())
@@ -633,6 +660,9 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                                 {
                                     IntoRender::into_render({
                                         move || {
+                                            if id == "—" {
+                                                return View::new(()).into_any();
+                                            }
                                             if candidate.get() == format!("{action}:{id}") {
                                                 let target = i2.clone();
                                                 View::new((
@@ -656,7 +686,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
             #[allow(unused_braces)]
             {
                 IntoRender::into_render({
-                    if permanent { t("确认删除", "Confirm delete") } else { t("确认取消或撤销", "Confirm cancel or revoke") }
+                    if permanent { t("确认删除", "Confirm delete") } else { t("确认撤销", "Confirm revoke") }
                 })
             },
         )
@@ -689,7 +719,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
     xcss_web::html::button()
         .child(
             #[allow(unused_braces)]
-            { IntoRender::into_render({ if permanent { t("删除", "Delete") } else { t("取消或撤销", "Cancel or revoke") } }) },
+            { IntoRender::into_render({ if permanent { t("删除", "Delete") } else { t("撤销", "Revoke") } }) },
         )
         .class("xcss-button")
         .disabled(
@@ -917,12 +947,21 @@ fn UserDetails(
     let quota = RwSignal::new((initial.quota_bytes as f64 / 1_073_741_824.).to_string());
     let id = StoredValue::new(initial.id.clone());
     let saved_quota = RwSignal::new((quota.get_untracked(), initial.quota_bytes));
-    let instance = Signal::derive(move || user.with(|u| u.instances.first().cloned()));
-    let status = Signal::derive(move || instance.get().map(|i| i.status).unwrap_or("—".into()));
-    let terminal = Signal::derive(move || matches!(status.get().as_str(), "cancelled" | "revoked"));
+    let selected_device = RwSignal::new(None::<String>);
+    let instance = Signal::derive(move || {
+        let selected_device = selected_device.get();
+        user.with(|u| {
+            selected_device
+                .as_ref()
+                .and_then(|id| u.instances.iter().find(|device| &device.id == id))
+                .or_else(|| u.instances.first())
+                .cloned()
+        })
+    });
     View::new(
     xcss_web::html::div()
         .child((
+            account_settings::set_account_password(user, revision),
             xcss_web::html::section()
                 .child((
                     xcss_web::html::h2()
@@ -978,60 +1017,13 @@ fn UserDetails(
                                             )
                                     },
                                 ),
-                            xcss_web::html::dt()
-                                .child(
-                                    #[allow(unused_braces)]
-                                    {
-                                        IntoRender::into_render({
-                                            t("密码", "Password")
-                                        })
-                                    },
-                                ),
-                            xcss_web::html::dd()
-                                .child(
-                                    #[allow(unused_braces)]
-                                    {
-                                        xcss_web::html::code()
-                                            .child(
-                                                #[allow(unused_braces)]
-                                                {
-                                                    IntoRender::into_render({
-                                                        move || {
-                                                            instance
-                                                                .get()
-                                                                .map(|i| i.authorization_code)
-                                                                .unwrap_or("—".into())
-                                                        }
-                                                    })
-                                                },
-                                            )
-                                    },
-                                ),
-                            xcss_web::html::dt()
-                                .child(
-                                    #[allow(unused_braces)]
-                                    {
-                                        IntoRender::into_render({
-                                            t("配对状态", "Pairing status")
-                                        })
-                                    },
-                                ),
-                            xcss_web::html::dd()
-                                .child(
-                                    #[allow(unused_braces)]
-                                    {
-                                        IntoRender::into_render({
-                                            move || pairing(&status.get())
-                                        })
-                                    },
-                                ),
                         ))
                         .class("media-detail-list"),
                 ))
                 .class("xcss-content-panel")
                 .aria_label(
                     ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
-                        t("配对账户信息", "Pairing account information"),
+                        t("备份账号信息", "Backup account information"),
                     ),
                 ),
             xcss_web::html::section()
@@ -1050,8 +1042,10 @@ fn UserDetails(
                             user
                                 .with(|u| u.instances.clone())
                                 .into_iter()
-                                .map(|i| {
-                                    View::new(
+                                .map(move |i| {
+                                    let device_id = i.id.clone();
+                                    let terminal = i.status == "revoked";
+                                    View::new((
     xcss_web::html::dl()
         .child((
             xcss_web::html::dt()
@@ -1090,6 +1084,8 @@ fn UserDetails(
                         })
                     },
                 ),
+            xcss_web::html::dt().child(t("设备状态", "Device status")),
+            xcss_web::html::dd().child(device_status(&i.status)),
             xcss_web::html::dt()
                 .child(
                     #[allow(unused_braces)]
@@ -1132,7 +1128,16 @@ fn UserDetails(
                 ),
         ))
         .class("media-detail-list"),
-)
+        xcss_web::html::button()
+                .child(if terminal { t("删除设备", "Delete device") } else { t("撤销设备", "Revoke device") })
+                .class("xcss-button")
+                .disabled(move || busy.get())
+                .on(xcss_web::ev::click, move |_| {
+                    selected_device.set(Some(device_id.clone()));
+                    error.set(None);
+                    dialog.set(if terminal { "delete" } else { "revoke" }.into());
+                }),
+))
                                 })
                                 .collect_view()
                         }
@@ -1344,115 +1349,10 @@ fn UserDetails(
                         t("实例设置", "Instance settings"),
                     ),
                 ),
-            xcss_web::html::section()
-                .child((
-                    xcss_web::html::h2()
-                        .child(
-                            #[allow(unused_braces)]
-                            {
-                                IntoRender::into_render({
-                                    t("实例操作", "Instance actions")
-                                })
-                            },
-                        ),
-                    xcss_web::html::p()
-                        .child(
-                            #[allow(unused_braces)]
-                            {
-                                IntoRender::into_render({
-                                    t(
-                                        "实例拥有一个长期客户端密码。服务端加密保存并可查看；更换后旧客户端立即失效并需要重新配对。",
-                                        "The instance owns one long-lived client password. The server stores it encrypted and keeps it viewable; changing it invalidates the old client and requires pairing again.",
-                                    )
-                                })
-                            },
-                        ),
-                    xcss_web::html::div()
-                        .child((
-                            {
-                                #[allow(unreachable_code)] #[allow(unused_mut)]
-                                #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
-                                component_view(
-                                    #[allow(clippy::needless_borrows_for_generic_args)]
-                                    &Show,
-                                    {
-                                        let mut props = component_props_builder(
-                                                &Show,
-                                            )
-                                            .when(#[allow(unused_braces)] { move || !terminal.get() })
-                                            .children({
-                                                ::xcss_web::children::ToChildren::to_children(move || {
-                                                    xcss_web::html::button()
-                                                        .child(
-                                                            #[allow(unused_braces)]
-                                                            {
-                                                                IntoRender::into_render({
-                                                                    t("更换密码", "Change password")
-                                                                })
-                                                            },
-                                                        )
-                                                        .class("xcss-button")
-                                                        .disabled(
-                                                            ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move ||
-                                                            busy.get()),
-                                                        )
-                                                        .on(
-                                                            xcss_web::ev::click,
-                                                            move |_| {
-                                                                error.set(None);
-                                                                dialog.set("rotate".into());
-                                                            },
-                                                        )
-                                                })
-                                            })
-                                            .build();
-                                        props
-                                    },
-                                )
-                            },
-                            xcss_web::html::button()
-                                .child(
-                                    #[allow(unused_braces)]
-                                    {
-                                        IntoRender::into_render({
-                                            move || {
-                                                if status.get() == "pending" {
-                                                    t("取消配对", "Cancel pairing")
-                                                } else if terminal.get() {
-                                                    t("删除实例", "Delete instance")
-                                                } else {
-                                                    t("撤销实例", "Revoke instance")
-                                                }
-                                            }
-                                        })
-                                    },
-                                )
-                                .class("xcss-button")
-                                .disabled(
-                                    ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move ||
-                                    busy.get()),
-                                )
-                                .on(
-                                    xcss_web::ev::click,
-                                    move |_| {
-                                        error.set(None);
-                                        dialog.set(if terminal.get_untracked() { "delete" } else { "revoke" }.into());
-                                    },
-                                ),
-                        ))
-                        .class("xcss-actions"),
-                ))
-                .class("xcss-content-panel xcss-content-stack")
-                .aria_label(
-                    ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
-                        t("实例操作", "Instance actions"),
-                    ),
-                ),
             IntoRender::into_render({
                 move || {
                     (!dialog.get().is_empty())
                         .then(|| {
-                            let rotating = dialog.get() == "rotate";
                             let permanent = dialog.get() == "delete";
                             let target = instance
                                 .get_untracked()
@@ -1468,32 +1368,25 @@ fn UserDetails(
                 .title(
                     #[allow(unused_braces)]
                     {
-                        if rotating {
-                            t("更换密码", "Change password")
-                        } else if permanent {
-                            t("删除实例", "Delete instance")
+                        if permanent {
+                            t("删除设备", "Delete device")
                         } else {
-                            t("取消或撤销实例", "Cancel or revoke instance")
+                            t("撤销设备", "Revoke device")
                         }
                     },
                 )
                 .description(
                     #[allow(unused_braces)]
                     {
-                        if rotating {
-                            t(
-                                "更换密码会立即撤销当前客户端凭据。客户端必须使用新密码重新配对。",
-                                "Changing the password immediately revokes the current client credential. The client must pair again using the new password.",
-                            )
-                        } else if permanent {
+                        if permanent {
                             t(
                                 "永久删除这条终态且没有备份数据的实例信息。",
                                 "Permanently delete this terminal instance entry when it owns no backup data.",
                             )
                         } else {
                             t(
-                                "密码和访问令牌将立即失效。重复取消或撤销保留实例历史；永久删除需要另行确认。",
-                                "The password and access token are invalidated immediately. Repeating cancellation or revocation preserves instance history; permanent deletion requires a separate confirmation.",
+                                "该设备的访问令牌和 API 密钥将立即失效。",
+                                "This device’s access token and API keys are invalidated immediately.",
                             )
                         }
                     },
@@ -1501,20 +1394,15 @@ fn UserDetails(
                 .error_message(
                     #[allow(unused_braces)]
                     {
-                        if rotating {
-                            t(
-                                "更换未能确认，请刷新核对密码后再操作。",
-                                "The change could not be confirmed. Refresh and verify the password before another action.",
-                            )
-                        } else if permanent {
+                        if permanent {
                             t(
                                 "删除未能确认，请刷新核对实例状态。",
                                 "Deletion could not be confirmed. Refresh and check the instance state.",
                             )
                         } else {
                             t(
-                                "取消或撤销未能确认，可重试同一操作或刷新核对状态；重试不会永久删除实例。",
-                                "Cancellation or revocation could not be confirmed. Retry this action or refresh and check its state; retries never permanently delete the instance.",
+                                "撤销未能确认，可重试同一操作或刷新核对状态；重试不会永久删除实例。",
+                                "Revocation could not be confirmed. Retry this action or refresh and check the device status.",
                             )
                         }
                     },
@@ -1530,22 +1418,18 @@ fn UserDetails(
                     {
                         Callback::new(move |()| {
                             let path = format!(
-                                "/api/v1/admin/instances/{target}{}", if rotating {
-                                "/authorization" } else if permanent { "" } else { "/revoke" }
+                                "/api/v1/admin/instances/{target}{}", if permanent { "" } else { "/revoke" }
                             );
                             mutation(
                                 path,
-                                if rotating { "PUT" } else if permanent { "DELETE" } else { "POST" },
+                                if permanent { "DELETE" } else { "POST" },
                                 None,
                                 busy,
                                 error,
                                 move |_| {
                                     dialog.set(String::new());
-                                    if permanent {
-                                        navigate("instances");
-                                    } else {
-                                        revision.update(|v| *v += 1);
-                                    }
+                                    selected_device.set(None);
+                                    revision.update(|v| *v += 1);
                                 },
                             );
                         })
@@ -1938,12 +1822,11 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
 }
 fn action_label(v: &str) -> String {
     match v {
-        "device.instance.create" => t("创建实例", "Create instance"),
+        "account.create" => t("创建账号", "Create account"),
+        "account.password.set" => t("重设密码", "Reset password"),
+        "account.login" => t("设备登录", "Device sign-in"),
         "device.instance.delete" => t("删除实例", "Delete instance"),
         "device.instance.revoke" => t("撤销实例", "Revoke instance"),
-        "device.authorization.rotate" => t("更换密码", "Change password"),
-        "device.pairing.cancel" => t("取消配对", "Cancel pairing"),
-        "device.bootstrap" => t("配对实例", "Pair instance"),
         "upload.commit" => t("完成上传", "Complete upload"),
         "upload.superseded" => t("上传已被替代", "Upload superseded"),
         "asset.update" => t("更新媒体", "Update media"),
@@ -1982,17 +1865,15 @@ mod tests {
     #[test]
     fn labels_and_unzoned_last_seen_preserve_the_original_contract() {
         for (value, expected) in [
-            ("pending", "Awaiting pairing"),
-            ("paired", "Paired"),
-            ("cancelled", "Cancelled"),
+            ("active", "Active"),
             ("revoked", "Revoked"),
             ("future_state", "Unknown"),
             ("__proto__", "Unknown"),
         ] {
-            assert_eq!(pairing(value), expected);
+            assert_eq!(device_status(value), expected);
         }
         for (value, expected) in [
-            ("device.authorization.rotate", "Change password"),
+            ("account.password.set", "Reset password"),
             ("asset.trash", "Move to trash"),
             ("future.action", "Unrecognized action"),
             ("constructor", "Unrecognized action"),
@@ -2001,7 +1882,7 @@ mod tests {
         }
         assert_eq!(timestamp("2026-10-08 08:00:00"), "Unknown");
         assert_eq!(timestamp("invalid-date"), "Unknown");
-        assert_eq!(timestamp(""), "Not paired yet");
+        assert_eq!(timestamp(""), "No sign-in yet");
         assert!(has_timezone("2026-10-08T08:00:00Z"));
         assert!(has_timezone("2026-10-08T16:00:00+08:00"));
     }

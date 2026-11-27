@@ -7,7 +7,6 @@ pub struct Instance {
     pub platform: String,
     pub status: String,
     pub last_seen_at: String,
-    pub authorization_code: String,
     pub online: bool,
 }
 #[derive(Clone, Debug, Deserialize)]

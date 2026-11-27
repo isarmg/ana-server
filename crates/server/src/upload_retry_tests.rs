@@ -193,7 +193,18 @@ async fn create_retry_cannot_restore_old_bytes_but_new_operations_can_revert_and
     let old_operation = Uuid::new_v4();
     let old = operation_manifest(b"old bytes");
     operation_upload(&app, old_operation, b"old bytes", token).await;
+    let original = get_json(&app, "/v1/timeline", token).await;
     let newer = operation_upload(&app, Uuid::new_v4(), b"new bytes", token).await;
+    let refreshed = get_json(&app, "/v1/timeline", token).await;
+    let original = &original["items"][0]["resources"][0];
+    let refreshed = &refreshed["items"][0]["resources"][0];
+    assert_eq!(original["resource_id"], refreshed["resource_id"]);
+    assert_eq!(original["content_size"], refreshed["content_size"]);
+    assert_eq!(original["content_blake3"], old["content_blake3"]);
+    assert_eq!(
+        refreshed["content_blake3"],
+        operation_manifest(b"new bytes")["content_blake3"]
+    );
     let rejected = json_body(
         send(
             &app,

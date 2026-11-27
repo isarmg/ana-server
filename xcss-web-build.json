@@ -7,8 +7,8 @@
   },
   "rust": {
     "manifest": "Cargo.toml",
-    "package": "xszs",
-    "binary": "xszs",
-    "source_revision_env": "XSZS_SOURCE_REVISION"
+    "package": "ana-server",
+    "binary": "ana-server",
+    "source_revision_env": "ANA_SERVER_SOURCE_REVISION"
   }
 }

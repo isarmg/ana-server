@@ -1,10 +1,10 @@
 format = 1
-product_id = "xszs"
+product_id = "ana-server"
 
 [foundation]
 platform_generation = 1
 version = "1.0.0"
-git_rev = "d9f6f2a900d85eac0bb8c53575ccd4ca09890514"
+path = "crates/server-foundation"
 
 [[components]]
 id = "server"

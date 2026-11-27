@@ -1,10 +1,10 @@
+mod account_login;
 mod admin;
 mod api_access;
 mod audit;
 mod auth;
 pub mod config;
 mod config_definition;
-mod crypto;
 mod database;
 mod database_definition;
 mod error;
@@ -12,15 +12,13 @@ mod library;
 mod login_admission;
 mod media_delivery;
 mod metrics;
-mod persistent_crypto_definition;
 mod rooted_fs;
 mod routes;
 mod runtime_lock;
 pub mod runtime_validation;
-mod secret_definition;
-mod secrets;
 mod storage;
 mod upload_commit;
+mod upload_records;
 mod web_assets;
 
 #[cfg(test)]
@@ -31,11 +29,10 @@ use config::Config;
 use routes::AppState;
 use std::sync::Arc;
 use storage::LocalStorage;
-pub(crate) async fn build_state(
+pub(crate) fn build_state(
     config: &Config,
     pool: sqlx::SqlitePool,
     storage: LocalStorage,
-    credentials_key: &[u8; 32],
 ) -> Result<AppState> {
     let administrator = Arc::new(xcss::admin_core::AdministratorService::new(
         xcss::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
@@ -48,8 +45,8 @@ pub(crate) async fn build_state(
     let web_directory = match &config.development_web_dir {
         Some(path) => {
             anyhow::ensure!(
-                config.development && env!("XSZS_SOURCE_REVISION") == "unbound",
-                "XSZS_DEVELOPMENT_WEB_DIR requires an unbound development build"
+                config.development && env!("ANA_SERVER_SOURCE_REVISION") == "unbound",
+                "ANA_SERVER_DEVELOPMENT_WEB_DIR requires an unbound development build"
             );
             Some(Arc::new(xcss::web_assets::DirectoryAssets::new(path)?))
         }
@@ -57,10 +54,9 @@ pub(crate) async fn build_state(
     };
     Ok(AppState {
         web_directory,
-        secrets: crypto::SecretBox::new(credentials_key),
         pool,
         storage,
-        config: config.clone(),
+        config: Arc::new(config.clone()),
         login_admission: login_admission::LoginAdmission::default(),
         upload_admission: routes::UploadAdmission::new(
             config.upload_global_concurrency,
@@ -78,18 +74,16 @@ pub async fn serve(config: Config) -> Result<()> {
     let signals = xcss::server_runtime::ProcessSignals::install()?;
     let listeners = xcss::server_runtime::BoundListeners::bind([config.bind])?;
     let transport = xcss::server_runtime::HttpServer::new(listeners, signals);
-    runtime_validation::validate_runtime_inputs(&config).await?;
-    let directory = xcss::state_file::PrivateStateDirectory::open(&config.data_dir)?;
+    let (directory, database_path) = runtime_validation::open_runtime_inputs(&config)?;
     let _common_lock = directory.try_instance_lock()?;
-    let _runtime_lock =
-        runtime_lock::RuntimeLock::acquire(&config.database_url, &config.storage_dir)?;
-    let credentials_key = runtime_validation::validate_state(&config).await?;
+    let _runtime_lock = runtime_lock::RuntimeLock::acquire(&database_path, &config.storage_dir)?;
+    runtime_validation::validate_database(&config, database_path).await?;
     enable_runtime_logging(&config.root)?;
     tracing::info!(event = "common.config.loaded");
-    let pool = database::connect_validated_location(&_runtime_lock.database_url()?).await?;
+    let pool = database::connect_validated_location(&_runtime_lock.database_path()?).await?;
+    let storage = LocalStorage::open_existing(config.storage_dir.clone())?;
     _runtime_lock.verify_original_paths()?;
-    let storage = LocalStorage::open_existing(config.storage_dir.clone()).await?;
-    let state = build_state(&config, pool, storage, &credentials_key).await?;
+    let state = build_state(&config, pool, storage)?;
     let reconciliation = upload_commit::reconcile_all(&state).await?;
     info!(
         recovered = reconciliation.recovered,
@@ -104,7 +98,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let reconcile_state = state.clone();
     let runtime =
         xcss::server_runtime::ServerRuntime::builder(xcss::server_runtime::ProductDescriptor {
-            id: "xszs".into(),
+            id: "ana-server".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             common_revision: env!("XCSS_REVISION").into(),
             profile: "server-control-plane".into(),
@@ -170,10 +164,10 @@ pub async fn serve(config: Config) -> Result<()> {
     tracing::info!(event = "common.runtime.started");
     let app =
         routes::router(state, runtime_handle.clone())?.layer(axum::middleware::from_fn_with_state(
-            "xszs".to_owned(),
+            "ana-server".to_owned(),
             xcss::server_cli::service_identity_middleware,
         ));
-    info!(address = %config.bind, "xszs server listening");
+    info!(address = %config.bind, "ana-server server listening");
     runtime.serve(transport, app).await?;
     tracing::info!(event = "common.runtime.stopped");
     Ok(())
@@ -181,7 +175,7 @@ pub async fn serve(config: Config) -> Result<()> {
 
 fn initialize_logging(log_level: &str) -> anyhow::Result<()> {
     use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
-    let layer = xcss::log::XcssStructuredLayer::new("xszs")?;
+    let layer = xcss::log::XcssStructuredLayer::new("ana-server")?;
     tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::try_new(log_level)?)
         .with(layer)
@@ -189,10 +183,9 @@ fn initialize_logging(log_level: &str) -> anyhow::Result<()> {
     Ok(())
 }
 fn enable_runtime_logging(root: &std::path::Path) -> anyhow::Result<()> {
-    xcss::state_file::PrivateStateDirectory::open(root.join("logs"))?;
     let file = xcss::log::RotatingLogFile::open(
         root.join("logs"),
-        "xszs",
+        "ana-server",
         xcss::log::LogRetention::default(),
     )?;
     xcss::log::install_rotating_file(file)?;

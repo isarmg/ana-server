@@ -1,3 +1,8 @@
+use ana_protocol::{
+    API_BASE_PATH, AlbumRecord, AssetSummary, CreateTagRequest, DuplicateGroup, EmptyRequest,
+    MediaKind, ResourceSummary, SetTagAssetsRequest, StorageEncoding, SyncAlbumRequest, SyncEvent,
+    SyncPage, TagRecord, TimelinePage, UpdateAssetRequest,
+};
 use axum::{
     Json,
     extract::{Extension, State},
@@ -9,11 +14,6 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool};
 use std::collections::HashMap;
 use uuid::Uuid;
 use xcss::server_cli::{ContractJson, ContractPath, ContractQuery};
-use xszs_protocol::{
-    API_BASE_PATH, AlbumRecord, AssetSummary, CreateTagRequest, DuplicateGroup, EmptyRequest,
-    MediaKind, ResourceSummary, SetTagAssetsRequest, StorageEncoding, SyncAlbumRequest, SyncEvent,
-    SyncPage, TagRecord, TimelinePage, UpdateAssetRequest,
-};
 
 use crate::{audit, auth::AuthContext, error::AppError, routes::AppState};
 
@@ -34,6 +34,9 @@ pub struct TimelineQuery {
     from_ms: Option<i64>,
     to_ms: Option<i64>,
     device_id: Option<Uuid>,
+    capture_month: Option<u8>,
+    capture_before_ms: Option<i64>,
+    has_location: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -79,16 +82,20 @@ pub async fn timeline(
     {
         return Err(AppError::bad_request("from_ms must be before to_ms"));
     }
-    let kind = query.media_kind.as_ref().map(|value| match value {
-        MediaKind::Photo => "photo",
-        MediaKind::Video => "video",
-        MediaKind::Other => "other",
-    });
-    let mut transaction = state.pool.begin().await?;
+    if query
+        .capture_month
+        .is_some_and(|month| !(1..=12).contains(&month))
+    {
+        return Err(AppError::bad_request(
+            "capture_month must be between 1 and 12",
+        ));
+    }
+    let kind = query.media_kind.map(MediaKind::as_str);
     let limit = query.limit.unwrap_or(100).clamp(1, 250) as i64;
     let cursor = query.cursor.as_deref().map(decode_cursor).transpose()?;
     let before_ms = cursor.as_ref().map(|value| value.created_at_ms);
     let before_id = cursor.as_ref().map(|value| value.asset_id);
+    let mut transaction = state.pool.begin().await?;
     let rows = sqlx::query(
         r#"
         SELECT id, source_created_at_ms
@@ -109,8 +116,23 @@ pub async fn timeline(
           AND (?10 IS NULL OR source_created_at_ms >= ?10)
           AND (?11 IS NULL OR source_created_at_ms < ?11)
           AND (?12 IS NULL OR device_id = ?12)
+          AND (?13 IS NULL OR (
+              source_created_at_ms >= unixepoch('1800-01-01') * 1000
+              AND CAST(strftime('%m', source_created_at_ms / 1000.0, 'unixepoch') AS INTEGER) = ?13
+          ))
+          AND (?14 IS NULL OR source_created_at_ms < ?14)
+          AND (?15 IS NULL OR ?15 = EXISTS (
+              SELECT 1 FROM resources r
+              WHERE r.asset_id = assets.id AND r.role != 'thumbnail'
+                AND CASE WHEN json_valid(r.metadata) THEN
+                    json_type(r.metadata, '$.capture_latitude') IN ('real', 'integer')
+                    AND json_type(r.metadata, '$.capture_longitude') IN ('real', 'integer')
+                    AND json_extract(r.metadata, '$.capture_latitude') BETWEEN -90 AND 90
+                    AND json_extract(r.metadata, '$.capture_longitude') BETWEEN -180 AND 180
+                ELSE 0 END
+          ))
         ORDER BY source_created_at_ms DESC, id DESC
-        LIMIT ?13
+        LIMIT ?16
         "#,
     )
     .bind(auth.account_id)
@@ -125,6 +147,9 @@ pub async fn timeline(
     .bind(query.from_ms)
     .bind(query.to_ms)
     .bind(query.device_id)
+    .bind(query.capture_month)
+    .bind(query.capture_before_ms)
+    .bind(query.has_location)
     .bind(limit + 1)
     .fetch_all(&mut *transaction)
     .await?;
@@ -947,9 +972,8 @@ async fn load_asset_summaries(
     let mut asset_query = selected("SELECT a.id,a.source_asset_id,a.media_kind,a.source_created_at_ms,a.favorite,a.archived,
         CASE WHEN a.deleted_at IS NULL THEN NULL ELSE CAST(strftime('%s',a.deleted_at) AS INTEGER)*1000 END AS trashed_at_ms
         FROM assets a WHERE a.account_id=", account, ids);
-    asset_query.push(" AND EXISTS (SELECT 1 FROM resources r WHERE r.asset_id = a.id)");
     let rows = asset_query.build().fetch_all(&mut *connection).await?;
-    let mut resource_query = selected("SELECT r.asset_id,r.id,r.role,r.filename,r.mime_type,r.metadata,b.plaintext_size
+    let mut resource_query = selected("SELECT r.asset_id,r.id,r.role,r.filename,r.mime_type,r.metadata,b.plaintext_size,b.content_blake3
         FROM resources r JOIN blobs b ON b.id=r.blob_id JOIN assets a ON a.id=r.asset_id WHERE a.account_id=", account, ids);
     resource_query.push(" ORDER BY r.created_at,r.id");
     let resources = resource_query.build().fetch_all(&mut *connection).await?;
@@ -965,6 +989,7 @@ async fn load_asset_summaries(
                 filename: r.get("filename"),
                 mime_type: r.get("mime_type"),
                 content_size: r.get::<i64, _>("plaintext_size") as u64,
+                content_blake3: Some(r.get("content_blake3")),
                 storage_encoding: StorageEncoding::PlainV1,
                 metadata: r.get("metadata"),
                 manifest_path: format!("{API_BASE_PATH}/resources/{id}"),
@@ -988,9 +1013,10 @@ async fn load_asset_summaries(
     }
     let mut assets: HashMap<Uuid, AssetSummary> = rows
         .into_iter()
-        .map(|r| {
+        .filter_map(|r| {
             let id: Uuid = r.get("id");
-            (
+            let resources = resource_map.remove(&id)?;
+            Some((
                 id,
                 AssetSummary {
                     asset_id: id,
@@ -1000,10 +1026,10 @@ async fn load_asset_summaries(
                     favorite: r.get("favorite"),
                     archived: r.get("archived"),
                     trashed_at_ms: r.get("trashed_at_ms"),
-                    resources: resource_map.remove(&id).unwrap_or_default(),
+                    resources,
                     tag_names: tag_map.remove(&id).unwrap_or_default(),
                 },
-            )
+            ))
         })
         .collect();
     Ok(ids.iter().filter_map(|id| assets.remove(id)).collect())

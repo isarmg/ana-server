@@ -17,13 +17,6 @@ fn date(v: &Value) -> bool {
 fn cursors(v: &Value) -> bool {
     fields(v, &["previous_cursor", "next_cursor"], nullable_string)
 }
-fn code(v: &Value) -> bool {
-    v.as_str().is_some_and(|s| {
-        s.len() == 36
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-    })
-}
 pub fn instance(v: &Value) -> bool {
     fields(
         v,
@@ -36,8 +29,7 @@ pub fn instance(v: &Value) -> bool {
             "last_seen_at",
         ],
         Value::is_string,
-    ) && code(&v["authorization_code"])
-        && v["online"].is_boolean()
+    ) && v["online"].is_boolean()
 }
 pub fn user(v: &Value) -> bool {
     fields(
@@ -63,7 +55,7 @@ pub fn user(v: &Value) -> bool {
         integer,
     ) && v["instances"]
         .as_array()
-        .is_some_and(|a| a.len() <= 1 && a.iter().all(instance))
+        .is_some_and(|a| a.len() <= 100 && a.iter().all(instance))
 }
 fn query<'a>(path: &'a str, key: &str) -> Option<&'a str> {
     path.split_once('?')?.1.split('&').find_map(|item| {
@@ -114,7 +106,10 @@ pub fn validate(path: &str, v: &Value) -> bool {
                     })
             });
     }
-    if path.contains("/users/") {
+    if path == "/api/v1/admin/users" {
+        return user(v);
+    }
+    if path.starts_with("/api/v1/admin/users/") {
         return user(v) && path.rsplit('/').next().is_none_or(|id| v["id"] == id);
     }
     instance(v)

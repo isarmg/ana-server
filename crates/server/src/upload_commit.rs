@@ -1,16 +1,20 @@
 use std::collections::HashSet;
 
+use ana_protocol::CreateUploadRequest;
 use axum::http::StatusCode;
 use serde_json::Value;
 use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
-use xszs_protocol::CreateUploadRequest;
 
 use crate::{
     audit,
     error::AppError,
     routes::AppState,
     storage::{CommitKeys, ObjectState},
+    upload_records::{
+        BlobCandidate, SUPERSEDED_REASON, ensure_quota, is_superseded, load_blob_candidate,
+        quota_exceeded, upsert_resource,
+    },
 };
 
 const RECEIVING: &str = "receiving";
@@ -19,7 +23,6 @@ const FINALIZING: &str = "finalizing";
 const COMMITTED: &str = "committed";
 const UNKNOWN: &str = "unknown";
 const FAILED: &str = "failed";
-const SUPERSEDED_REASON: &str = "superseded by newer committed resource";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CommitOutcome {
@@ -52,7 +55,6 @@ pub(crate) enum CommitFailpoint {
 struct CommitRecord {
     upload_id: Uuid,
     account_id: Uuid,
-    device_id: Uuid,
     asset_id: Uuid,
     request: CreateUploadRequest,
     commit_state: String,
@@ -80,14 +82,6 @@ struct ReadyCommit {
     expected_size: u64,
     expected_blake3: String,
     proposed_blob_id: Uuid,
-}
-
-#[derive(Debug, Clone)]
-struct BlobCandidate {
-    id: Uuid,
-    storage_path: String,
-    stored_size: i64,
-    content_blake3: String,
 }
 
 enum MetadataResult {
@@ -122,8 +116,15 @@ async fn complete_inner(
     #[cfg_attr(not(test), allow(unused_variables))] failpoint: Option<CommitFailpoint>,
 ) -> Result<CommitOutcome, AppError> {
     // Authorize a real upload before any filesystem lock directory or keyed limit.
-    let record = load_commit(&state.pool, upload_id, required_account_id).await?;
-    let permit = state.completion_admission.try_acquire(record.device_id)?;
+    let device_id: Uuid = sqlx::query_scalar(
+        "SELECT device_id FROM uploads WHERE id = ?1 AND (?2 IS NULL OR account_id = ?2)",
+    )
+    .bind(upload_id)
+    .bind(required_account_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("upload not found"))?;
+    let permit = state.completion_admission.try_acquire(device_id)?;
     let state = state.clone();
     // The owned task retains the work permit after an HTTP request is cancelled.
     crate::routes::run_completion(permit, async move {
@@ -321,13 +322,13 @@ async fn begin_commit(state: &AppState, record: CommitRecord) -> Result<CommitRe
     {
         return mark_failed(state, &record, "persisted upload manifest is invalid").await;
     }
-    let missing: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM upload_parts WHERE upload_id = ? AND received_at IS NULL",
+    let missing: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM upload_parts WHERE upload_id = ? AND received_at IS NULL)",
     )
     .bind(record.upload_id)
     .fetch_one(&state.pool)
     .await?;
-    if missing != 0 {
+    if missing {
         return Err(AppError::conflict("upload still has missing parts"));
     }
 
@@ -339,8 +340,8 @@ async fn begin_commit(state: &AppState, record: CommitRecord) -> Result<CommitRe
         .ok_or_else(AppError::unauthorized)?;
     let account_path: String = row.get("storage_path");
     let quota_bytes: i64 = row.get("quota_bytes");
-    let existing = load_blob_candidate_in(
-        &mut transaction,
+    let existing = load_blob_candidate(
+        &mut *transaction,
         record.account_id,
         &record.request.content_blake3,
     )
@@ -510,7 +511,7 @@ async fn commit_metadata(
     .execute(&mut *transaction)
     .await?;
 
-    let actual = load_blob_candidate_in(&mut transaction, ready.account_id, &ready.expected_blake3)
+    let actual = load_blob_candidate(&mut *transaction, ready.account_id, &ready.expected_blake3)
         .await?
         .ok_or_else(|| AppError::conflict("blob metadata insert did not persist"))?;
     let approved = actual.id == ready.proposed_blob_id && actual.storage_path == ready.final_key
@@ -524,23 +525,7 @@ async fn commit_metadata(
 
     // Two versions of one source resource may upload concurrently. A late
     // completion of the older upload must not replace a newer committed one.
-    let superseded: bool = sqlx::query_scalar(
-        r#"
-        SELECT EXISTS(
-            SELECT 1 FROM uploads newer
-            JOIN uploads current ON current.id = ?
-            WHERE newer.account_id = current.account_id
-              AND newer.asset_id = current.asset_id
-              AND newer.source_resource_id = current.source_resource_id
-              AND newer.rowid > current.rowid
-              AND newer.commit_state = 'committed'
-        )
-        "#,
-    )
-    .bind(ready.upload_id)
-    .fetch_one(&mut *transaction)
-    .await?;
-    if superseded {
+    if is_superseded(&mut *transaction, ready.upload_id).await? {
         // The blob row remains a durable reclamation intent if unlink fails.
         // Clearing the upload's blob/stage references lets normal reconciliation
         // remove both files without an untracked object or a stale receipt.
@@ -626,8 +611,7 @@ async fn validate_blob_candidate(
     ready: &ReadyCommit,
     candidate: &BlobCandidate,
 ) -> Result<(), AppError> {
-    if candidate.stored_size < 0
-        || u64::try_from(candidate.stored_size).ok() != Some(ready.expected_size)
+    if u64::try_from(candidate.stored_size).ok() != Some(ready.expected_size)
         || candidate.content_blake3 != ready.expected_blake3
     {
         return mark_unknown_message(
@@ -802,7 +786,7 @@ async fn load_commit(
 ) -> Result<CommitRecord, AppError> {
     let row = sqlx::query(
         r#"
-        SELECT u.id, u.account_id, u.device_id, u.asset_id, u.request, u.commit_state, u.commit_error,
+        SELECT u.id, u.account_id, u.asset_id, u.request, u.commit_state, u.commit_error,
                u.commit_staged_key, u.commit_final_key, u.commit_account_path,
                u.commit_expected_size, u.commit_expected_blake3, u.commit_blob_id,
                u.commit_resource_id, u.commit_deduplicated,
@@ -820,7 +804,6 @@ async fn load_commit(
     Ok(CommitRecord {
         upload_id: row.get("id"),
         account_id: row.get("account_id"),
-        device_id: row.get("device_id"),
         asset_id: row.get("asset_id"),
         request: serde_json::from_value(row.get::<Value, _>("request"))?,
         commit_state: row.get("commit_state"),
@@ -837,53 +820,6 @@ async fn load_commit(
     })
 }
 
-async fn load_blob_candidate(
-    pool: &SqlitePool,
-    account_id: Uuid,
-    content_blake3: &str,
-) -> Result<Option<BlobCandidate>, AppError> {
-    let row = sqlx::query(
-        r#"
-        SELECT id, storage_path, stored_size, content_blake3
-        FROM blobs
-        WHERE account_id = ? AND content_blake3 = ?
-        "#,
-    )
-    .bind(account_id)
-    .bind(content_blake3)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(blob_candidate_from_row))
-}
-
-async fn load_blob_candidate_in(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    account_id: Uuid,
-    content_blake3: &str,
-) -> Result<Option<BlobCandidate>, AppError> {
-    let row = sqlx::query(
-        r#"
-        SELECT id, storage_path, stored_size, content_blake3
-        FROM blobs
-        WHERE account_id = ? AND content_blake3 = ?
-        "#,
-    )
-    .bind(account_id)
-    .bind(content_blake3)
-    .fetch_optional(&mut **transaction)
-    .await?;
-    Ok(row.map(blob_candidate_from_row))
-}
-
-fn blob_candidate_from_row(row: sqlx::sqlite::SqliteRow) -> BlobCandidate {
-    BlobCandidate {
-        id: row.get("id"),
-        storage_path: row.get("storage_path"),
-        stored_size: row.get("stored_size"),
-        content_blake3: row.get("content_blake3"),
-    }
-}
-
 async fn ensure_commit_quota(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     account_id: Uuid,
@@ -893,71 +829,18 @@ async fn ensure_commit_quota(
     if quota_bytes == 0 {
         return Ok(());
     }
-    let used_bytes: i64 =
-        sqlx::query_scalar("SELECT COALESCE(SUM(stored_size), 0) FROM blobs WHERE account_id = ?")
-            .bind(account_id)
-            .fetch_one(&mut **transaction)
-            .await?;
-    let reserved_bytes: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COALESCE(SUM(p.expected_size), 0)
-        FROM upload_parts p
-        JOIN uploads u ON u.id = p.upload_id
-        WHERE u.account_id = ? AND u.state = 'uploading'
-          AND u.commit_state IN ('receiving', 'commit_started', 'finalizing')
-        "#,
-    )
-    .bind(account_id)
-    .fetch_one(&mut **transaction)
-    .await?;
-    let upload_exists: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM uploads WHERE id = ? AND account_id = ?")
+    let upload_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM uploads WHERE id = ? AND account_id = ?)")
             .bind(upload_id)
             .bind(account_id)
             .fetch_one(&mut **transaction)
             .await?;
-    if upload_exists != 1
-        || used_bytes.checked_add(reserved_bytes).unwrap_or(i64::MAX) > quota_bytes
-    {
-        return Err(AppError::new(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "account storage quota exceeded",
-        ));
+    if !upload_exists {
+        return Err(quota_exceeded());
     }
-    Ok(())
-}
-
-async fn upsert_resource(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    asset_id: Uuid,
-    blob_id: Uuid,
-    request: &CreateUploadRequest,
-) -> Result<Uuid, AppError> {
-    Ok(sqlx::query_scalar(
-        r#"
-        INSERT INTO resources(
-            id, asset_id, blob_id, source_resource_id, role, filename, mime_type,
-            metadata, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-        ON CONFLICT(asset_id, source_resource_id) DO UPDATE SET
-            blob_id = excluded.blob_id,
-            role = excluded.role,
-            filename = excluded.filename,
-            mime_type = excluded.mime_type,
-            metadata = excluded.metadata
-        RETURNING id
-        "#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(asset_id)
-    .bind(blob_id)
-    .bind(&request.source_resource_id)
-    .bind(&request.role)
-    .bind(&request.filename)
-    .bind(&request.mime_type)
-    .bind(&request.metadata)
-    .fetch_one(&mut **transaction)
-    .await?)
+    // This upload already holds its reservation. Unknown commits remain
+    // reserved for new requests, but cannot block existing commit recovery.
+    ensure_quota(&mut **transaction, account_id, quota_bytes, 0, false).await
 }
 
 async fn mark_unknown<T>(

@@ -6,17 +6,17 @@ use axum::{
     response::Response,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::{TryRng, rngs::SysRng};
+use futures_util::TryStreamExt as _;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use uuid::Uuid;
 use xcss::server_cli::{ContractJson, ContractPath, ContractQuery};
 
-use crate::{error::AppError, routes::AppState};
+use crate::{account_login, error::AppError, routes::AppState, storage::LocalStorage};
 
 // Administrator JSON is consumed as exact JavaScript integers.
 const MAX_JSON_INTEGER: i64 = (1_i64 << 53) - 1;
+const DEFAULT_QUOTA_BYTES: i64 = 100 * 1024 * 1024 * 1024;
 
 fn require_json_integer(value: i64) -> Result<i64, AppError> {
     if !(0..=MAX_JSON_INTEGER).contains(&value) {
@@ -28,12 +28,6 @@ fn require_json_integer(value: i64) -> Result<i64, AppError> {
     Ok(value)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CreateInstanceRequest {
-    name: Option<String>,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateUserRequest {
@@ -41,6 +35,21 @@ pub(crate) struct UpdateUserRequest {
     display_name: String,
     storage_path: String,
     quota_bytes: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateUserRequest {
+    username: String,
+    password: String,
+    display_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetUserPasswordRequest {
+    password: String,
+    username: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -66,7 +75,6 @@ pub(crate) struct AdminInstance {
     platform: String,
     status: String,
     online: bool,
-    authorization_code: String,
     created_at: String,
     last_seen_at: String,
 }
@@ -149,7 +157,7 @@ pub(crate) async fn require_admin(
         request.headers(),
         request.uri(),
         request.method(),
-        "xszs",
+        "ana-server",
         state.administrator_origin,
     )
     .await
@@ -239,8 +247,9 @@ pub(crate) async fn overview(
         .fetch_all(&state.pool)
         .await?
         .into_iter()
-        .map(|row| row_to_user(&state, row))
+        .map(|row| row_to_user(row, Vec::new()))
         .collect::<Result<Vec<_>, _>>()?;
+    load_overview_instances(&state, &mut users).await?;
     if cursor.as_ref().is_some_and(|cursor| cursor.before) {
         users.reverse();
     }
@@ -276,7 +285,7 @@ pub(crate) async fn overview(
     let totals = sqlx::query("SELECT \
         (SELECT COUNT(*) FROM accounts) total_users, \
         (SELECT COUNT(*) FROM accounts WHERE quota_bytes=0) unlimited_users, \
-        (SELECT COUNT(*) FROM devices WHERE pairing_status='paired' AND last_seen_at IS NOT NULL AND last_seen_at>=datetime('now','-10 minutes')) online_users, \
+        (SELECT COUNT(DISTINCT account_id) FROM devices WHERE status='active' AND token_hash IS NOT NULL AND last_seen_at>=datetime('now','-10 minutes')) online_users, \
         (SELECT COALESCE(SUM(stored_size),0) FROM blobs) used_bytes, \
         (SELECT COALESCE(SUM(p.expected_size),0) FROM upload_parts p JOIN uploads u ON u.id=p.upload_id WHERE u.state='uploading' AND u.commit_state IN ('receiving','commit_started','finalizing','unknown')) pending_bytes, \
         (SELECT COALESCE(SUM(quota_bytes),0) FROM accounts WHERE quota_bytes>0) quota_bytes")
@@ -509,34 +518,82 @@ pub(crate) async fn logs(
     }))
 }
 
-pub(crate) async fn create_instance(
+pub(crate) async fn create_user(
     State(state): State<AppState>,
-    ContractJson(request): ContractJson<CreateInstanceRequest>,
-) -> Result<(StatusCode, Json<AdminInstance>), AppError> {
-    let account_id = Uuid::new_v4();
+    ContractJson(request): ContractJson<CreateUserRequest>,
+) -> Result<(StatusCode, Json<AdminUser>), AppError> {
     let id = Uuid::new_v4();
-    let name = request.name.as_deref().unwrap_or("新实例").trim();
-    let storage_path = format!("blobs/{account_id}");
-    let quota_bytes = 100 * 1024 * 1024 * 1024_i64;
-    validate_policy(name, &storage_path, quota_bytes)?;
-    ensure_unique_path(&state, &storage_path, None).await?;
-    state.storage.validate_account_path(&storage_path).await?;
-    let code = random_authorization_code();
-    let encrypted = state
-        .secrets
-        .encrypt_client_authorization(&id.to_string(), &code)?;
-    let hash = Sha256::digest(code.as_bytes()).to_vec();
+    let username = request.username.trim();
+    let display_name = request.display_name.trim();
+    let storage_path = format!("blobs/{id}");
+    account_login::validate_username(username)?;
+    validate_policy(display_name, &storage_path, DEFAULT_QUOTA_BYTES)?;
+    let password_hash = account_login::hash_password(&state, request.password).await?;
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let username = format!("instance-{}", account_id.simple());
+    ensure_unique_username(&mut transaction, username, None).await?;
+    ensure_unique_path(&mut transaction, &state.storage, &storage_path, None).await?;
+    state.storage.validate_account_path(&storage_path).await?;
     sqlx::query("INSERT INTO accounts(id,username,display_name,storage_path,quota_bytes,created_at) VALUES(?,?,?,?,?,datetime('now'))")
-        .bind(account_id).bind(username).bind(name).bind(&storage_path)
-        .bind(quota_bytes).execute(&mut *transaction).await?;
-    sqlx::query("INSERT INTO devices(id,account_id,name,platform,token_hash,authorization_code_hash,authorization_code_enc,pairing_status,created_at,last_seen_at) VALUES(?,?,?,'unknown',NULL,?,?,'pending',datetime('now'),NULL)")
-        .bind(id).bind(account_id).bind(name).bind(hash).bind(encrypted).execute(&mut *transaction).await?;
-    write_instance_audit(&mut transaction, account_id, id, "device.instance.create").await?;
+        .bind(id).bind(username).bind(display_name).bind(storage_path).bind(DEFAULT_QUOTA_BYTES)
+        .execute(&mut *transaction).await?;
+    sqlx::query("INSERT INTO account_credentials(account_id,password_hash) VALUES(?,?)")
+        .bind(id)
+        .bind(password_hash)
+        .execute(&mut *transaction)
+        .await?;
+    write_account_audit(&mut transaction, id, "account.create").await?;
     transaction.commit().await?;
-    tracing::info!(event = "xszs.instance.created", instance_id = %id, instance_type = "device");
-    Ok((StatusCode::CREATED, load_instance(&state, id).await?))
+    Ok((StatusCode::CREATED, Json(load_user(&state, id).await?)))
+}
+
+pub(crate) async fn set_user_password(
+    State(state): State<AppState>,
+    ContractPath(id): ContractPath<Uuid>,
+    ContractJson(request): ContractJson<SetUserPasswordRequest>,
+) -> Result<StatusCode, AppError> {
+    let username = request.username.as_deref().map(str::trim);
+    if let Some(username) = username {
+        account_login::validate_username(username)?;
+    }
+    let password_hash = account_login::hash_password(&state, request.password).await?;
+    let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let account_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?)")
+            .bind(id)
+            .fetch_one(&mut *transaction)
+            .await?;
+    if !account_exists {
+        return Err(AppError::not_found("user not found"));
+    }
+    if let Some(username) = username {
+        ensure_unique_username(&mut transaction, username, Some(id)).await?;
+        sqlx::query("UPDATE accounts SET username=? WHERE id=?")
+            .bind(username)
+            .bind(id)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    sqlx::query(
+        "INSERT INTO account_credentials(account_id,password_hash) VALUES(?,?) \
+         ON CONFLICT(account_id) DO UPDATE SET password_hash=excluded.password_hash",
+    )
+    .bind(id)
+    .bind(password_hash)
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query("UPDATE devices SET token_hash=NULL WHERE account_id=?")
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query(
+        "UPDATE api_keys SET revoked_at=datetime('now') WHERE account_id=? AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .execute(&mut *transaction)
+    .await?;
+    write_account_audit(&mut transaction, id, "account.password.set").await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(crate) async fn update_user(
@@ -547,11 +604,11 @@ pub(crate) async fn update_user(
     let username = request.username.trim();
     let display_name = request.display_name.trim();
     let storage_path = request.storage_path.trim();
-    validate_username(username)?;
+    account_login::validate_username(username)?;
     validate_policy(display_name, storage_path, request.quota_bytes)?;
-    ensure_unique_username(&state, username, Some(id)).await?;
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    ensure_unique_path(&state, storage_path, Some(id)).await?;
+    ensure_unique_username(&mut transaction, username, Some(id)).await?;
+    ensure_unique_path(&mut transaction, &state.storage, storage_path, Some(id)).await?;
     let current_path: Option<String> =
         sqlx::query_scalar("SELECT storage_path FROM accounts WHERE id = ?")
             .bind(id)
@@ -588,50 +645,8 @@ pub(crate) async fn update_user(
     if changed.rows_affected() == 0 {
         return Err(AppError::not_found("user not found"));
     }
-    sqlx::query("UPDATE devices SET name=? WHERE account_id=?")
-        .bind(display_name)
-        .bind(id)
-        .execute(&mut *transaction)
-        .await?;
     transaction.commit().await?;
     Ok(Json(load_user(&state, id).await?))
-}
-
-pub(crate) async fn rotate_instance_authorization(
-    State(state): State<AppState>,
-    ContractPath(id): ContractPath<Uuid>,
-) -> Result<Json<AdminInstance>, AppError> {
-    let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let instance: Option<(Uuid, String)> =
-        sqlx::query_as("SELECT account_id, pairing_status FROM devices WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut *transaction)
-            .await?;
-    let (account_id, status) = instance.ok_or_else(|| AppError::not_found("instance not found"))?;
-    if status != "pending" && status != "paired" {
-        return Err(AppError::conflict(
-            "revoked instance cannot be reauthorized",
-        ));
-    }
-    let code = random_authorization_code();
-    let encrypted = state
-        .secrets
-        .encrypt_client_authorization(&id.to_string(), &code)?;
-    let hash = Sha256::digest(code.as_bytes()).to_vec();
-    sqlx::query("UPDATE devices SET token_hash=NULL,authorization_code_hash=?,authorization_code_enc=?,pairing_status='pending',last_seen_at=datetime('now') WHERE id=?")
-        .bind(hash).bind(encrypted).bind(id).execute(&mut *transaction).await?;
-    sqlx::query("UPDATE api_keys SET revoked_at = datetime('now') WHERE device_id = ? AND revoked_at IS NULL")
-        .bind(id).execute(&mut *transaction).await?;
-    write_instance_audit(
-        &mut transaction,
-        account_id,
-        id,
-        "device.authorization.rotate",
-    )
-    .await?;
-    transaction.commit().await?;
-    tracing::info!(event = "xszs.instance.authorization_rotated", instance_id = %id, instance_type = "device");
-    load_instance(&state, id).await
 }
 
 pub(crate) async fn revoke_instance(
@@ -640,45 +655,25 @@ pub(crate) async fn revoke_instance(
 ) -> Result<StatusCode, AppError> {
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let row: Option<(Uuid, String)> =
-        sqlx::query_as("SELECT account_id,pairing_status FROM devices WHERE id=?")
+        sqlx::query_as("SELECT account_id,status FROM devices WHERE id=?")
             .bind(id)
             .fetch_optional(&mut *transaction)
             .await?;
     let Some((account_id, status)) = row else {
         return Err(AppError::not_found("instance not found"));
     };
-    if status == "cancelled" || status == "revoked" {
+    if status == "revoked" {
         return Ok(StatusCode::NO_CONTENT);
     }
-    sqlx::query("UPDATE devices SET token_hash=NULL,pairing_status=? WHERE id=?")
-        .bind(if status == "pending" {
-            "cancelled"
-        } else {
-            "revoked"
-        })
+    sqlx::query("UPDATE devices SET token_hash=NULL,status='revoked' WHERE id=?")
         .bind(id)
         .execute(&mut *transaction)
         .await?;
     sqlx::query("UPDATE api_keys SET revoked_at = datetime('now') WHERE device_id = ? AND revoked_at IS NULL")
         .bind(id).execute(&mut *transaction).await?;
-    write_instance_audit(
-        &mut transaction,
-        account_id,
-        id,
-        if status == "pending" {
-            "device.pairing.cancel"
-        } else {
-            "device.instance.revoke"
-        },
-    )
-    .await?;
+    write_instance_audit(&mut transaction, account_id, id, "device.instance.revoke").await?;
     transaction.commit().await?;
-    let event = if status == "pending" {
-        "xszs.instance.pairing_cancelled"
-    } else {
-        "xszs.instance.revoked"
-    };
-    tracing::info!(event, instance_id = %id, instance_type = "device");
+    tracing::info!(event = "ana-server.instance.revoked", instance_id = %id, instance_type = "device");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -688,42 +683,28 @@ pub(crate) async fn remove_instance(
 ) -> Result<StatusCode, AppError> {
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let row: Option<(Uuid, String)> =
-        sqlx::query_as("SELECT account_id,pairing_status FROM devices WHERE id=?")
+        sqlx::query_as("SELECT account_id,status FROM devices WHERE id=?")
             .bind(id)
             .fetch_optional(&mut *transaction)
             .await?;
     let Some((account_id, status)) = row else {
         return Err(AppError::not_found("instance not found"));
     };
-    if status != "cancelled" && status != "revoked" {
-        return Err(AppError::conflict(
-            "cancel or revoke the instance before deleting it",
-        ));
+    if status != "revoked" {
+        return Err(AppError::conflict("revoke the device before deleting it"));
     }
     let references: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM assets WHERE device_id=?) + (SELECT COUNT(*) FROM uploads WHERE device_id=?) + (SELECT COUNT(*) FROM albums WHERE device_id=?) + (SELECT COUNT(*) FROM api_keys WHERE device_id=? AND revoked_at IS NULL)")
         .bind(id).bind(id).bind(id).bind(id).fetch_one(&mut *transaction).await?;
     if references != 0 {
         return Err(AppError::conflict("instance still owns backup records"));
     }
-    // Blob rows are the durable retry queue for failed physical deletion.
-    // Cascading them away would strand their files outside reconciliation.
-    let pending_blobs: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM blobs WHERE account_id = ?)")
-            .bind(account_id)
-            .fetch_one(&mut *transaction)
-            .await?;
-    if pending_blobs {
-        return Err(AppError::conflict(
-            "instance still has blobs awaiting reclamation",
-        ));
-    }
     write_instance_audit(&mut transaction, account_id, id, "device.instance.delete").await?;
-    sqlx::query("DELETE FROM accounts WHERE id=?")
-        .bind(account_id)
+    sqlx::query("DELETE FROM devices WHERE id=?")
+        .bind(id)
         .execute(&mut *transaction)
         .await?;
     transaction.commit().await?;
-    tracing::info!(event = "xszs.instance.deleted", instance_id = %id, instance_type = "device");
+    tracing::info!(event = "ana-server.instance.deleted", instance_id = %id, instance_type = "device");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -738,71 +719,71 @@ async fn write_instance_audit(
     Ok(())
 }
 
-fn random_authorization_code() -> String {
-    const ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-    let mut value = String::with_capacity(36);
-    let mut bytes = [0_u8; 64];
-    while value.len() < 36 {
-        SysRng
-            .try_fill_bytes(&mut bytes)
-            .expect("operating system entropy is available");
-        for byte in bytes {
-            if byte < 252 {
-                value.push(ALPHABET[usize::from(byte % 36)] as char);
-                if value.len() == 36 {
-                    break;
-                }
-            }
-        }
-    }
-    value
+async fn write_account_audit(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    account_id: Uuid,
+    action: &str,
+) -> Result<(), AppError> {
+    sqlx::query("INSERT INTO audit_events(account_id,actor_kind,action,entity_kind,entity_id,occurred_at) VALUES(?1,'administrator',?2,'account',?1,datetime('now'))")
+        .bind(account_id).bind(action).execute(&mut **transaction).await?;
+    Ok(())
 }
 
-async fn load_instance(state: &AppState, id: Uuid) -> Result<Json<AdminInstance>, AppError> {
-    load_instances(state, id)
-        .await?
-        .into_iter()
-        .next()
-        .map(Json)
-        .ok_or_else(|| AppError::not_found("instance not found"))
+const INSTANCE_SELECT: &str = "SELECT d.id,d.account_id,d.name,d.platform,d.status, \
+    (d.status='active' AND d.token_hash IS NOT NULL AND d.last_seen_at IS NOT NULL AND d.last_seen_at>=datetime('now','-10 minutes')) online, \
+    strftime('%Y-%m-%dT%H:%M:%SZ',d.created_at) created_at, \
+    COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ',d.last_seen_at),'') last_seen_at \
+    FROM devices d";
+
+fn row_to_instance(row: sqlx::sqlite::SqliteRow) -> Result<AdminInstance, AppError> {
+    let id: Uuid = row.try_get("id")?;
+    Ok(AdminInstance {
+        id,
+        name: row.try_get("name")?,
+        platform: row.try_get("platform")?,
+        status: row.try_get("status")?,
+        online: row.try_get("online")?,
+        created_at: row.try_get("created_at")?,
+        last_seen_at: row.try_get("last_seen_at")?,
+    })
 }
 
-async fn load_instances(state: &AppState, only: Uuid) -> Result<Vec<AdminInstance>, AppError> {
-    let rows = sqlx::query("SELECT id,account_id,name,platform,pairing_status,(pairing_status='paired' AND last_seen_at IS NOT NULL AND last_seen_at>=datetime('now','-10 minutes')) online,authorization_code_enc,strftime('%Y-%m-%dT%H:%M:%SZ',created_at) created_at,COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ',last_seen_at),'') last_seen_at FROM devices WHERE id=? LIMIT 1")
-        .bind(only).fetch_all(&state.pool).await?;
-    rows.into_iter()
-        .map(|row| {
-            let id: Uuid = row.get("id");
-            let encrypted: Vec<u8> = row.get("authorization_code_enc");
-            Ok(AdminInstance {
-                id,
-                name: row.get("name"),
-                platform: row.get("platform"),
-                status: row.get("pairing_status"),
-                online: row.get("online"),
-                authorization_code: state
-                    .secrets
-                    .decrypt_client_authorization(&id.to_string(), &encrypted)?,
-                created_at: row.get("created_at"),
-                last_seen_at: row.get("last_seen_at"),
-            })
-        })
-        .collect()
-}
-
-// Current schema enforces devices_account_unique_idx. LEFT JOIN yields at most
-// one instance per account; the page and a direct detail response stay bounded.
 const USER_SELECT: &str = "SELECT a.id,a.username,a.display_name,a.storage_path,a.quota_bytes, \
     strftime('%Y-%m-%dT%H:%M:%SZ',a.created_at) AS created_at, \
     COALESCE((SELECT SUM(b.stored_size) FROM blobs b WHERE b.account_id=a.id),0) AS used_bytes, \
     COALESCE((SELECT SUM(p.expected_size) FROM upload_parts p JOIN uploads u ON u.id=p.upload_id WHERE u.account_id=a.id AND u.state='uploading' AND u.commit_state IN ('receiving','commit_started','finalizing','unknown')),0) AS pending_bytes, \
-    CASE WHEN d.id IS NULL THEN 0 ELSE 1 END AS device_count, \
+    (SELECT COUNT(*) FROM devices d WHERE d.account_id=a.id) AS device_count, \
     (SELECT COUNT(*) FROM resources r JOIN assets s ON s.id=r.asset_id WHERE s.account_id=a.id) AS resource_count, \
-    COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ',d.last_seen_at),'') AS last_seen_at, \
-    d.id instance_id,d.name instance_name,d.platform,d.pairing_status, \
-    COALESCE(d.pairing_status='paired' AND d.last_seen_at IS NOT NULL AND d.last_seen_at>=datetime('now','-10 minutes'),0) online, \
-    d.authorization_code_enc,strftime('%Y-%m-%dT%H:%M:%SZ',d.created_at) instance_created_at \
-    FROM accounts a LEFT JOIN devices d ON d.account_id=a.id";
+    COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ',(SELECT MAX(d.last_seen_at) FROM devices d WHERE d.account_id=a.id)),'') AS last_seen_at \
+    FROM accounts a";
+
+async fn load_overview_instances(
+    state: &AppState,
+    users: &mut [AdminUser],
+) -> Result<(), AppError> {
+    if users.is_empty() {
+        return Ok(());
+    }
+    // The list needs a representative device, while details loads the account's devices.
+    let mut query = QueryBuilder::<Sqlite>::new(INSTANCE_SELECT);
+    query.push(" WHERE d.account_id IN (");
+    let mut ids = query.separated(",");
+    for user in users.iter() {
+        ids.push_bind(user.id);
+    }
+    ids.push_unseparated(
+        ") AND d.id=(SELECT first.id FROM devices first WHERE first.account_id=d.account_id \
+        ORDER BY (first.status='active') DESC,first.last_seen_at DESC,first.id LIMIT 1)",
+    );
+    let mut instances = std::collections::HashMap::with_capacity(users.len());
+    for row in query.build().fetch_all(&state.pool).await? {
+        instances.insert(row.try_get::<Uuid, _>("account_id")?, row_to_instance(row)?);
+    }
+    for user in users {
+        user.instances.extend(instances.remove(&user.id));
+    }
+    Ok(())
+}
 
 async fn load_user(state: &AppState, id: Uuid) -> Result<AdminUser, AppError> {
     let sql = format!("{USER_SELECT} WHERE a.id=?");
@@ -811,33 +792,27 @@ async fn load_user(state: &AppState, id: Uuid) -> Result<AdminUser, AppError> {
         .fetch_optional(&state.pool)
         .await?
         .ok_or_else(|| AppError::not_found("user not found"))?;
-    row_to_user(state, row)
+    let sql = format!(
+        "{INSTANCE_SELECT} WHERE d.account_id=? ORDER BY \
+        (d.status='active') DESC,d.last_seen_at DESC,d.id LIMIT 100"
+    );
+    let instances = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .map(row_to_instance)
+        .collect::<Result<Vec<_>, _>>()?;
+    row_to_user(row, instances)
 }
 
-fn row_to_user(state: &AppState, row: sqlx::sqlite::SqliteRow) -> Result<AdminUser, AppError> {
-    let account_id = row.try_get("id")?;
-    let instance_id: Option<Uuid> = row.try_get("instance_id")?;
-    let last_seen_at: String = row.try_get("last_seen_at")?;
-    let instances = if let Some(id) = instance_id {
-        let encrypted: Vec<u8> = row.try_get("authorization_code_enc")?;
-        vec![AdminInstance {
-            id,
-            name: row.try_get("instance_name")?,
-            platform: row.try_get("platform")?,
-            status: row.try_get("pairing_status")?,
-            online: row.try_get("online")?,
-            authorization_code: state
-                .secrets
-                .decrypt_client_authorization(&id.to_string(), &encrypted)?,
-            created_at: row.try_get("instance_created_at")?,
-            last_seen_at: last_seen_at.clone(),
-        }]
-    } else {
-        Vec::new()
-    };
+fn row_to_user(
+    row: sqlx::sqlite::SqliteRow,
+    instances: Vec<AdminInstance>,
+) -> Result<AdminUser, AppError> {
     let exact = |field| -> Result<i64, AppError> { require_json_integer(row.try_get(field)?) };
     Ok(AdminUser {
-        id: account_id,
+        id: row.try_get("id")?,
         username: row.try_get("username")?,
         display_name: row.try_get("display_name")?,
         storage_path: row.try_get("storage_path")?,
@@ -847,7 +822,7 @@ fn row_to_user(state: &AppState, row: sqlx::sqlite::SqliteRow) -> Result<AdminUs
         device_count: row.try_get("device_count")?,
         resource_count: exact("resource_count")?,
         created_at: row.try_get("created_at")?,
-        last_seen_at,
+        last_seen_at: row.try_get("last_seen_at")?,
         instances,
     })
 }
@@ -879,22 +854,8 @@ fn validate_policy(
     Ok(())
 }
 
-fn validate_username(username: &str) -> Result<(), AppError> {
-    if username.len() < 3
-        || username.len() > 64
-        || !username.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
-        })
-    {
-        return Err(AppError::bad_request(
-            "username must contain 3 to 64 letters, digits, dots, dashes or underscores",
-        ));
-    }
-    Ok(())
-}
-
 async fn ensure_unique_username(
-    state: &AppState,
+    connection: &mut SqliteConnection,
     username: &str,
     except_id: Option<Uuid>,
 ) -> Result<(), AppError> {
@@ -903,7 +864,7 @@ async fn ensure_unique_username(
     )
     .bind(username)
     .bind(except_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(connection)
     .await?;
     if existing.is_some() {
         return Err(AppError::conflict("username is already in use"));
@@ -912,20 +873,18 @@ async fn ensure_unique_username(
 }
 
 async fn ensure_unique_path(
-    state: &AppState,
+    connection: &mut SqliteConnection,
+    storage: &LocalStorage,
     storage_path: &str,
     except_id: Option<Uuid>,
 ) -> Result<(), AppError> {
-    let existing = sqlx::query("SELECT storage_path FROM accounts WHERE ?1 IS NULL OR id<>?1")
-        .bind(except_id)
-        .fetch_all(&state.pool)
-        .await?;
-    for row in existing {
-        let assigned: String = row.get("storage_path");
-        if state
-            .storage
-            .account_paths_overlap(storage_path, &assigned)?
-        {
+    let mut existing = sqlx::query_scalar::<_, String>(
+        "SELECT storage_path FROM accounts WHERE ?1 IS NULL OR id<>?1",
+    )
+    .bind(except_id)
+    .fetch(connection);
+    while let Some(assigned) = existing.try_next().await? {
+        if storage.account_paths_overlap(storage_path, &assigned)? {
             return Err(AppError::conflict(
                 "storage_path overlaps another user's directory",
             ));
@@ -1061,19 +1020,6 @@ mod tests {
     }
 
     #[test]
-    fn generated_authorization_codes_have_the_shared_format() {
-        for _ in 0..64 {
-            let value = random_authorization_code();
-            assert_eq!(value.len(), 36);
-            assert!(
-                value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
-            );
-        }
-    }
-
-    #[test]
     fn instance_name_policy_counts_unicode_characters() {
         for character in ["a", "中", "あ", "😀"] {
             assert!(validate_policy(&character.repeat(32), "blobs/test", 0).is_ok());
@@ -1099,12 +1045,12 @@ mod tests {
     }
 
     #[test]
-    fn create_request_uses_the_server_default_when_name_is_omitted() {
-        let request: CreateInstanceRequest = serde_json::from_value(serde_json::json!({})).unwrap();
-        assert!(request.name.is_none());
+    fn create_account_requires_explicit_credentials() {
+        assert!(serde_json::from_value::<CreateUserRequest>(serde_json::json!({})).is_err());
         assert!(
-            serde_json::from_value::<CreateInstanceRequest>(serde_json::json!({"other": true}))
-                .is_err()
+            serde_json::from_value::<CreateUserRequest>(serde_json::json!({
+                "username": "alex", "display_name": "Alex", "password": "example password", "other": true
+            })).is_err()
         );
     }
 

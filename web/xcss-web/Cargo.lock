@@ -1113,7 +1113,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "xszs-web"
+name = "ana-server-web"
 version = "0.1.0"
 dependencies = [
  "gloo-timers",

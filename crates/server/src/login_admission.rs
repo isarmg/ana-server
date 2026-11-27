@@ -8,20 +8,20 @@ use std::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 pub(crate) const LOGIN_BODY_LIMIT_BYTES: usize = 4 * 1024;
-const INSTANCE_BURST: u32 = 8;
-const INSTANCE_REFILL_INTERVAL: Duration = Duration::from_secs(15);
-const INSTANCE_ENTRY_CAPACITY: usize = 4096;
+const ACCOUNT_BURST: u32 = 8;
+const ACCOUNT_REFILL_INTERVAL: Duration = Duration::from_secs(15);
+const ACCOUNT_ENTRY_CAPACITY: usize = 4096;
 const RATE_ENTRY_TTL: Duration = Duration::from_secs(15 * 60);
 #[derive(Clone)]
 pub(crate) struct LoginAdmission {
-    rates: Arc<Mutex<BoundedBuckets<Uuid>>>,
-    work: Arc<Semaphore>,
+    password_rates: Arc<Mutex<BoundedBuckets<Option<Uuid>>>>,
+    password_work: Arc<Semaphore>,
 }
 impl Default for LoginAdmission {
     fn default() -> Self {
         Self::new(
-            BucketPolicy::new(INSTANCE_BURST, INSTANCE_REFILL_INTERVAL),
-            INSTANCE_ENTRY_CAPACITY,
+            BucketPolicy::new(ACCOUNT_BURST, ACCOUNT_REFILL_INTERVAL),
+            ACCOUNT_ENTRY_CAPACITY,
             RATE_ENTRY_TTL,
         )
     }
@@ -29,21 +29,22 @@ impl Default for LoginAdmission {
 impl LoginAdmission {
     fn new(policy: BucketPolicy, capacity: usize, ttl: Duration) -> Self {
         Self {
-            rates: Arc::new(Mutex::new(BoundedBuckets::new(policy, capacity, ttl))),
-            work: Arc::new(Semaphore::new(16)),
+            password_rates: Arc::new(Mutex::new(BoundedBuckets::new(policy, capacity, ttl))),
+            password_work: Arc::new(Semaphore::new(4)),
         }
     }
-    pub(crate) fn acquire_work(&self) -> Result<OwnedSemaphorePermit, AppError> {
-        self.work.clone().try_acquire_owned().map_err(|_| {
-            AppError::too_many_requests_with_message(1, "pairing work capacity is busy")
-        })
-    }
-    pub(crate) fn check_instance(&self, verified_instance: Uuid) -> Result<(), AppError> {
-        self.rates
+    pub(crate) fn check_password_attempt(&self, account_id: Option<Uuid>) -> Result<(), AppError> {
+        self.password_rates
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .check_at(verified_instance, Instant::now())
+            .check_at(account_id, Instant::now())
             .map_err(rate_limited)
+    }
+
+    pub(crate) fn acquire_password_work(&self) -> Result<OwnedSemaphorePermit, AppError> {
+        self.password_work.clone().try_acquire_owned().map_err(|_| {
+            AppError::too_many_requests_with_message(1, "password verification capacity is busy")
+        })
     }
 }
 fn rate_limited(delay: Duration) -> AppError {
@@ -186,17 +187,17 @@ where
 mod tests {
     use super::*;
     #[test]
-    fn verified_instance_limits_do_not_share_an_address_or_credential_bucket() {
+    fn user_rate_limits_distinguish_accounts_and_share_a_bucket_for_unknowns() {
         let admission = LoginAdmission::new(
             BucketPolicy::new(1, Duration::from_secs(60)),
             2,
             Duration::from_secs(300),
         );
         let first = Uuid::new_v4();
-        admission.check_instance(first).unwrap();
-        assert!(admission.check_instance(first).is_err());
-        admission.check_instance(Uuid::new_v4()).unwrap();
-        assert!(admission.check_instance(Uuid::new_v4()).is_err());
+        admission.check_password_attempt(Some(first)).unwrap();
+        assert!(admission.check_password_attempt(Some(first)).is_err());
+        admission.check_password_attempt(None).unwrap();
+        assert!(admission.check_password_attempt(None).is_err());
     }
     #[test]
     fn bounded_buckets_expire_and_only_evict_replenished_entries() {

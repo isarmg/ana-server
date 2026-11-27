@@ -12,7 +12,7 @@ use sqlx::SqlitePool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use xszs_protocol::{CreateUploadRequest, MediaKind, StorageEncoding, UploadPartSpec};
+use ana_protocol::{CreateUploadRequest, MediaKind, StorageEncoding, UploadPartSpec};
 
 use crate::{
     admin, api_access,
@@ -30,6 +30,9 @@ const ADMIN_PASSWORD: &str = "test-admin-password";
 const USERNAME: &str = "media-owner";
 const PASSWORD: &str = "correct-horse-battery-staple";
 
+#[path = "account_login_tests.rs"]
+mod account_login_tests;
+
 #[path = "tag_limit_tests.rs"]
 mod tag_limit_tests;
 
@@ -42,13 +45,13 @@ struct TestWorkspace {
 
 impl TestWorkspace {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("xszs-sqlite-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("ana-server-sqlite-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("create test workspace");
         Self { root }
     }
 
     fn database(&self) -> PathBuf {
-        self.root.join("xszs.db")
+        self.root.join("ana-server.db")
     }
 
     fn data(&self) -> PathBuf {
@@ -144,15 +147,6 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
     };
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&config.data_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    if !config.data_dir.join("secrets.json").exists() {
-        xcss::server_secrets::initialize(
-            &config.data_dir,
-            &crate::secret_definition::Secrets {
-                credentials_key: [7; 32],
-            },
-        )
-        .unwrap();
-    }
     let service = xcss::admin_core::AdministratorService::new(
         xcss::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
     );
@@ -167,12 +161,8 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
         .await
         .unwrap();
     }
-    let credentials_key = crate::secrets::load(&config.data_dir)
-        .unwrap()
-        .credentials_key;
-    let state = crate::build_state(&config, pool.clone(), storage, &credentials_key)
-        .await
-        .expect("build xcss-backed test state");
+    let state =
+        crate::build_state(&config, pool.clone(), storage).expect("build xcss-backed test state");
     upload_commit::reconcile_all(&state)
         .await
         .expect("reconcile uploads on test startup");
@@ -182,7 +172,7 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
 async fn test_router(state: AppState) -> Router {
     let runtime =
         xcss::server_runtime::ServerRuntime::builder(xcss::server_runtime::ProductDescriptor {
-            id: "xszs".into(),
+            id: "ana-server".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             common_revision: env!("XCSS_REVISION").into(),
             profile: "server-control-plane".into(),
@@ -447,7 +437,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         &app,
         json_request(
             Method::POST,
-            "/v1/auth/bootstrap",
+            "/v1/auth/login",
             json!({
                 "username": USERNAME,
                 "password": PASSWORD,
@@ -536,7 +526,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         .to_owned();
     let mut missing_csrf = json_request(
         Method::POST,
-        "/api/v1/admin/instances",
+        "/api/v1/admin/users",
         json!({}),
         None,
         Some((&admin_cookie, &admin_csrf)),
@@ -548,7 +538,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         &app,
         json_request(
             Method::POST,
-            "/api/v1/admin/instances",
+            "/api/v1/admin/users",
             json!({
                 "username": "loose-admin-created-user",
                 "password": PASSWORD,
@@ -572,13 +562,13 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
     );
     assert_eq!(storage_snapshot(&workspace.data()), empty_storage);
 
-    let created_instance = json_body(
+    let created_account = json_body(
         send(
             &app,
             json_request(
                 Method::POST,
-                "/api/v1/admin/instances",
-                json!({"name": "Media Owner"}),
+                "/api/v1/admin/users",
+                json!({"username": USERNAME, "password": PASSWORD, "display_name": "Media Owner"}),
                 None,
                 Some((&admin_cookie, &admin_csrf)),
             ),
@@ -587,17 +577,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         .await,
     )
     .await;
-    let instance_id = Uuid::from_str(
-        created_instance["id"]
-            .as_str()
-            .expect("created instance id"),
-    )
-    .expect("valid instance id");
-    let account_id: Uuid = sqlx::query_scalar("SELECT account_id FROM devices WHERE id=?")
-        .bind(instance_id)
-        .fetch_one(&pool)
-        .await
-        .expect("created instance account");
+    let account_id = Uuid::from_str(created_account["id"].as_str().unwrap()).unwrap();
     let admin_logs = json_body(
         send(
             &app,
@@ -613,8 +593,8 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         .await,
     )
     .await;
-    assert_eq!(admin_logs["logs"][0]["action"], "device.instance.create");
-    assert_eq!(admin_logs["logs"][0]["entity_id"], instance_id.to_string());
+    assert_eq!(admin_logs["logs"][0]["action"], "account.create");
+    assert_eq!(admin_logs["logs"][0]["entity_id"], account_id.to_string());
     let storage_path: String = sqlx::query_scalar("SELECT storage_path FROM accounts WHERE id=?")
         .bind(account_id)
         .fetch_one(&pool)
@@ -625,7 +605,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         .fetch_one(&pool)
         .await
         .expect("created internal storage identity");
-    assert!(generated_username.starts_with("instance-"));
+    assert_eq!(generated_username, USERNAME);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT quota_bytes FROM accounts WHERE id=?")
             .bind(account_id)
@@ -638,13 +618,13 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM devices")
             .fetch_one(&pool)
             .await
-            .expect("count atomically created devices"),
-        1
+            .expect("account creation does not enroll a device"),
+        0
     );
 
     for invalid_storage_path in [
-        "/tmp/xszs-outside",
-        "../xszs-outside",
+        "/tmp/ana-server-outside",
+        "../ana-server-outside",
         "blobs//invalid",
         "uploads/account",
     ] {
@@ -689,7 +669,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         &app,
         json_request(
             Method::POST,
-            "/api/v1/admin/users",
+            "/api/v1/admin/instances",
             json!({"name": "Removed two-step account creation"}),
             None,
             Some((&admin_cookie, &admin_csrf)),
@@ -714,8 +694,8 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
             &app,
             json_request(
                 Method::POST,
-                "/api/v1/admin/instances",
-                json!({"name": "Disposable Instance"}),
+                "/api/v1/admin/users",
+                json!({"username": "disposable", "password": PASSWORD, "display_name": "Disposable Instance"}),
                 None,
                 Some((&admin_cookie, &admin_csrf)),
             ),
@@ -724,14 +704,11 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         .await,
     )
     .await;
-    let disposable_id = Uuid::from_str(disposable["id"].as_str().expect("disposable instance id"))
-        .expect("valid disposable instance id");
-    let disposable_account_id: Uuid =
-        sqlx::query_scalar("SELECT account_id FROM devices WHERE id=?")
-            .bind(disposable_id)
-            .fetch_one(&pool)
-            .await
-            .expect("disposable account id");
+    let disposable_account_id = Uuid::from_str(disposable["id"].as_str().unwrap()).unwrap();
+    let disposable_login = json_body(send(&app, json_request(
+        Method::POST, "/v1/auth/login", json!({"username":"disposable","password":PASSWORD,"device_name":"Disposable Phone","platform":"test"}), None, None,
+    ), StatusCode::OK).await).await;
+    let disposable_id = Uuid::from_str(disposable_login["device_id"].as_str().unwrap()).unwrap();
     let disposable_username: String =
         sqlx::query_scalar("SELECT username FROM accounts WHERE id=?")
             .bind(disposable_account_id)
@@ -758,7 +735,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
     for (method, suffix, expected_accounts) in [
         (Method::POST, "/revoke", 2_i64),
         (Method::POST, "/revoke", 2_i64),
-        (Method::DELETE, "", 1_i64),
+        (Method::DELETE, "", 2_i64),
     ] {
         send(
             &app,
@@ -780,29 +757,26 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
             expected_accounts
         );
     }
-    for _ in 0..12 {
-        let unknown = format!("{}0000", Uuid::new_v4().simple());
-        let response = app
-            .clone()
-            .oneshot(json_request(
-                Method::POST,
-                "/v1/auth/bootstrap",
-                json!({"authorization_code":unknown,"device_name":"Unknown","platform":"test"}),
-                None,
-                None,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
+    send(
+        &app,
+        json_request(
+            Method::POST,
+            "/v1/auth/login",
+            json!({"username":"unknown-user","password":PASSWORD,"device_name":"Unknown","platform":"test"}),
+            None,
+            None,
+        ),
+        StatusCode::UNAUTHORIZED,
+    ).await;
     let bootstrap = json_body(
         send(
             &app,
             json_request(
                 Method::POST,
-                "/v1/auth/bootstrap",
+                "/v1/auth/login",
                 json!({
-                    "authorization_code": created_instance["authorization_code"],
+                    "username": USERNAME,
+                    "password": PASSWORD,
                     "device_name": "Test Phone",
                     "platform": "test"
                 }),
@@ -910,7 +884,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
     );
     assert_eq!(storage_snapshot(&workspace.data()), pre_upload_storage);
 
-    let content = b"xszs-sqlite-regression";
+    let content = b"ana-server-sqlite-regression";
     let content_hash = blake3::hash(content).to_hex().to_string();
     let created_upload = json_body(
         send(
@@ -1352,7 +1326,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
 }
 
 #[tokio::test]
-async fn rotating_or_revoking_an_instance_invalidates_its_api_keys() {
+async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let (account_id, device_id) =
@@ -1383,12 +1357,15 @@ async fn rotating_or_revoking_an_instance_invalidates_its_api_keys() {
     let key_token = key["token"].as_str().unwrap();
     get_json(&app, "/v1/devices", key_token).await;
 
-    let _ = admin::rotate_instance_authorization(
+    admin::set_user_password(
         axum::extract::State(state.clone()),
-        xcss::server_cli::ContractPath(device_id),
+        xcss::server_cli::ContractPath(account_id),
+        xcss::server_cli::ContractJson(
+            serde_json::from_value(json!({"password":PASSWORD})).unwrap(),
+        ),
     )
     .await
-    .expect("rotate instance authorization");
+    .expect("reset account password");
     for token in [original_token, key_token] {
         send(
             &app,
@@ -1405,23 +1382,13 @@ async fn rotating_or_revoking_an_instance_invalidates_its_api_keys() {
             .unwrap();
     assert!(revoked_at.is_some());
 
-    let encrypted: Vec<u8> =
-        sqlx::query_scalar("SELECT authorization_code_enc FROM devices WHERE id = ?")
-            .bind(device_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let code = state
-        .secrets
-        .decrypt_client_authorization(&device_id.to_string(), &encrypted)
-        .unwrap();
     let bootstrap = json_body(
         send(
             &app,
             json_request(
                 Method::POST,
-                "/v1/auth/bootstrap",
-                json!({"authorization_code":code,"device_name":"Repaired","platform":"test"}),
+                "/v1/auth/login",
+                json!({"username":"commit-account-key-revocation","password":PASSWORD,"device_name":"Phone","platform":"test","device_id":device_id}),
                 None,
                 None,
             ),
@@ -1478,13 +1445,9 @@ async fn rotating_or_revoking_an_instance_invalidates_its_api_keys() {
         StatusCode::UNAUTHORIZED,
     )
     .await;
-    let error = admin::rotate_instance_authorization(
-        axum::extract::State(state.clone()),
-        xcss::server_cli::ContractPath(device_id),
-    )
-    .await
-    .expect_err("revoked instance must not be reauthorized");
-    assert_eq!(error.status, StatusCode::CONFLICT);
+    send(&app, json_request(Method::POST, "/v1/auth/login",
+        json!({"username":"commit-account-key-revocation","password":PASSWORD,"device_name":"Phone","platform":"test","device_id":device_id}), None, None,
+    ), StatusCode::CONFLICT).await;
     admin::remove_instance(
         axum::extract::State(state.clone()),
         xcss::server_cli::ContractPath(device_id),
@@ -1497,7 +1460,7 @@ async fn rotating_or_revoking_an_instance_invalidates_its_api_keys() {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        0
+        1
     );
     drop(app);
     close_test_state(state, pool).await;
@@ -1775,17 +1738,11 @@ async fn seed_account(pool: &SqlitePool, storage_path: &str, suffix: &str) -> (U
     .await
     .expect("insert commit test account");
     let device_id = Uuid::new_v4();
-    let authorization_code = format!("{}0000", Uuid::new_v4().simple());
-    let authorization_hash = sha2::Sha256::digest(authorization_code.as_bytes()).to_vec();
-    let authorization_encrypted = crate::crypto::SecretBox::new(&[7; 32])
-        .encrypt_client_authorization(&device_id.to_string(), &authorization_code)
-        .expect("encrypt commit test authorization code");
     sqlx::query(
         r#"
         INSERT INTO devices(
-            id, account_id, name, platform, token_hash, authorization_code_hash,
-            authorization_code_enc, pairing_status, created_at, last_seen_at
-        ) VALUES (?, ?, ?, 'test', ?, ?, ?, 'paired', datetime('now'), datetime('now'))
+            id, account_id, name, platform, token_hash, status, created_at, last_seen_at
+        ) VALUES (?, ?, ?, 'test', ?, 'active', datetime('now'), datetime('now'))
         "#,
     )
     .bind(device_id)
@@ -1796,8 +1753,6 @@ async fn seed_account(pool: &SqlitePool, storage_path: &str, suffix: &str) -> (U
             .as_bytes()
             .to_vec(),
     )
-    .bind(authorization_hash)
-    .bind(authorization_encrypted)
     .execute(pool)
     .await
     .expect("insert commit test device");
@@ -2373,7 +2328,7 @@ async fn trashed_unfinished_upload_asset_can_be_deleted() {
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth),
         xcss::server_cli::ContractPath(asset_id),
-        xcss::server_cli::ContractJson(xszs_protocol::EmptyRequest {}),
+        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .expect("a trashed asset does not need a completed resource to be deleted");
@@ -2437,7 +2392,7 @@ async fn deleting_completed_asset_reclaims_orphan_upload_parts() {
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth),
         xcss::server_cli::ContractPath(completed.asset_id),
-        xcss::server_cli::ContractJson(xszs_protocol::EmptyRequest {}),
+        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .unwrap();
@@ -2524,7 +2479,7 @@ async fn asset_deletion_preserves_a_published_upload_until_recovery_finishes() {
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth.clone()),
         xcss::server_cli::ContractPath(asset_id),
-        xcss::server_cli::ContractJson(xszs_protocol::EmptyRequest {}),
+        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .expect_err("deletion must retain the only published-object recovery receipt");
@@ -2545,7 +2500,7 @@ async fn asset_deletion_preserves_a_published_upload_until_recovery_finishes() {
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth),
         xcss::server_cli::ContractPath(asset_id),
-        xcss::server_cli::ContractJson(xszs_protocol::EmptyRequest {}),
+        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .unwrap();
@@ -3060,6 +3015,68 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
         StatusCode::BAD_REQUEST,
     )
     .await;
+    let location = json!({"capture_latitude": 34.0522, "capture_longitude": -118.2437});
+    sqlx::query("UPDATE resources SET metadata=? WHERE asset_id=?")
+        .bind(&location)
+        .bind(video_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Capture times are interpreted as UTC and the annual cutoff is exclusive.
+    let capture = 1_731_888_000_000_i64; // 2024-11-18T00:00:00Z
+    sqlx::query("UPDATE assets SET source_created_at_ms=? WHERE id=?")
+        .bind(capture)
+        .bind(video_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let places = get_json(&app, "/v1/timeline?has_location=true", "token-gallery").await;
+    assert_eq!(places["items"].as_array().unwrap().len(), 1);
+    assert_eq!(places["items"][0]["asset_id"], video["asset_id"]);
+    assert_eq!(places["items"][0]["resources"][0]["metadata"], location);
+    assert_eq!(
+        get_json(
+            &app,
+            "/v1/timeline?has_location=true",
+            "token-gallery-other"
+        )
+        .await["items"],
+        json!([])
+    );
+    let replay = get_json(
+        &app,
+        format!(
+            "/v1/timeline?capture_month=11&capture_before_ms={}",
+            capture + 1
+        ),
+        "token-gallery",
+    )
+    .await;
+    assert_eq!(replay["items"].as_array().unwrap().len(), 1);
+    assert_eq!(replay["items"][0]["asset_id"], video["asset_id"]);
+    assert_eq!(
+        get_json(
+            &app,
+            format!("/v1/timeline?capture_month=11&capture_before_ms={capture}"),
+            "token-gallery"
+        )
+        .await["items"],
+        json!([])
+    );
+    assert_eq!(
+        get_json(&app, "/v1/timeline?capture_month=12", "token-gallery").await["items"],
+        json!([])
+    );
+    sqlx::query("UPDATE resources SET metadata=? WHERE asset_id=?")
+        .bind(json!({"capture_latitude": "34.0522", "capture_longitude": -118.2437}))
+        .bind(video_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_json(&app, "/v1/timeline?has_location=true", "token-gallery").await["items"],
+        json!([])
+    );
     let all = get_json(&app, "/v1/timeline", "token-gallery").await;
     for summary in all["items"].as_array().unwrap() {
         assert_eq!(
@@ -3383,14 +3400,17 @@ async fn administrator_logs_page_every_event_on_the_selected_utc_day() {
         &app,
         json_request(
             Method::POST,
-            "/api/v1/admin/instances",
-            json!({"name": "Log fixture"}),
+            "/api/v1/admin/users",
+            json!({"username":"log-fixture","password":PASSWORD,"display_name":"Log fixture"}),
             None,
             Some((&cookie, &csrf)),
         ),
         StatusCode::CREATED,
     )
     .await;
+    send(&app, json_request(Method::POST, "/v1/auth/login",
+        json!({"username":"log-fixture","password":PASSWORD,"device_name":"Fixture Phone","platform":"test"}), None, None,
+    ), StatusCode::OK).await;
     let account_id: Uuid = sqlx::query_scalar("SELECT id FROM accounts LIMIT 1")
         .fetch_one(&pool)
         .await
@@ -3481,7 +3501,7 @@ async fn administrator_logs_page_every_event_on_the_selected_utc_day() {
     }
     assert_eq!(
         all_logs.len(),
-        207,
+        208,
         "every record is reachable through bounded pages"
     );
     assert!(
@@ -3572,7 +3592,7 @@ async fn administrator_logs_page_every_event_on_the_selected_utc_day() {
         .collect();
     assert_eq!(
         actions,
-        ["instance.key", "instance.device", "device.instance.create"],
+        ["instance.key", "instance.device", "account.login"],
         "account ownership alone must not leak other instance events"
     );
     send(
@@ -3809,20 +3829,6 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
     );
     assert!(page["next_cursor"].is_null());
     let target = accounts[124].0;
-    // A corrupt unrelated authorization must not force a selected detail read
-    // through the entire administrator list or expose another instance's code.
-    let unrelated = accounts[0].1;
-    let original: Vec<u8> =
-        sqlx::query_scalar("SELECT authorization_code_enc FROM devices WHERE id=?")
-            .bind(unrelated)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    sqlx::query("UPDATE devices SET authorization_code_enc=zeroblob(64) WHERE id=?")
-        .bind(unrelated)
-        .execute(&pool)
-        .await
-        .unwrap();
     let detail = json_body(
         send(
             &app,
@@ -3836,12 +3842,6 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
     assert_eq!(detail["instances"].as_array().unwrap().len(), 1);
     assert_eq!(detail["used_bytes"], stored.len());
     assert_eq!(detail["pending_bytes"], pending.len());
-    sqlx::query("UPDATE devices SET authorization_code_enc=? WHERE id=?")
-        .bind(original)
-        .bind(unrelated)
-        .execute(&pool)
-        .await
-        .unwrap();
     send(
         &app,
         json_request(
@@ -3899,8 +3899,8 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
             &app,
             json_request(
                 Method::POST,
-                "/api/v1/admin/instances",
-                json!({"name":"same"}),
+                "/api/v1/admin/users",
+                json!({"username":"new-same","password":PASSWORD,"display_name":"same"}),
                 None,
                 Some((&cookie, &csrf)),
             ),
@@ -3909,12 +3909,7 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
         .await,
     )
     .await;
-    let created_device = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-    let created_account: Uuid = sqlx::query_scalar("SELECT account_id FROM devices WHERE id=?")
-        .bind(created_device)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let created_account = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     let created_detail = json_body(
         send(
             &app,
@@ -3924,7 +3919,7 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
         .await,
     )
     .await;
-    assert_eq!(created_detail["instances"][0]["id"], created["id"]);
+    assert_eq!(created_detail["instances"], json!([]));
     let refreshed =
         json_body(send(&app, get("/api/v1/admin/overview".into()), StatusCode::OK).await).await;
     assert_eq!(refreshed["total_users"], 125);
@@ -4045,7 +4040,7 @@ async fn upload_manifest_http_budget_accepts_max_parts_and_rejects_oversized_bod
 async fn production_auth_uses_origin_and_secure_cookie_without_forwarded_proto() {
     let workspace = TestWorkspace::new();
     let (mut state, pool) = test_state(&workspace.database(), &workspace.data()).await;
-    state.config.development = false;
+    std::sync::Arc::make_mut(&mut state.config).development = false;
     state.administrator_origin = xcss::admin_auth::AdministratorOriginMode::ProductionHttps;
     let app = test_router(state).await;
     // This route used to return 426 unless an explicitly trusted proxy supplied XFP.

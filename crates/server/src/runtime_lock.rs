@@ -22,10 +22,9 @@ pub(crate) struct RuntimeLock {
 
 #[cfg(target_os = "linux")]
 impl RuntimeLock {
-    pub(crate) fn acquire(database_url: &str, data_dir: &Path) -> anyhow::Result<Self> {
-        let database = sqlite_database_path(database_url)?;
+    pub(crate) fn acquire(database: &Path, data_dir: &Path) -> anyhow::Result<Self> {
         let mut locations = vec![
-            lock_location(&database, "SQLite database", ResourceKind::RegularFile)?,
+            lock_location(database, "SQLite database", ResourceKind::RegularFile)?,
             lock_location(data_dir, "DATA_DIR", ResourceKind::Directory)?,
         ];
         locations.sort_by(|left, right| left.path.cmp(&right.path));
@@ -56,7 +55,7 @@ impl RuntimeLock {
                 Mode::empty(),
                 resolve,
             )
-            .with_context(|| "open xszs runtime lock parent without following links")?;
+            .with_context(|| "open ana-server runtime lock parent without following links")?;
             let initial_resource = match statat(
                 &parent_fd,
                 &location.resource_name,
@@ -66,12 +65,12 @@ impl RuntimeLock {
                     let actual = FileType::from_raw_mode(metadata.st_mode);
                     ensure!(
                         actual == location.kind.file_type(),
-                        "xszs runtime resource is a symbolic link or has the wrong type"
+                        "ana-server runtime resource is a symbolic link or has the wrong type"
                     );
                     if actual == FileType::RegularFile {
                         ensure!(
                             metadata.st_nlink == 1,
-                            "xszs SQLite resource has multiple hard links"
+                            "ana-server SQLite resource has multiple hard links"
                         );
                     }
                     Some((metadata.st_dev, metadata.st_ino))
@@ -79,7 +78,7 @@ impl RuntimeLock {
                 Err(Errno::NOENT) => None,
                 Err(error) => {
                     return Err(std::io::Error::from(error))
-                        .context("inspect xszs runtime resource");
+                        .context("inspect ana-server runtime resource");
                 }
             };
             let parent_metadata = fstat(&parent_fd)?;
@@ -90,7 +89,7 @@ impl RuntimeLock {
                 Mode::from_raw_mode(0o600),
                 resolve,
             )
-            .with_context(|| "open xszs runtime lock")?;
+            .with_context(|| "open ana-server runtime lock")?;
             let metadata = fstat(&fd)?;
             ensure!(
                 FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile
@@ -100,10 +99,10 @@ impl RuntimeLock {
             match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
                 Ok(()) => files.push(File::from(fd)),
                 Err(Errno::WOULDBLOCK) => {
-                    anyhow::bail!("xszs service or diagnostic command is already running")
+                    anyhow::bail!("ana-server service or diagnostic command is already running")
                 }
                 Err(error) => {
-                    return Err(std::io::Error::from(error)).context("lock xszs runtime");
+                    return Err(std::io::Error::from(error)).context("lock ana-server runtime");
                 }
             }
             locked_locations.push(LockedLocation {
@@ -124,16 +123,17 @@ impl RuntimeLock {
     }
     /// The actual SQLx database location stays bound to the directory owning
     /// the held database lock, including connections opened later by the pool.
-    pub(crate) fn database_url(&self) -> anyhow::Result<String> {
+    pub(crate) fn database_path(&self) -> anyhow::Result<PathBuf> {
         self.verify_original_paths()?;
         let location = self
             .locations
             .iter()
             .find(|location| matches!(location.kind, ResourceKind::RegularFile))
             .context("database runtime location is required")?;
-        let path = PathBuf::from(format!("/proc/self/fd/{}", location.parent.as_raw_fd()))
-            .join(&location.resource_name);
-        Ok(format!("sqlite://{}", path.display()))
+        Ok(
+            PathBuf::from(format!("/proc/self/fd/{}", location.parent.as_raw_fd()))
+                .join(&location.resource_name),
+        )
     }
 
     /// Metadata-only verification remains safe after SQLx starts: opening and
@@ -144,7 +144,7 @@ impl RuntimeLock {
             ensure!(
                 original_parent.is_dir()
                     && (original_parent.dev(), original_parent.ino()) == location.parent_identity,
-                "xszs runtime resource parent changed after acquiring its lock"
+                "ana-server runtime resource parent changed after acquiring its lock"
             );
             let original_path = location.original_parent.join(&location.resource_name);
             let anchored = statat(
@@ -161,12 +161,12 @@ impl RuntimeLock {
                             && location.resource_identity.is_none_or(
                                 |identity| identity == (anchored.st_dev, anchored.st_ino)
                             ),
-                        "xszs runtime resource identity changed after acquiring its lock"
+                        "ana-server runtime resource identity changed after acquiring its lock"
                     );
                     if matches!(location.kind, ResourceKind::RegularFile) {
                         ensure!(
                             anchored.st_nlink == 1,
-                            "xszs SQLite resource has multiple hard links"
+                            "ana-server SQLite resource has multiple hard links"
                         );
                     }
                 }
@@ -174,7 +174,7 @@ impl RuntimeLock {
                     if original.kind() == std::io::ErrorKind::NotFound
                         && location.resource_identity.is_none() => {}
                 _ => {
-                    anyhow::bail!("xszs runtime resource changed after acquiring its lock")
+                    anyhow::bail!("ana-server runtime resource changed after acquiring its lock")
                 }
             }
         }
@@ -184,15 +184,14 @@ impl RuntimeLock {
 
 #[cfg(not(target_os = "linux"))]
 impl RuntimeLock {
-    pub(crate) fn acquire(database_url: &str, _data_dir: &Path) -> anyhow::Result<Self> {
-        sqlite_database_path(database_url)?;
-        anyhow::bail!("secure xszs runtime locking requires Linux openat2")
+    pub(crate) fn acquire(_database: &Path, _data_dir: &Path) -> anyhow::Result<Self> {
+        anyhow::bail!("secure ana-server runtime locking requires Linux openat2")
     }
-    pub(crate) fn database_url(&self) -> anyhow::Result<String> {
-        anyhow::bail!("secure xszs runtime locking requires Linux openat2")
+    pub(crate) fn database_path(&self) -> anyhow::Result<PathBuf> {
+        anyhow::bail!("secure ana-server runtime locking requires Linux openat2")
     }
     pub(crate) fn verify_original_paths(&self) -> anyhow::Result<()> {
-        anyhow::bail!("secure xszs runtime locking requires Linux openat2")
+        anyhow::bail!("secure ana-server runtime locking requires Linux openat2")
     }
 }
 
@@ -258,7 +257,7 @@ fn lock_location(resource: &Path, label: &str, kind: ResourceKind) -> anyhow::Re
         .to_os_string();
     let mut lock_name = std::ffi::OsString::from(".");
     lock_name.push(&resource_name);
-    lock_name.push(".xszs.lock");
+    lock_name.push(".ana-server.lock");
     let parent = clean
         .parent()
         .with_context(|| format!("{label} must have a parent directory"))?
@@ -272,49 +271,18 @@ fn lock_location(resource: &Path, label: &str, kind: ResourceKind) -> anyhow::Re
     })
 }
 
-pub(crate) fn sqlite_database_path(database_url: &str) -> anyhow::Result<PathBuf> {
-    let value = database_url
-        .strip_prefix("sqlite://")
-        .context("DATABASE_URL must use the sqlite scheme")?;
-    ensure!(
-        !value.is_empty() && value != ":memory:",
-        "xszs requires a file SQLite database"
-    );
-    ensure!(
-        !value.contains('\0'),
-        "SQLite database path must not contain NUL"
-    );
-    let path = PathBuf::from(value);
-    ensure!(path.is_absolute(), "SQLite database path must be absolute");
-    ensure!(
-        path.file_name().is_some(),
-        "SQLite database path must name a file"
-    );
-    ensure!(
-        !path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir)),
-        "SQLite database path must not contain parent traversal"
-    );
-    Ok(path)
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
     use uuid::Uuid;
 
-    fn database_url(path: &Path) -> String {
-        format!("sqlite://{}", path.display())
-    }
-
     #[test]
     fn exclusive_runtime_lock_rejects_service_and_cli_overlap() {
         let root = std::env::temp_dir().join(format!("media-runtime-lock-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let data = root.join("data");
-        let database = database_url(&root.join("app.sqlite3"));
+        let database = root.join("app.sqlite3");
         let first = RuntimeLock::acquire(&database, &data).unwrap();
         assert!(RuntimeLock::acquire(&database, &data).is_err());
         drop(first);
@@ -326,8 +294,8 @@ mod tests {
     fn either_shared_database_or_shared_data_directory_is_exclusive() {
         let root = std::env::temp_dir().join(format!("media-runtime-lock-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let database_a = database_url(&root.join("a.sqlite3"));
-        let database_b = database_url(&root.join("b.sqlite3"));
+        let database_a = root.join("a.sqlite3");
+        let database_b = root.join("b.sqlite3");
         let data_a = root.join("data-a");
         let data_b = root.join("data-b");
 
@@ -351,9 +319,8 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         let path = database_parent.join("app.sqlite3");
         std::fs::write(&path, b"original generation").unwrap();
-        let lock = RuntimeLock::acquire(&database_url(&path), &data).unwrap();
-        let anchored_url = lock.database_url().unwrap();
-        let anchored_path = sqlite_database_path(&anchored_url).unwrap();
+        let lock = RuntimeLock::acquire(&path, &data).unwrap();
+        let anchored_path = lock.database_path().unwrap();
         assert_eq!(
             std::fs::read(&anchored_path).unwrap(),
             b"original generation"
@@ -366,7 +333,7 @@ mod tests {
             b"original generation"
         );
         assert!(lock.verify_original_paths().is_err());
-        assert!(lock.database_url().is_err());
+        assert!(lock.database_path().is_err());
         drop(lock);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -379,7 +346,7 @@ mod tests {
         std::fs::create_dir(&data).unwrap();
         let path = root.join("app.sqlite3");
         std::fs::write(&path, b"original generation").unwrap();
-        let lock = RuntimeLock::acquire(&database_url(&path), &data).unwrap();
+        let lock = RuntimeLock::acquire(&path, &data).unwrap();
         std::fs::rename(&path, root.join("old.sqlite3")).unwrap();
         std::fs::write(&path, b"replacement generation").unwrap();
         assert!(lock.verify_original_paths().is_err());
@@ -393,9 +360,9 @@ mod tests {
         let real = root.join("real");
         std::fs::create_dir_all(&real).unwrap();
         symlink(&real, root.join("linked-parent")).unwrap();
-        let database = database_url(&root.join("app.sqlite3"));
+        let database = root.join("app.sqlite3");
         assert!(RuntimeLock::acquire(&database, &root.join("linked-parent/data")).is_err());
-        assert!(!root.join("linked-parent/.data.xszs.lock").exists());
+        assert!(!root.join("linked-parent/.data.ana-server.lock").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -411,8 +378,8 @@ mod tests {
         symlink(&real_database, &linked_database).unwrap();
         symlink(&real_data, &linked_data).unwrap();
 
-        assert!(RuntimeLock::acquire(&database_url(&linked_database), &real_data).is_err());
-        assert!(RuntimeLock::acquire(&database_url(&real_database), &linked_data).is_err());
+        assert!(RuntimeLock::acquire(&linked_database, &real_data).is_err());
+        assert!(RuntimeLock::acquire(&real_database, &linked_data).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -427,17 +394,17 @@ mod tests {
         let database_alias = root.join("alias.sqlite3");
         std::fs::write(&database, b"hardlink-identity-test").unwrap();
         std::fs::hard_link(&database, &database_alias).unwrap();
-        assert!(RuntimeLock::acquire(&database_url(&database), &data_a).is_err());
-        assert!(RuntimeLock::acquire(&database_url(&database_alias), &data_b).is_err());
+        assert!(RuntimeLock::acquire(&database, &data_a).is_err());
+        assert!(RuntimeLock::acquire(&database_alias, &data_b).is_err());
 
         std::fs::remove_file(&database_alias).unwrap();
         let disposable = root.join("disposable.sqlite3");
-        RuntimeLock::acquire(&database_url(&disposable), &data_a).unwrap();
-        let lock = root.join(".disposable.sqlite3.xszs.lock");
+        RuntimeLock::acquire(&disposable, &data_a).unwrap();
+        let lock = root.join(".disposable.sqlite3.ana-server.lock");
         let aliased_database = root.join("lock-alias.sqlite3");
-        let lock_alias = root.join(".lock-alias.sqlite3.xszs.lock");
+        let lock_alias = root.join(".lock-alias.sqlite3.ana-server.lock");
         std::fs::hard_link(lock, lock_alias).unwrap();
-        assert!(RuntimeLock::acquire(&database_url(&aliased_database), &data_b).is_err());
+        assert!(RuntimeLock::acquire(&aliased_database, &data_b).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

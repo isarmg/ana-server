@@ -8,7 +8,7 @@ use std::{
 };
 #[path = "administrator.rs"]
 mod administrator;
-const PRODUCT: &str = "xszs";
+const PRODUCT: &str = "ana-server";
 pub async fn initialize_empty(pool: &SqlitePool) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
     let objects: i64 =
@@ -90,6 +90,5 @@ pub async fn initialize_root(root: &Path) -> anyhow::Result<()> {
         .await?;
     xcss::sqlite::checkpoint(&pool).await?;
     pool.close().await;
-    xcss::server_secrets::initialize(&state, &serde_json::json!({"credentials_key":vec![9u8;32]}))?;
     Ok(())
 }

@@ -72,8 +72,8 @@ for (const snapshot of ["content-blocks.css", "provenance.json", "verify.mjs"]) 
 
 const main = readFileSync(new URL("../src/main-xcss-web.js", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-assert.match(main, /pkg\/xszs_web\.js/);
-assert.match(main, /xszs_web_bg\.wasm\?url/);
+assert.match(main, /pkg\/ana_server_web\.js/);
+assert.match(main, /ana_server_web_bg\.wasm\?url/);
 assert.match(main, /xcss-web\/vendor\/xcss-web\/startup\.js/);
 assert.doesNotMatch(main, /server-corners|server-corner-geometry|startup\.json/);
 const rust = readFileSync(new URL("../xcss-web/src/lib.rs", import.meta.url), "utf8");
@@ -81,7 +81,7 @@ assert.match(rust, /xcss_web::mount_server\("root",/);
 // Ignore generated lint attributes and formatting while retaining the shared
 // shell renderer, its matching props builder, and the exact product binding.
 const shellStructure = rust.replace(/#\[[^\]]*\]/g, "").replace(/\s+/g, "");
-assert.match(shellStructure, /component_view\(&AdminShell,\{letmutprops=component_props_builder\(&AdminShell\)\.product\(\{"xszs"\},?\)/);
+assert.match(shellStructure, /component_view\(&AdminShell,\{letmutprops=component_props_builder\(&AdminShell\)\.product\(\{"ana-server"\},?\)/);
 
 assert.doesNotMatch(main, /AdministratorsPanel|平台管理员|Platform administrators/);
 assert.doesNotMatch(main, /useAdministratorSession|function Login|localStorage|sessionStorage|error\.message/);

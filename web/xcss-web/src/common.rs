@@ -240,7 +240,7 @@ pub fn has_timezone(v: &str) -> bool {
 }
 pub fn timestamp(v: &str) -> String {
     if v == "—" || v.is_empty() {
-        return t("尚未配对", "Not paired yet");
+        return t("尚未登录", "No sign-in yet");
     }
     if !has_timezone(v) {
         return t("未知", "Unknown");
@@ -452,11 +452,11 @@ pub fn HeaderActions(
                             .class("xcss-button")
                             .aria_label(
                                 ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move ||
-                                t("新建实例", "Create instance")),
+                                t("新建账号", "Create account")),
                             )
                             .title(
                                 ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move ||
-                                t("新建实例", "Create instance")),
+                                t("新建账号", "Create account")),
                             )
                             .disabled(
                                 ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move ||
@@ -577,7 +577,7 @@ pub fn PageNav(selected: Signal<String>, #[prop(default = true)] logs: bool) -> 
                                             move || {
                                                 (!location.get().starts_with("details")
                                                     && !location.get().starts_with("logs")
-                                                    && location.get() != "account")
+                                                    && !matches!(location.get().as_str(), "account" | "new-account"))
                                                     .to_string()
                                             },
                                         ),
@@ -1079,6 +1079,9 @@ fn invalid_response() -> ApiError {
 fn valid_mutation_response(path: &str, method: &str, value: &Value) -> bool {
     let no_content = method == "DELETE"
         || method == "POST" && path.ends_with("/revoke")
+        || method == "PUT"
+            && path.starts_with("/api/v1/admin/users/")
+            && path.ends_with("/password")
         || method == "PATCH" && path.starts_with("/api/v1/monitoring/client-instances/");
     if no_content {
         value.is_null()

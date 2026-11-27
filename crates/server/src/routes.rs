@@ -1,3 +1,8 @@
+use ana_protocol::{
+    API_BASE_PATH, CompleteUploadResponse, CreateUploadRequest, CreateUploadResponse, EmptyRequest,
+    MediaKind, ResourceManifest, StorageEncoding, UPLOAD_OPERATION_HEADER, UploadDisposition,
+    UploadPartSpec, UploadStatusResponse, parse_upload_operation,
+};
 use axum::{
     Json, Router,
     body::Body,
@@ -6,35 +11,34 @@ use axum::{
     middleware,
     routing::{get, post, put},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::{TryRng, rngs::SysRng};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use sqlx::{Row, SqlitePool};
-use std::sync::Arc;
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
 use uuid::Uuid;
 use xcss::server_cli::{ContractJson, ContractPath};
-use xszs_protocol::{
-    API_BASE_PATH, BootstrapRequest, BootstrapResponse, CompleteUploadResponse,
-    CreateUploadRequest, CreateUploadResponse, EmptyRequest, MediaKind, ResourceManifest,
-    StorageEncoding, UPLOAD_OPERATION_HEADER, UploadDisposition, UploadPartSpec,
-    UploadStatusResponse, parse_upload_operation,
-};
 
 use crate::{
-    admin, api_access, audit,
+    account_login, admin, api_access, audit,
     auth::{AuthContext, require_auth},
     config::Config,
+    database,
     error::AppError,
     library,
     login_admission::LoginAdmission,
     metrics,
     storage::{LocalStorage, ObjectState},
     upload_commit,
+    upload_records::{
+        BlobCandidate, SUPERSEDED_REASON, ensure_quota, is_superseded, load_blob_candidate,
+        missing_parts, upsert_resource,
+    },
 };
 
 // A legal 4096-part manifest plus bounded metadata fits this budget.
@@ -43,10 +47,9 @@ const UPLOAD_MANIFEST_BODY_LIMIT: usize = 1024 * 1024;
 #[derive(Clone)]
 pub struct AppState {
     pub web_directory: Option<Arc<xcss::web_assets::DirectoryAssets>>,
-    pub secrets: crate::crypto::SecretBox,
     pub pool: SqlitePool,
     pub storage: LocalStorage,
-    pub config: Config,
+    pub config: Arc<Config>,
     pub login_admission: LoginAdmission,
     pub upload_admission: UploadAdmission,
     pub completion_admission: UploadAdmission,
@@ -57,11 +60,9 @@ pub struct AppState {
 
 #[derive(Clone)]
 pub struct UploadAdmission {
-    global: std::sync::Arc<Semaphore>,
+    global: Arc<Semaphore>,
     per_instance_limit: usize,
-    instances: std::sync::Arc<
-        std::sync::Mutex<std::collections::HashMap<Uuid, std::sync::Weak<Semaphore>>>,
-    >,
+    instances: Arc<Mutex<HashMap<Uuid, Weak<Semaphore>>>>,
 }
 
 pub(crate) struct UploadPermit {
@@ -72,37 +73,36 @@ pub(crate) struct UploadPermit {
 impl UploadAdmission {
     pub fn new(global_limit: usize, per_instance_limit: usize) -> Self {
         Self {
-            global: std::sync::Arc::new(Semaphore::new(global_limit)),
+            global: Arc::new(Semaphore::new(global_limit)),
             per_instance_limit,
-            instances: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            instances: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn instance_semaphore(&self, instance_id: Uuid) -> Arc<Semaphore> {
+        let mut instances = self
+            .instances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        instances.retain(|_, semaphore| semaphore.strong_count() > 0);
+        if let Some(semaphore) = instances.get(&instance_id).and_then(Weak::upgrade) {
+            return semaphore;
+        }
+        let semaphore = Arc::new(Semaphore::new(self.per_instance_limit));
+        instances.insert(instance_id, Arc::downgrade(&semaphore));
+        semaphore
     }
 
     pub(crate) fn try_acquire(&self, instance_id: Uuid) -> Result<UploadPermit, AppError> {
         let global = self.global.clone().try_acquire_owned().map_err(|_| {
             AppError::too_many_requests_with_message(1, "completion capacity is busy")
         })?;
-        let instance = {
-            let mut instances = self
-                .instances
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            instances.retain(|_, semaphore| semaphore.strong_count() > 0);
-            match instances
-                .get(&instance_id)
-                .and_then(std::sync::Weak::upgrade)
-            {
-                Some(semaphore) => semaphore,
-                None => {
-                    let semaphore = Arc::new(Semaphore::new(self.per_instance_limit));
-                    instances.insert(instance_id, Arc::downgrade(&semaphore));
-                    semaphore
-                }
-            }
-        };
-        let instance = instance.try_acquire_owned().map_err(|_| {
-            AppError::too_many_requests_with_message(1, "instance completion capacity is busy")
-        })?;
+        let instance = self
+            .instance_semaphore(instance_id)
+            .try_acquire_owned()
+            .map_err(|_| {
+                AppError::too_many_requests_with_message(1, "instance completion capacity is busy")
+            })?;
         Ok(UploadPermit {
             _global: global,
             _instance: instance,
@@ -110,23 +110,7 @@ impl UploadAdmission {
     }
 
     async fn acquire(&self, instance_id: Uuid) -> Result<UploadPermit, AppError> {
-        let instance = {
-            let mut instances = self
-                .instances
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            instances.retain(|_, semaphore| semaphore.strong_count() > 0);
-            if let Some(semaphore) = instances
-                .get(&instance_id)
-                .and_then(std::sync::Weak::upgrade)
-            {
-                semaphore
-            } else {
-                let semaphore = std::sync::Arc::new(Semaphore::new(self.per_instance_limit));
-                instances.insert(instance_id, std::sync::Arc::downgrade(&semaphore));
-                semaphore
-            }
-        };
+        let instance = self.instance_semaphore(instance_id);
         let wait = async {
             // Waiting for one instance must leave other instances free to perform I/O.
             let instance = instance.acquire_owned().await;
@@ -170,17 +154,14 @@ pub fn router(
     runtime: xcss::server_runtime::RuntimeHandle,
 ) -> Result<Router, AppError> {
     const JSON_BODY_LIMIT: usize = 256 * 1024;
-    let max_part_bytes = state.config.max_part_bytes;
     let protected = Router::new()
+        .route("/auth/logout", post(account_login::logout))
         .route(
             "/uploads",
             post(create_upload).layer(DefaultBodyLimit::max(UPLOAD_MANIFEST_BODY_LIMIT)),
         )
         .route("/uploads/{id}", get(upload_status))
-        .route(
-            "/uploads/{id}/parts/{index}",
-            put(put_part).layer(DefaultBodyLimit::max(max_part_bytes)),
-        )
+        .route("/uploads/{id}/parts/{index}", put(put_part))
         .route("/uploads/{id}/complete", post(complete_upload))
         .route("/resources", get(list_resources))
         .route("/resources/{id}", get(resource_manifest))
@@ -230,14 +211,14 @@ pub fn router(
     let admin_protected = Router::new()
         .route("/api/v1/admin/overview", get(admin::overview))
         .route("/api/v1/admin/logs", get(admin::logs))
+        .route("/api/v1/admin/users", post(admin::create_user))
         .route(
             "/api/v1/admin/users/{id}",
             get(admin::get_user).put(admin::update_user),
         )
-        .route("/api/v1/admin/instances", post(admin::create_instance))
         .route(
-            "/api/v1/admin/instances/{id}/authorization",
-            put(admin::rotate_instance_authorization),
+            "/api/v1/admin/users/{id}/password",
+            put(admin::set_user_password),
         )
         .route(
             "/api/v1/admin/instances/{id}/revoke",
@@ -254,8 +235,8 @@ pub fn router(
 
     let mobile_api = Router::new()
         .route(
-            "/auth/bootstrap",
-            post(bootstrap).layer(DefaultBodyLimit::max(
+            "/auth/login",
+            post(account_login::login).layer(DefaultBodyLimit::max(
                 crate::login_admission::LOGIN_BODY_LIMIT_BYTES,
             )),
         )
@@ -271,7 +252,7 @@ pub fn router(
 
     let platform = xcss::server_runtime::platform_router(
         runtime,
-        "xszs",
+        "ana-server",
         state.administrator_origin,
         Arc::clone(&state.administrator),
     )
@@ -292,77 +273,6 @@ pub fn router(
         )))
 }
 
-async fn bootstrap(
-    State(state): State<AppState>,
-    ContractJson(request): ContractJson<BootstrapRequest>,
-) -> Result<Json<BootstrapResponse>, AppError> {
-    let authorization_code = request.authorization_code.trim();
-    if !valid_pairing_authorization_code(authorization_code)
-        || request.device_name.trim().is_empty()
-        || request.platform.trim().is_empty()
-    {
-        return Err(AppError::bad_request(
-            "authorization_code, device_name and platform are required",
-        ));
-    }
-    let _work = state.login_admission.acquire_work()?;
-    let authorization_hash = Sha256::digest(authorization_code.as_bytes()).to_vec();
-    let instance: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT id,account_id FROM devices \
-         WHERE authorization_code_hash=? AND pairing_status='pending' AND token_hash IS NULL",
-    )
-    .bind(&authorization_hash)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some((device_id, account_id)) = instance else {
-        return Err(AppError::unauthorized());
-    };
-    state.login_admission.check_instance(device_id)?;
-    let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let mut token_bytes = [0_u8; 32];
-    SysRng
-        .try_fill_bytes(&mut token_bytes)
-        .expect("operating system entropy is available");
-    let bearer_token = URL_SAFE_NO_PAD.encode(token_bytes);
-    let token_hash = Sha256::digest(bearer_token.as_bytes()).to_vec();
-    let changed = sqlx::query(
-        "UPDATE devices SET platform=?,token_hash=?,pairing_status='paired',last_seen_at=datetime('now') \
-         WHERE id=? AND authorization_code_hash=? AND pairing_status='pending' AND token_hash IS NULL",
-    )
-    .bind(request.platform.trim()).bind(token_hash).bind(device_id).bind(authorization_hash)
-    .execute(&mut *transaction).await?;
-    if changed.rows_affected() != 1 {
-        return Err(AppError::conflict("instance was paired concurrently"));
-    }
-    sqlx::query(
-        r#"
-        INSERT INTO audit_events(
-            account_id, actor_kind, actor_id, action, entity_kind, entity_id, occurred_at
-        )
-        VALUES (?, 'device', ?, 'device.bootstrap', 'device', ?, datetime('now'))
-        "#,
-    )
-    .bind(account_id)
-    .bind(device_id)
-    .bind(device_id)
-    .execute(&mut *transaction)
-    .await?;
-    transaction.commit().await?;
-    tracing::info!(event = "xszs.instance.paired", instance_id = %device_id, instance_type = "device");
-    Ok(Json(BootstrapResponse {
-        account_id,
-        device_id,
-        bearer_token,
-    }))
-}
-
-fn valid_pairing_authorization_code(value: &str) -> bool {
-    value.len() == 36
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
-}
-
 async fn create_upload(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -374,26 +284,25 @@ async fn create_upload(
         .and_then(|value| value.to_str().ok())
         .and_then(parse_upload_operation)
         .ok_or_else(|| AppError::bad_request("X-Upload-Operation must be a non-nil UUID"))?;
-    validate_upload_request(&request, state.config.max_part_bytes)?;
+    let requested_bytes = validate_upload_request(&request, state.config.max_part_bytes)?;
+    let manifest = serde_json::to_value(&request)?;
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     if let Some(response) =
-        replay_upload_operation(&mut transaction, operation_id, &auth, &request).await?
+        replay_upload_operation(&mut transaction, operation_id, &auth, &manifest).await?
     {
         transaction.commit().await?;
-        return verified_upload_replay(&state, operation_id, &auth, &request, response).await;
+        return verified_upload_replay(&state, operation_id, &auth, &manifest, response).await;
     }
     let policy = account_policy_for_update(&mut transaction, auth.account_id).await?;
-    let existing_blob = sqlx::query(
-        "SELECT id, storage_path, stored_size FROM blobs WHERE account_id = ? AND content_blake3 = ?",
-    )
-    .bind(auth.account_id)
-    .bind(&request.content_blake3)
-    .fetch_optional(&mut *transaction)
-    .await?;
-    if let Some(existing_blob) = existing_blob {
-        let blob_id: Uuid = existing_blob.get("id");
-        let storage_path: String = existing_blob.get("storage_path");
-        let stored_size: i64 = existing_blob.get("stored_size");
+    let existing_blob =
+        load_blob_candidate(&mut *transaction, auth.account_id, &request.content_blake3).await?;
+    if let Some(BlobCandidate {
+        id: blob_id,
+        storage_path,
+        stored_size,
+        ..
+    }) = existing_blob
+    {
         transaction.rollback().await?;
         let size_matches = u64::try_from(stored_size).ok() == Some(request.content_size);
         let file_matches = size_matches
@@ -416,10 +325,10 @@ async fn create_upload(
         // Hashing releases the write lock. A concurrent retry may have created
         // this operation while the object was being verified.
         if let Some(response) =
-            replay_upload_operation(&mut transaction, operation_id, &auth, &request).await?
+            replay_upload_operation(&mut transaction, operation_id, &auth, &manifest).await?
         {
             transaction.commit().await?;
-            return verified_upload_replay(&state, operation_id, &auth, &request, response).await;
+            return verified_upload_replay(&state, operation_id, &auth, &manifest, response).await;
         }
         let blob_still_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM blobs WHERE id = ? AND account_id = ? \
@@ -458,7 +367,7 @@ async fn create_upload(
         .bind(asset_id)
         .bind(&request.source_resource_id)
         .bind(&request.content_blake3)
-        .bind(serde_json::to_value(&request)?)
+        .bind(&manifest)
         .bind(&storage_path)
         .bind(&policy.storage_path)
         .bind(stored_size)
@@ -495,14 +404,14 @@ async fn create_upload(
     let asset_id = upsert_asset(&mut transaction, &auth, &request).await?;
 
     ensure_quota(
-        &mut transaction,
+        &mut *transaction,
         auth.account_id,
         policy.quota_bytes,
-        request_storage_size(&request)?,
+        requested_bytes,
+        true,
     )
     .await?;
 
-    let request_json = serde_json::to_value(&request)?;
     let upload_id: Uuid = sqlx::query_scalar(
         r#"
         INSERT INTO uploads(
@@ -519,19 +428,27 @@ async fn create_upload(
     .bind(asset_id)
     .bind(&request.source_resource_id)
     .bind(&request.content_blake3)
-    .bind(request_json)
+    .bind(manifest)
     .fetch_one(&mut *transaction)
     .await?;
-    for part in &request.parts {
-        sqlx::query(
-            "INSERT INTO upload_parts(upload_id, part_index, expected_size, expected_blake3) VALUES (?, ?, ?, ?)",
-        )
-        .bind(upload_id)
-        .bind(part.index as i32)
-        .bind(part.size as i64)
-        .bind(&part.blake3)
-        .execute(&mut *transaction)
-        .await?;
+    const PART_BIND_PARAMETERS: u32 = 4;
+    const PARTS_PER_INSERT: usize =
+        (database::connection_limits().max_bind_parameters / PART_BIND_PARAMETERS) as usize;
+    for batch in request.parts.chunks(PARTS_PER_INSERT) {
+        let mut insert = QueryBuilder::<Sqlite>::new(
+            "INSERT INTO upload_parts(upload_id, part_index, expected_size, expected_blake3) ",
+        );
+        insert.push_values(batch, |mut row, part| {
+            row.push_bind(upload_id)
+                .push_bind(i64::from(part.index))
+                .push_bind(part.size as i64)
+                .push_bind(&part.blake3);
+        });
+        insert
+            .build()
+            .persistent(batch.len() == PARTS_PER_INSERT)
+            .execute(&mut *transaction)
+            .await?;
     }
     transaction.commit().await?;
     Ok(Json(CreateUploadResponse {
@@ -549,15 +466,15 @@ async fn verified_upload_replay(
     state: &AppState,
     operation_id: Uuid,
     auth: &AuthContext,
-    request: &CreateUploadRequest,
+    manifest: &Value,
     response: CreateUploadResponse,
 ) -> Result<Json<CreateUploadResponse>, AppError> {
     if matches!(response.disposition, UploadDisposition::Upload) {
         return Ok(Json(response));
     }
     upload_commit::complete(state, operation_id, auth.account_id).await?;
-    let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let response = replay_upload_operation(&mut transaction, operation_id, auth, request)
+    let mut transaction = state.pool.begin().await?;
+    let response = replay_upload_operation(&mut transaction, operation_id, auth, manifest)
         .await?
         .ok_or_else(|| AppError::conflict("upload operation is no longer available"))?;
     transaction.commit().await?;
@@ -571,7 +488,7 @@ async fn replay_upload_operation(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     operation_id: Uuid,
     auth: &AuthContext,
-    request: &CreateUploadRequest,
+    manifest: &Value,
 ) -> Result<Option<CreateUploadResponse>, AppError> {
     let row = sqlx::query(
         "SELECT account_id, device_id, request, commit_state, commit_resource_id, commit_error \
@@ -588,21 +505,11 @@ async fn replay_upload_operation(
     {
         return Err(AppError::conflict("upload operation is unavailable"));
     }
-    if row.get::<Value, _>("request") != serde_json::to_value(request)? {
+    if &row.get::<Value, _>("request") != manifest {
         return Err(AppError::conflict("upload operation manifest changed"));
     }
-    let superseded: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM uploads newer JOIN uploads current ON current.id = ? \
-         WHERE newer.account_id = current.account_id AND newer.asset_id = current.asset_id \
-         AND newer.source_resource_id = current.source_resource_id \
-         AND newer.rowid > current.rowid AND newer.commit_state = 'committed')",
-    )
-    .bind(operation_id)
-    .fetch_one(&mut **transaction)
-    .await?;
-    if superseded
-        || row.get::<Option<String>, _>("commit_error").as_deref()
-            == Some("superseded by newer committed resource")
+    if is_superseded(&mut **transaction, operation_id).await?
+        || row.get::<Option<String>, _>("commit_error").as_deref() == Some(SUPERSEDED_REASON)
     {
         return Err(AppError::upload_superseded());
     }
@@ -613,20 +520,12 @@ async fn replay_upload_operation(
             resource_id: Some(row.try_get::<Uuid, _>("commit_resource_id")?),
             missing_parts: Vec::new(),
         })),
-        "receiving" | "commit_started" | "finalizing" => {
-            let missing: Vec<i32> = sqlx::query_scalar(
-                "SELECT part_index FROM upload_parts WHERE upload_id = ? AND received_at IS NULL ORDER BY part_index",
-            )
-            .bind(operation_id)
-            .fetch_all(&mut **transaction)
-            .await?;
-            Ok(Some(CreateUploadResponse {
-                disposition: UploadDisposition::Upload,
-                upload_id: Some(operation_id),
-                resource_id: None,
-                missing_parts: missing.into_iter().map(|index| index as u32).collect(),
-            }))
-        }
+        "receiving" | "commit_started" | "finalizing" => Ok(Some(CreateUploadResponse {
+            disposition: UploadDisposition::Upload,
+            upload_id: Some(operation_id),
+            resource_id: None,
+            missing_parts: missing_parts(&mut **transaction, operation_id).await?,
+        })),
         _ => Err(AppError::conflict("upload operation cannot be resumed")),
     }
 }
@@ -676,21 +575,22 @@ async fn put_part(
 ) -> Result<StatusCode, AppError> {
     let row = sqlx::query(
         r#"
-        SELECT p.expected_size, p.expected_blake3, u.state, u.commit_state
+        SELECT p.expected_size, p.expected_blake3, u.commit_state
         FROM upload_parts p JOIN uploads u ON u.id = p.upload_id
         WHERE p.upload_id = ? AND p.part_index = ? AND u.account_id = ?
         "#,
     )
     .bind(upload_id)
-    .bind(index as i32)
+    .bind(i64::from(index))
     .bind(auth.account_id)
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("upload part not found"))?;
-    if row.get::<String, _>("commit_state") == "committed" {
+    let commit_state: &str = row.get("commit_state");
+    if commit_state == "committed" {
         return Ok(StatusCode::NO_CONTENT);
     }
-    if row.get::<String, _>("commit_state") != "receiving" {
+    if commit_state != "receiving" {
         return Err(AppError::conflict(
             "upload parts are frozen after commit starts",
         ));
@@ -709,7 +609,7 @@ async fn put_part(
         "UPDATE upload_parts SET received_size = expected_size, received_at = datetime('now') WHERE upload_id = ? AND part_index = ?",
     )
     .bind(upload_id)
-    .bind(index as i32)
+    .bind(i64::from(index))
     .execute(&state.pool)
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -720,17 +620,20 @@ async fn upload_status(
     Extension(auth): Extension<AuthContext>,
     ContractPath(upload_id): ContractPath<Uuid>,
 ) -> Result<Json<UploadStatusResponse>, AppError> {
+    let mut transaction = state.pool.begin().await?;
     let state_value: String =
         sqlx::query_scalar("SELECT commit_state FROM uploads WHERE id = ? AND account_id = ?")
             .bind(upload_id)
             .bind(auth.account_id)
-            .fetch_optional(&state.pool)
+            .fetch_optional(&mut *transaction)
             .await?
             .ok_or_else(|| AppError::not_found("upload not found"))?;
+    let missing_parts = missing_parts(&mut *transaction, upload_id).await?;
+    transaction.commit().await?;
     Ok(Json(UploadStatusResponse {
         upload_id,
         state: state_value,
-        missing_parts: missing_parts(&state.pool, upload_id).await?,
+        missing_parts,
     }))
 }
 
@@ -789,7 +692,7 @@ async fn resource_manifest(
 fn validate_upload_request(
     request: &CreateUploadRequest,
     max_part_bytes: usize,
-) -> Result<(), AppError> {
+) -> Result<i64, AppError> {
     if request.source_asset_id.is_empty()
         || request.source_resource_id.is_empty()
         || request.filename.is_empty()
@@ -809,6 +712,7 @@ fn validate_upload_request(
     {
         return Err(AppError::bad_request("upload manifest is incomplete"));
     }
+    let mut total = 0_u64;
     for (position, part) in request.parts.iter().enumerate() {
         if part.index as usize != position
             || (part.size == 0 && request.content_size != 0)
@@ -817,65 +721,20 @@ fn validate_upload_request(
         {
             return Err(AppError::bad_request("invalid part manifest"));
         }
+        total = total
+            .checked_add(part.size)
+            .ok_or_else(|| AppError::bad_request("upload size overflow"))?;
     }
-    let total = request
-        .parts
-        .iter()
-        .try_fold(0_u64, |sum, part| sum.checked_add(part.size))
-        .ok_or_else(|| AppError::bad_request("upload size overflow"))?;
     if total != request.content_size {
         return Err(AppError::bad_request(
             "part sizes do not match content_size",
         ));
     }
-    Ok(())
+    i64::try_from(total).map_err(|_| AppError::bad_request("upload is too large"))
 }
 
 fn is_blake3(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-async fn missing_parts(pool: &SqlitePool, upload_id: Uuid) -> Result<Vec<u32>, AppError> {
-    let values: Vec<i32> = sqlx::query_scalar(
-        "SELECT part_index FROM upload_parts WHERE upload_id = ? AND received_at IS NULL ORDER BY part_index",
-    )
-    .bind(upload_id)
-    .fetch_all(pool)
-    .await?;
-    Ok(values.into_iter().map(|value| value as u32).collect())
-}
-
-async fn upsert_resource(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    asset_id: Uuid,
-    blob_id: Uuid,
-    request: &CreateUploadRequest,
-) -> Result<Uuid, AppError> {
-    Ok(sqlx::query_scalar(
-        r#"
-        INSERT INTO resources(
-            id, asset_id, blob_id, source_resource_id, role, filename, mime_type,
-            metadata, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-        ON CONFLICT(asset_id, source_resource_id) DO UPDATE SET
-            blob_id = excluded.blob_id,
-            role = excluded.role,
-            filename = excluded.filename,
-            mime_type = excluded.mime_type,
-            metadata = excluded.metadata
-        RETURNING id
-        "#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(asset_id)
-    .bind(blob_id)
-    .bind(&request.source_resource_id)
-    .bind(&request.role)
-    .bind(&request.filename)
-    .bind(&request.mime_type)
-    .bind(&request.metadata)
-    .fetch_one(&mut **transaction)
-    .await?)
 }
 
 async fn load_manifest(
@@ -911,7 +770,7 @@ fn resource_manifest_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ResourceM
         _ => MediaKind::Other,
     };
     Ok(ResourceManifest {
-        resource_id: row.get("resource_id"),
+        resource_id,
         asset_id: row.get("asset_id"),
         source_asset_id: row.get("source_asset_id"),
         source_resource_id: row.get("source_resource_id"),
@@ -949,54 +808,6 @@ async fn account_policy_for_update(
     })
 }
 
-async fn ensure_quota(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    account_id: Uuid,
-    quota_bytes: i64,
-    requested_bytes: i64,
-) -> Result<(), AppError> {
-    if quota_bytes == 0 {
-        return Ok(());
-    }
-    let used_bytes: i64 =
-        sqlx::query_scalar("SELECT COALESCE(SUM(stored_size), 0) FROM blobs WHERE account_id = ?")
-            .bind(account_id)
-            .fetch_one(&mut **transaction)
-            .await?;
-    let reserved_bytes: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COALESCE(SUM(p.expected_size), 0)
-        FROM upload_parts p
-        JOIN uploads u ON u.id = p.upload_id
-        WHERE u.account_id = ? AND u.state = 'uploading'
-          AND u.commit_state IN ('receiving', 'commit_started', 'finalizing', 'unknown')
-        "#,
-    )
-    .bind(account_id)
-    .fetch_one(&mut **transaction)
-    .await?;
-    let projected = used_bytes
-        .checked_add(reserved_bytes)
-        .and_then(|value| value.checked_add(requested_bytes))
-        .unwrap_or(i64::MAX);
-    if projected > quota_bytes {
-        return Err(AppError::new(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "account storage quota exceeded",
-        ));
-    }
-    Ok(())
-}
-
-fn request_storage_size(request: &CreateUploadRequest) -> Result<i64, AppError> {
-    let total = request
-        .parts
-        .iter()
-        .try_fold(0_u64, |sum, part| sum.checked_add(part.size));
-    let total = total.ok_or_else(|| AppError::bad_request("upload size overflow"))?;
-    i64::try_from(total).map_err(|_| AppError::bad_request("upload is too large"))
-}
-
 async fn log_request(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -1012,7 +823,7 @@ async fn log_request(
         let started = std::time::Instant::now();
         let response = next.run(request).await;
         tracing::info!(
-            event = "xszs.http.completed",
+            event = "ana-server.http.completed",
             component = "http",
             status = response.status().as_u16() as u64,
             duration_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
@@ -1075,7 +886,7 @@ mod tests {
         );
         assert!(bytes.len() <= UPLOAD_MANIFEST_BODY_LIMIT);
         validate_upload_request(&request, 16 * 1024 * 1024).unwrap();
-        request.parts.push(xszs_protocol::UploadPartSpec {
+        request.parts.push(ana_protocol::UploadPartSpec {
             index: 4096,
             size: 1,
             blake3: "b".repeat(64),

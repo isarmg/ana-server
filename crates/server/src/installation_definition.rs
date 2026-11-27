@@ -3,8 +3,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use xcss::contracts::{ReleaseIdentity, SchemaIdentity};
-use xcss::secret_envelope::EnvelopeDomain;
-const PRODUCT: &str = "xszs";
+const PRODUCT: &str = crate::database_definition::APPLICATION;
 fn root_path(value: &str) -> Value {
     json!({"base":"root","value":value,"fallback":null,"suffix":"","encoding":"path"})
 }
@@ -90,7 +89,7 @@ fn config_cases(defaults: &Value) -> Vec<Value> {
         (
             "business-exposes-database",
             "storage_dir",
-            json!("$ROOT/state/xszs.sqlite3.private"),
+            json!("$ROOT/state/ana-server.sqlite3.private"),
             false,
         ),
     ] {
@@ -129,40 +128,6 @@ fn config_cases(defaults: &Value) -> Vec<Value> {
     }
     cases
 }
-fn secret_valid(value: Value) -> bool {
-    serde_json::from_value::<crate::secret_definition::Secrets>(value).is_ok()
-}
-fn secret_material() -> Value {
-    let valid = json!({"credentials_key":vec![9u8;32]});
-    let field = "credentials_key";
-    let mut unknown = valid.clone();
-    unknown["unknown"] = json!(true);
-    let mut wrong_length = valid.clone();
-    wrong_length[field] = json!(vec![9u8; 31]);
-    let cases = vec![
-        json!({"name":"current-shape","input":valid,"valid":true}),
-        json!({"name":"missing-field","input":{},"valid":false}),
-        json!({"name":"unknown-field","input":unknown,"valid":false}),
-        json!({"name":"wrong-key-length","input":wrong_length,"valid":false}),
-    ];
-    for case in &cases {
-        assert_eq!(
-            secret_valid(case["input"].clone()),
-            case["valid"].as_bool().unwrap(),
-            "runtime secret contradicts installation vector"
-        );
-    }
-    json!({"name":"instance-secrets","path":data_file("secrets.json"),"format":"json",
-        "fields":[{"name":field,"bytes":32,"encoding":"byte-array"}],"constants":json!({}),"validation":[],"cases":cases})
-}
-fn authorization_material() -> Value {
-    use crate::persistent_crypto_definition::ClientAuthorizationEnvelope;
-    json!({"kind":"sgev-authorization-v1","description":"Current product envelope, object binding and authorization digest",
-        "parameters":{"domain":std::str::from_utf8(ClientAuthorizationEnvelope::DOMAIN).unwrap(),"revision":ClientAuthorizationEnvelope::REVISION,
-            "binding":"uuid-text","key_secret":"instance-secrets.credentials_key","plaintext_bytes":36,"digest_encoding":"raw",
-            "maximum_rows":2_000_000,"maximum_ciphertext_bytes":1024,"query":"SELECT id AS identity,authorization_code_enc AS ciphertext,authorization_code_hash AS digest FROM devices",},
-        "cases":serde_json::from_str::<Value>(include_str!("../../../schema/validation/authorization.json")).unwrap()})
-}
 pub(crate) fn emit(
     destination: &Path,
     identity: &ReleaseIdentity,
@@ -192,7 +157,6 @@ pub(crate) fn emit(
     database["name"] = json!(PRODUCT);
     database["path"] = data_file(&format!("{PRODUCT}.sqlite3"));
     database["ddl"] = asset(&directory, "current-schema.sql", ddl.as_bytes());
-    database["validation"] = json!([authorization_material()]);
 
     material["databases"] = json!([database]);
     let mut config = xcss::configuration_contract::generate::<crate::config_definition::Settings>()
@@ -204,14 +168,14 @@ pub(crate) fn emit(
     config["rules"] = crate::config_definition::current_rules(true);
     config["cases"] = json!(config_cases(&config["defaults"]));
     material["config"] = config;
-    material["secrets"] = json!([secret_material()]);
+    material["secrets"] = json!([]);
     let state = crate::config_definition::data_path_spec();
     let instance = data_file(".state-instance.lock");
-    let database_lock = data_file(".xszs.sqlite3.xszs.lock");
+    let database_lock = data_file(".ana-server.sqlite3.ana-server.lock");
     let storage = crate::config_definition::storage_path_spec();
     let mut storage_lock = storage.clone();
     storage_lock["encoding"] = json!("sibling-lock");
-    storage_lock["suffix"] = json!(".xszs.lock");
+    storage_lock["suffix"] = json!(".ana-server.lock");
     let mut uploads = storage.clone();
     uploads["suffix"] = json!("uploads");
     let mut blobs = storage.clone();
@@ -229,24 +193,12 @@ pub(crate) fn emit(
             include_bytes!("config_definition.rs").as_slice(),
         ),
         (
-            "crates/server/src/secret_definition.rs",
-            include_bytes!("secret_definition.rs").as_slice(),
-        ),
-        (
-            "crates/server/src/persistent_crypto_definition.rs",
-            include_bytes!("persistent_crypto_definition.rs").as_slice(),
-        ),
-        (
             "crates/server/src/installation_definition.rs",
             include_bytes!("installation_definition.rs").as_slice(),
         ),
         (
             "schema/product.sql",
             include_bytes!("../../../schema/product.sql").as_slice(),
-        ),
-        (
-            "schema/validation/authorization.json",
-            include_bytes!("../../../schema/validation/authorization.json").as_slice(),
         ),
     ] {
         material["authority_sources"].as_array_mut().unwrap().push(json!({"path":path,"sha256":hex::encode(Sha256::digest(bytes)),"generator":format!("{PRODUCT}/crates/server/build.rs@{}",identity.source_revision)}));

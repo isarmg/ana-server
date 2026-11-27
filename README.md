@@ -1,16 +1,16 @@
-# XSZS
+# ana-server
 
-XSZS pairs devices, receives checked multipart uploads and provides the media library and administrator control plane.
+ana-server hosts the Ana photo and video library. Administrators set up backup accounts, and phones sign in with a username and password. Each account has its own library and storage quota and can sign in on multiple devices.
 
 The server runs on x86_64 GNU/Linux. Its executable has one runtime entry point:
 
 ```sh
-xszs --root /opt/isarmg/xszs
+ana-server --root /opt/isarmg/ana-server
 ```
 
 Configuration is `ROOT/config/config.json`. State defaults to `ROOT/state`; an explicit `data_dir` may select external instance data. Logs and transient runtime files always use `ROOT/logs` and `ROOT/run`. Configuration is controlled by the administrator and is read-only to the service account.
 
-Installation, upgrades and offline account maintenance are supplied by the separately maintained [XSSI](https://github.com/isarmg/xssi) scripts and SHA-256-verified `libexec/setup` helper. The server executable only runs the service. Upgrade scripts verify the downloaded package before stopping every writer, then use XSSC for locked backups, current-contract validation, replacement and readiness checks. Uninstallation is managed by the operator.
+The installer and offline maintenance tools are maintained in this repository under `tools/install`. A new installation creates the database and the first administrator. The runtime then starts from that installation. See the [installation guide](docs/server-release-readme.md).
 
 The server manages application authentication, verified instance and file quotas, and bounded resource use. It does not identify client IP addresses or configure any reverse proxy.
 
@@ -26,3 +26,5 @@ cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml --
 ```
 
 开发监听、Axum 集成和测试边界见 [Rust 原生 Web 构建与测试](docs/rust-native-web.md)。Node/Playwright 仅用于当前真实浏览器验收，退役的 Vite 与 React 对照实现已移除。
+
+The server compiles its [local XCSS foundation](crates/server-foundation/ORIGIN.md) for authentication, storage and embedded web assets.

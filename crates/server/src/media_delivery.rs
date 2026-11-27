@@ -123,7 +123,7 @@ pub async fn content(
             .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
     );
     response.headers_mut().insert(
-        "x-xszs-storage-encoding",
+        "x-ana-server-storage-encoding",
         HeaderValue::from_static("plain-v1"),
     );
     Ok(response)

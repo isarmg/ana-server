@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-const BINARY: &str = env!("CARGO_BIN_EXE_xszs");
+const BINARY: &str = env!("CARGO_BIN_EXE_ana-server");
 fn private(path: &Path) {
     fs::create_dir(path).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -107,7 +107,7 @@ async fn runtime_rejects_invalid_installed_administrator_without_repair() {
     use sqlx::Connection as _;
     let (_temp, root, _config) = fixture();
     fixture_database::initialize_root(&root).await.unwrap();
-    let path = root.join("state").join(concat!("xszs", ".sqlite3"));
+    let path = root.join("state").join("ana-server.sqlite3");
     let mut connection = sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
         .await
         .unwrap();
@@ -133,20 +133,4 @@ async fn runtime_rejects_invalid_installed_administrator_without_repair() {
         assert!(fs::read_dir(root.join("run")).unwrap().next().is_none());
         assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-password-2026"));
     }
-}
-#[tokio::test]
-async fn runtime_rejects_malformed_instance_key_without_recreating_it() {
-    let (_temp, root, _config) = fixture();
-    fixture_database::initialize_root(&root).await.unwrap();
-    let key = root.join("state/secrets.json");
-    fs::write(&key, b"{}").unwrap();
-    let before = snapshot(&root);
-    let output = Command::new(BINARY)
-        .env_clear()
-        .arg("--root")
-        .arg(&root)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert_eq!(snapshot(&root), before);
 }

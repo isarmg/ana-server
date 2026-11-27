@@ -4,7 +4,7 @@
 /server-data/
 /server.log
 /server.pid
-.*.xszs.lock
+.*.ana-server.lock
 /reference-immich/
 /.clients/
 /.codex/
@@ -14,8 +14,8 @@
 /clients/android/app/src/main/jniLibs/
 /clients/ios/Vendor/
 /clients/ios/DerivedData/
-/clients/ios/Xszs.xcodeproj/
-/clients/ios/Xszs/Info.plist
+/clients/ios/AnaServer.xcodeproj/
+/clients/ios/AnaServer/Info.plist
 /web/node_modules/
 /web/dist/
 *.xcuserstate

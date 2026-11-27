@@ -1,19 +1,13 @@
-use std::{
-    future::poll_fn,
-    path::{Path, PathBuf},
-    pin::Pin,
-};
+use std::path::{Path, PathBuf};
 
-use axum::{
-    body::{Body, HttpBody},
-    http::StatusCode,
-};
+use ana_protocol::UploadPartSpec;
+use axum::{body::Body, http::StatusCode};
+use futures_util::TryStreamExt as _;
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncWriteExt},
 };
 use uuid::Uuid;
-use xszs_protocol::UploadPartSpec;
 
 use crate::{error::AppError, rooted_fs::RootedFs};
 
@@ -42,7 +36,7 @@ pub(crate) struct UploadCommitGuard {
 }
 
 impl LocalStorage {
-    pub async fn open_existing(root: PathBuf) -> Result<Self, AppError> {
+    pub fn open_existing(root: PathBuf) -> Result<Self, AppError> {
         let files = RootedFs::new(&root)?;
         files.require_directory(Path::new("uploads"))?;
         files.require_directory(Path::new("blobs"))?;
@@ -79,7 +73,6 @@ impl LocalStorage {
         upload_id: Uuid,
     ) -> Result<UploadCommitGuard, AppError> {
         let directory = self.upload_dir(upload_id);
-        self.files.ensure_dir(&directory)?;
         let file = self.files.open_lock_file(&directory.join("commit.lock"))?;
         let file = tokio::task::spawn_blocking(move || {
             RootedFs::lock_exclusive(&file)?;
@@ -124,11 +117,10 @@ impl LocalStorage {
         &self,
         upload_id: Uuid,
         spec: &UploadPartSpec,
-        mut body: Body,
+        body: Body,
         max_part_bytes: usize,
     ) -> Result<(), AppError> {
         let directory = self.upload_dir(upload_id);
-        self.files.ensure_dir(&directory)?;
         let final_path = self.part_path(upload_id, spec.index);
         let temporary_path = directory.join(format!(
             ".{index:08}.{request_id}.tmp",
@@ -137,18 +129,14 @@ impl LocalStorage {
         ));
         let (mut temporary, mut file) = TemporaryPart::create(self.files.clone(), temporary_path)?;
         let max_part_bytes = u64::try_from(max_part_bytes).unwrap_or(u64::MAX);
+        let mut body = body.into_data_stream();
         let write_result = async {
             let mut total = 0_u64;
             let mut hasher = blake3::Hasher::new();
-            while let Some(frame) = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await
-            {
-                let frame = frame.map_err(|error| {
-                    tracing::warn!(?error, "failed to read upload part body");
-                    AppError::bad_request("failed to read part body")
-                })?;
-                let Ok(chunk) = frame.into_data() else {
-                    continue;
-                };
+            while let Some(chunk) = body.try_next().await.map_err(|error| {
+                tracing::warn!(?error, "failed to read upload part body");
+                AppError::bad_request("failed to read part body")
+            })? {
                 let chunk_size = u64::try_from(chunk.len())
                     .map_err(|_| AppError::bad_request("part is too large"))?;
                 total = total
@@ -500,8 +488,7 @@ impl LocalStorage {
                 "storage_path uses a reserved server directory",
             ));
         }
-        self.files.ensure_dir(directory.as_path())?;
-        let probe = directory.join(&format!(".xszs-write-test-{}", Uuid::new_v4()));
+        let probe = directory.join(&format!(".ana-server-write-test-{}", Uuid::new_v4()));
         let (mut temporary, mut file) = TemporaryPart::create(self.files.clone(), probe)?;
         file.write_all(b"ok").await?;
         file.sync_all().await?;
@@ -520,10 +507,10 @@ impl LocalStorage {
 
     /// Exercise the same local create/write/fsync/remove path required by uploads.
     pub async fn probe_readiness(&self) -> Result<(), AppError> {
-        let probe = PathBuf::from(format!(".xszs-readiness-{}", Uuid::new_v4()));
+        let probe = PathBuf::from(format!(".ana-server-readiness-{}", Uuid::new_v4()));
         let (mut temporary, mut file) = TemporaryPart::create(self.files.clone(), probe)?;
         let operation = async {
-            file.write_all(b"xszs-readiness-v1").await?;
+            file.write_all(b"ana-server-readiness-v1").await?;
             file.sync_all().await?;
             Ok::<(), AppError>(())
         }
@@ -780,7 +767,7 @@ mod tests {
 
     impl TestRoot {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("xszs-parts-{}", Uuid::new_v4()));
+            let path = std::env::temp_dir().join(format!("ana-server-parts-{}", Uuid::new_v4()));
             Self { path }
         }
     }

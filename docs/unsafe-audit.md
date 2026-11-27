@@ -1,6 +1,6 @@
 # Rust unsafe 审查
 
-审查日期：2026-10-08；对象：xszs 1.0.0 发行候选。正式发行身份由精准 Source 的 CI 与 Release 资产证明。
+审查日期：2026-10-08；对象：ana-server 1.0.0 发行候选。正式发行身份由精准 Source 的 CI 与 Release 资产证明。
 
 ## 结论与约束
 

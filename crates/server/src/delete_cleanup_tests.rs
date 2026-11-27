@@ -36,7 +36,7 @@ async fn instance_deletion_preserves_pending_blob_reclamation() {
             credential_hash: vec![],
         }),
         xcss::server_cli::ContractPath(committed.asset_id),
-        xcss::server_cli::ContractJson(xszs_protocol::EmptyRequest {}),
+        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .expect("asset deletion remains durable while cleanup is pending");
@@ -47,13 +47,12 @@ async fn instance_deletion_preserves_pending_blob_reclamation() {
     )
     .await
     .expect("revoke instance");
-    let error = admin::remove_instance(
+    admin::remove_instance(
         axum::extract::State(state.clone()),
         xcss::server_cli::ContractPath(device_id),
     )
     .await
-    .expect_err("account deletion must retain the pending blob reclamation row");
-    assert_eq!(error.status, StatusCode::CONFLICT);
+    .expect("deleting a revoked device leaves its account and pending reclamation rows");
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM blobs WHERE account_id = ?")
             .bind(account_id)
@@ -69,19 +68,13 @@ async fn instance_deletion_preserves_pending_blob_reclamation() {
         .unwrap();
     assert_eq!(report.removed, 1);
     assert!(!object_path.exists());
-    admin::remove_instance(
-        axum::extract::State(state.clone()),
-        xcss::server_cli::ContractPath(device_id),
-    )
-    .await
-    .expect("delete instance after reclamation succeeds");
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounts WHERE id = ?")
             .bind(account_id)
             .fetch_one(&pool)
             .await
             .unwrap(),
-        0
+        1
     );
     close_test_state(state, pool).await;
 }
@@ -90,15 +83,9 @@ async fn instance_deletion_preserves_pending_blob_reclamation() {
 async fn instance_revocation_retries_never_permanently_delete_accounts() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
-    for (initial, terminal) in [("pending", "cancelled"), ("paired", "revoked")] {
+    {
         let (account_id, device_id) =
-            seed_account(&pool, &format!("blobs/retry-{initial}"), initial).await;
-        sqlx::query("UPDATE devices SET pairing_status = ?1, token_hash = CASE WHEN ?1 = 'pending' THEN NULL ELSE token_hash END WHERE id = ?2")
-            .bind(initial)
-            .bind(device_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+            seed_account(&pool, "blobs/retry-device", "retry-device").await;
         let error = admin::remove_instance(
             axum::extract::State(state.clone()),
             xcss::server_cli::ContractPath(device_id),
@@ -116,13 +103,12 @@ async fn instance_revocation_retries_never_permanently_delete_accounts() {
                 .expect("revocation and its retry succeed without deleting history"),
                 StatusCode::NO_CONTENT
             );
-            let status: String =
-                sqlx::query_scalar("SELECT pairing_status FROM devices WHERE id = ?")
-                    .bind(device_id)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            assert_eq!(status, terminal);
+            let status: String = sqlx::query_scalar("SELECT status FROM devices WHERE id = ?")
+                .bind(device_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(status, "revoked");
             assert_eq!(
                 sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounts WHERE id = ?")
                     .bind(account_id)
@@ -137,14 +123,14 @@ async fn instance_revocation_retries_never_permanently_delete_accounts() {
             xcss::server_cli::ContractPath(device_id),
         )
         .await
-        .expect("only a distinct permanent-delete action removes the empty account");
+        .expect("only a distinct permanent-delete action removes the device");
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounts WHERE id = ?")
                 .bind(account_id)
                 .fetch_one(&pool)
                 .await
                 .unwrap(),
-            0
+            1
         );
     }
     close_test_state(state, pool).await;

@@ -1,6 +1,6 @@
-# xszs 完整功能与取舍清单
+# ana-server 完整功能与取舍清单
 
-本文描述 xszs 当前工作树的服务端、xcss-web 管理 Web、协议、存储和交付边界。
+本文描述 ana-server 当前工作树的服务端、xcss-web 管理 Web、协议、存储和交付边界。
 服务端源码、`schema/generated/current_schema.sql` 和发行 manifest 是实现依据。
 移动队列、FFI、Android/iOS 权限与交互由 [Client 文档](https://github.com/isarmg/xszc/blob/main/docs/README.md)维护。
 
@@ -49,7 +49,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 | MED-P-006 | Server 配置位于 `config/`，部署材料由固定 xssi 修订及产品安装定义生成；移动客户端只存在于独立 Client 仓库 | 仓库目录 | 开发运维 | 低 | 跨仓库路径和构建命令易被混用 | README、CI 和脚本只引用实际存在的目录 |
 | MED-P-007 | Rust/xcss-web 管理 Web 位于 `web/`，由仓库内 Rust 工具构建并随 Server 交付 | 目录结构、workspace scripts | 开发运维 | 低 | 客户端代码位置不一致，维护人员难以识别边界 | README、CI、构建脚本使用统一路径 |
 | MED-P-008 | 原始媒体在 Server 使用 `plain-v1` 明文字节，传输机密性依赖 HTTPS | `StorageEncoding::PlainV1`、Client `crates/crypto` | 核心 | 高 | 改成端到端密文会重写缩略图、恢复、去重和密钥生命周期 | byte-for-byte round trip；HTTP 明文直连不得公网暴露 |
-| MED-P-009 | Server Rust 固定 xcss Git revision，Web 快照固定已发布来源、包 integrity 与逐文件 SHA-256，无相邻工作区来源 | Cargo、`web/vendor/xcss/SOURCE.json`、Rust 构建器 | 保障 | 高 | 平台行为随未固定依赖漂移 | locked 独立构建、xcss revision test 与 Web 门禁 |
+| MED-P-009 | Server Rust 直接编译仓库内的 XCSS，Web 快照固定已发布来源、包 integrity 与逐文件 SHA-256，无相邻工作区来源 | Cargo、`web/vendor/xcss/SOURCE.json`、Rust 构建器 | 保障 | 高 | 平台行为随未固定依赖漂移 | locked 独立构建、XCSS 本地来源校验与 Web 门禁 |
 
 ## 3. 身份、认证与请求边界
 
@@ -67,13 +67,13 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 | MED-A-010 | 固定每管理员 32、全局 1024 Session，空闲 30 分钟、绝对 12 小时 | xcss Admin Policy | 保障 | 高 | 无产品 TTL 配置或分叉限额 | 过期、上限、last_seen 写入节流 |
 | MED-A-011 | 恢复 Session 轮换当前 CSRF 摘要，客户端协调并发认证请求 | xcss Admin Core、admin-web | 保障 | 中 | 不保留产品历史 CSRF 窗口 | 恢复、失效旧 token、并发客户端测试 |
 | MED-A-012 | 写管理请求要求单个 CSRF、同源 Origin 与单一 Host/URI authority | xcss Axum Adapter | 保障 | 高 | 禁止跨站和重复头歧义 | 共享 Axum/Hyper 套件 |
-| MED-A-013 | 生产 Cookie 为 __Host-admin-xszs-session，Secure/HttpOnly/SameSite=Strict/Path=/ | xcss session_set_cookie | 保障 | 低 | 不提供产品 Cookie 别名 | 精确属性与 loopback 开发模式 |
+| MED-A-013 | 生产 Cookie 为 __Host-admin-ana-server-session，Secure/HttpOnly/SameSite=Strict/Path=/ | xcss session_set_cookie | 保障 | 低 | 不提供产品 Cookie 别名 | 精确属性与 loopback 开发模式 |
 | MED-A-015 | 数据面 accounts 与管理面 _common_administrators 完全分离 | 产品移动授权、xcss 管理授权 | 核心 | 高 | 同名账户不共享凭据或权限 | 移动 /v1 与管理 /api/v1 分域 |
-| MED-A-016 | 管理员通过 `/api/v1/admin/instances` 直接创建默认名称实例；Server 在同一事务中创建自动分配的永久启用内部 account 隔离边界、100 GiB 默认配额、device 和 36 位小写英文字母数字长期授权码，不暴露“先建用户再建实例”的流程。授权码保存为经实例 ID 绑定的信封密文和独立摘要；bootstrap 仍只接受待配对授权码并签发随机 Bearer token，轮换立即清除旧 token | `routes::bootstrap`、`admin.rs`、`crypto.rs`、`accounts`、`devices` | 核心 | 高 | 手机无法获得稳定设备身份；部分创建会留下孤立归属；明文库泄漏扩大 | strict optional-name DTO、默认值、原子创建、正误授权码、取消/删除、轮换、token digest、设备 audit |
-| MED-A-017 | 移动业务 API 只接受已配对设备的 device token 或未撤销 API Key，解析到同一 account/device context；轮换或撤销实例同步撤销其 API Key | `auth::require_auth` | 核心 | 高 | 旧凭据可能在实例撤销后继续访问，或两个 token 类型产生不同隔离语义 | device/API key、revoked、disabled、跨账户 |
+| MED-A-016 | 管理员创建备份账号，默认配额 100 GiB。设备用账号密码登录取得独立令牌，同一账号可以绑定多台手机 | `account_login.rs`、`admin.rs`、`accounts`、`devices` | 核心 | 高 | 账号或设备状态混淆会影响媒体归属 | 密码校验、账号隔离、令牌撤销、多设备登录 |
+| MED-A-017 | 移动接口接受有效设备令牌或 API 密钥。重设账号密码或撤销设备时清除相关凭据 | `auth.rs`、`admin.rs` | 核心 | 高 | 失效凭据仍可能访问图库 | 设备令牌/API 密钥、设备撤销、跨账号访问 |
 | MED-A-018 | API Key 原值只在创建响应出现一次，库中存 hash/prefix，可列出和撤销 | `api_access.rs`、`api_keys` | 建议保留 | 高 | 自动化/额外客户端只能保存设备 token；明文保存会泄漏 | 创建、列表不含 token、撤销、last_used |
 | MED-A-019 | `/metrics` 使用与其他身份分离的可选 Bearer `METRICS_TOKEN` | `metrics.rs`、Config | 保障 | 中 | 聚合容量可被公开，或监控被迫保存 Administrator Cookie | 无/错/对 token；空配置语义 |
-| MED-A-020 | 配对只对数据库确认的待配对实例计数，无效授权码不创建限额项；匿名请求共用有界工作池 | `login_admission.rs`、`routes.rs` | 保障 | 高 | 随机输入耗尽实例限额状态 | 无效授权码、实例隔离、工作池容量 |
+| MED-A-020 | 登录按实际账号计数，未知账号共用限额。密码校验使用有界工作池 | `login_admission.rs`、`account_login.rs` | 保障 | 高 | 匿名请求可能耗尽校验资源 | 密码失败、账号隔离、工作池容量 |
 | MED-A-021 | TLS 由外部入口负责；生产 Cookie 使用 Secure，X-Forwarded-Proto 不决定传输安全 | `router`、`development` | 保障 | 高 | 安全部署边界必须由入口与防火墙保证 | Cookie 属性、伪造转发头不影响启动/业务 |
 | MED-A-022 | 所有 HTTP 错误统一 xcss `ErrorEnvelope`，429 保留 `Retry-After` | `error.rs`、`xcss::error` | 保障 | 中 | Web/移动端需要项目专用错误分支，或内部文本泄漏 | 400/401/403/404/409/429/500 exact keys |
 
@@ -123,7 +123,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 
 ## 6. 客户端契约与归属
 
-本仓库拥有 `xszs-protocol` 源码；Client 使用完整 Git revision 固定协议依赖。
+服务端在 `crates/protocol/` 维护 `ana-protocol`，客户端编译其仓库内的同版协议源码。
 服务端不编译或发布移动端队列、加密核心、FFI、Android/iOS 应用或移动签名材料。
 
 服务端的设备/API key 鉴权、账户隔离、上传续传、图库查询和同步事件形成移动端接口合同。
@@ -137,7 +137,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 | MED-W-001 | xcss Shell 统一 restore/login/logout、导航、通知与诊断，Session/CSRF 只在内存；产品没有第二套登录状态机 | `web/xcss-web/src`、公共 Rust `AdminShell` | 保障 | 高 | 认证竞态或 Secret 持久化 | 共享 Shell 测试、消费者 Chromium/Firefox 验收 |
 | MED-W-002 | 统一完整有序实例列表、详细信息和日志视图；实例列表按 NOCASE/原名/UUID 排序并以每页 50 条正反 keyset 遍历，全局统计来自 SQL 聚合，详情独立按 ID 读取；日志默认显示 UTC 当天，按 UTC 日历日期范围（包含起止当天）和实例筛选；年月日数字直接编辑、回车应用，前后端拒绝非法日期和倒置范围，以每页 50 条正反游标遍历全部审计记录；管理员账号仅由 xcss Shell 右上角人物图标设置；业务读取失败清除旧数据，安全错误显示 Request ID 和显式重试 | `Application`、`Overview`、`UserDetails`、`Logs` | 建议保留 | 中 | 身份域混淆或失败后仍显示过期状态 | 125 同名实例三页、全局统计、独立详情、创建/删除后复核、超过 200 条同时间日志完整翻页、坏游标、实例过滤与日期边界、失败/重试、账号设置、无内部错误泄漏 |
 | MED-W-003 | 总览聚合 total instance、used/pending/quota 和每实例资源数；在线数由实例列表统一计算 | `/api/v1/admin/overview`、Overview guard | 建议保留 | 中 | 容量和实例状态只能手工查询 | unlimited quota、large safe integer、空库 |
-| MED-W-004 | 新建按钮直接创建永久启用的默认名称实例，原子创建自动存储、默认配额和客户端授权码；详情以实例名称、只读实例 ID 和实例授权码展示配对信息；授权码可查看和轮换，实例可取消并在终态删除整个空实例；GiB 配额在详情页编辑并换算为整数字节 | `Application`、`Overview`、`UserDetails` | 核心 | 高 | 首次配对重新暴露基础设施参数、部分成功留下孤立归属或授权未真正撤销 | direct default create、默认值、实例配对/轮换/删除、精确 quota |
+| MED-W-004 | 管理页创建备份账号、重设密码、编辑配额和撤销设备。已撤销且没有备份记录的设备可以删除 | `AccountSettings`、`Overview`、`UserDetails` | 核心 | 高 | 撤销凭据后仍能访问，或误删有数据的设备 | 账号创建、密码重设、设备撤销和删除、配额 |
 | MED-W-005 | 业务 JSON 在进入组件前校验必需字段与类型，路径只允许 `/api/v1/admin/*` | `web/xcss-web/src/contracts.rs`、`models.rs`、`common.rs` | 保障 | 中 | 漂移响应会进入组件，或产品 client 被用于移动路由 | 缺失/错误类型、错误 prefix；当前 guard 容忍响应额外字段 |
 | MED-W-006 | xcss 统一 system/light/dark 主题；产品不读写浏览器存储 | Shell 主题选择器 | 可选 | 低 | 私有外观与平台漂移 | 移动明暗主题 WCAG AA、无横向溢出 |
 | MED-W-007 | xcss tokens/reset/accessibility 提供 focus、reduced motion、forced colors 基线 | CSS imports、`data-xcss-scope` | 保障 | 中 | 基础行为跨项目漂移 | keyboard、focus、high contrast、CSS digest |
@@ -150,11 +150,11 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
-| MED-R-001 | Server 软件为 1.0.1，数据库 Schema identity 为 xszs v1、revision 1、SHA `0e37f8a3992b1904215d5f4c9ac428448752718506611f818482d890322d300d`；管理员和平台 DDL 由 xcss 组合 | `database.rs`、`schema/generated/current_schema.sql` | 保障 | 高 | 错库或 DDL drift 必须拒绝 | metadata、现场 fingerprint、当前身份精确校验 |
+| MED-R-001 | Server 软件为 1.0.1，数据库 Schema identity 为 ana-server v1、revision 1、SHA `0e37f8a3992b1904215d5f4c9ac428448752718506611f818482d890322d300d`；管理员和平台 DDL 由 xcss 组合 | `database.rs`、`schema/generated/current_schema.sql` | 保障 | 高 | 错库或 DDL drift 必须拒绝 | metadata、现场 fingerprint、当前身份精确校验 |
 | MED-R-003 | Server 持完整运行锁后仅复制一次 main/WAL/journal 私有 generation，源未变化确认后在同一快照上完成 schema、integrity、FK、管理员和业务授权检查 | `crates/server/src/database.rs` | 保障 | 高 | 启动验证可能读取跨时刻混合状态或写源库 | WAL、并发变化、symlink、cleanup |
 | MED-R-004 | Server open 使用 WAL、foreign keys、busy timeout，离线 setup 做 integrity/FK 校验 | `database.rs`、生成材料和 XSSI 独立辅助程序 | 保障 | 高 | 并发/损坏行为不可预测 | PRAGMA、corruption、FK violation |
 | MED-R-005 | runtime lock 同时绑定数据库与 DATA_DIR，防止两个 Server 管同一状态 | `runtime_lock.rs` | 保障 | 高 | 双实例可同时提交、清理和改账户路径 | 同 DB/不同 data、同 data/不同 DB、symlink/hardlink |
-| MED-R-006 | XSSI 独立辅助程序 只读核对现行 Schema、完整性、管理员及实例密文；HTTP 运行期间提交和读取验证实际内容 | 生成契约、XSSI 辅助程序、`storage.rs` | 开发运维 | 高 | 损坏事实可能遗漏 | 源字节/mtime不变、wrong schema、wrong key |
+| MED-R-006 | 包内 setup 只读核对当前结构、完整性和管理员状态。HTTP 上传与读取验证实际内容 | 生成契约、安装工具、`storage.rs` | 开发运维 | 高 | 数据损坏可能遗漏 | 源字节及 mtime 不变、结构漂移、文件完整性 |
 | MED-R-007 | `/healthz` 为最小存活检查；`/readyz` 检查 DB/storage；详细诊断要求管理员 | xcss Runtime | 开发运维 | 中 | 负载均衡需区分可响应与可写服务 | 匿名无内部信息、诊断认证、任务监督 |
 | MED-R-008 | Prometheus 文本只暴露聚合 user/device/resource/bytes/upload 指标 | `metrics.rs` | 开发运维 | 中 | 容量不可监控；若加 labels 不慎会泄漏用户名/路径 | content type、token、无高基数/Secret |
 | MED-R-009 | 同次构建导出 source revision、target、现行 Schema 与 Web 清单，XSSI 包身份与 SHA-256 校验元数据 | `build.rs`、XSSI | 保障 | 高 | 不同代制品可混用 | 校验摘要与身份一致、精确pin |
@@ -162,7 +162,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 | MED-R-011 | 正式 binary 只接受 `--root ROOT` 运行，包验证在执行任何候选 ELF 前完成 | `main.rs`、XSSI | 保障 | 中 | 下载校验与运行职责不清 | 移除命令拒绝、只读check、摘要核验先于辅助程序执行 |
 | MED-R-012 | product build 与独立 setup 限 Linux AMD64；包实际 ELF 与校验 metadata 一致 | target gate、XSSI | 开发运维 | 中 | 文件名与真实运行平台不一致 | wrong target、ELF检查 |
 | MED-R-013 | 发行包包含 binary、配置样例、XSSI 统一模板生成的 systemd、脚本、Web 和必要文档 | build script | 开发运维 | 高 | 操作者拿到不完整或跨代部署单元 | expected exact layout、校验元数据与逐文件完整性校验 |
-| MED-R-014 | XSSI 统一 systemd 模板，以 isarmg-xszs 运行，配置/logs/run都由ROOT派生，业务状态允许显式外置 | XSSI templates/install | 保障 | 高 | 错账户或权限扩大主机范围 | unit escaping、service identity、writable_paths |
+| MED-R-014 | XSSI 统一 systemd 模板，以 isarmg-ana-server 运行，配置/logs/run都由ROOT派生，业务状态允许显式外置 | XSSI templates/install | 保障 | 高 | 错账户或权限扩大主机范围 | unit escaping、service identity、writable_paths |
 | MED-R-015 | 安装脚本初始化；升级先下载并核验 SHA-256，再停服、XSSC备份/当前结构只读检查/替换、启动和就绪检查，失败恢复 | XSSI、XSSC | 保障 | 高 | 误初始化或换密钥破坏实例 | 初装、并发、升级/回滚、密钥与账号保持 |
 | MED-R-016 | 本仓库 CI 覆盖 Rust、管理 Web、协议与 Server 发行；移动端 CI 属于 Client 仓库 | `.github/workflows`、`scripts/` | 开发运维 | 高 | 任一平台可在 wire/FFI 漂移时独立发布 | clean checkout jobs、平台矩阵、lock mode |
 | MED-R-017 | Rust 固定 1.99.0；Web Node/toolchain 与 Cargo/npm locks 均固定 | toolchain/version/lock files | 开发运维 | 中 | 解析随时间变化，制品难复现 | `--locked`、`npm ci`、version output |

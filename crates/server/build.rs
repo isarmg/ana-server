@@ -4,73 +4,37 @@ mod config_definition;
 mod database_definition;
 #[path = "src/installation_definition.rs"]
 mod installation_definition;
-#[path = "src/persistent_crypto_definition.rs"]
-mod persistent_crypto_definition;
-#[path = "src/secret_definition.rs"]
-mod secret_definition;
-use std::{collections::BTreeSet, env, fs, path::PathBuf};
-
-const XCSS_SOURCE: &str = "git+https://github.com/isarmg/xcss.git?rev=";
-
-fn locked_xcss_revision(lockfile: &str) -> String {
-    let revisions = lockfile
-        .lines()
-        .map(str::trim)
-        .filter_map(|line| line.strip_prefix("source = \"")?.strip_suffix('"'))
-        .filter_map(|source| source.strip_prefix(XCSS_SOURCE))
-        .map(|source| source.split_once('#').expect("locked xcss source"))
-        .map(|(requested, locked)| {
-            assert_eq!(requested, locked, "xcss revision must be immutable");
-            assert!(
-                locked.len() == 40 && locked.bytes().all(|byte| byte.is_ascii_hexdigit()),
-                "xcss revision must be full hexadecimal"
-            );
-            locked.to_owned()
-        })
-        .collect::<BTreeSet<_>>();
-    if revisions.is_empty() {
-        assert_eq!(
-            env::var("PROFILE").as_deref(),
-            Ok("debug"),
-            "release builds require a source-bound xcss dependency"
-        );
-        assert!(
-            env::var_os("XSSI_BUILD_METADATA_DIR").is_none(),
-            "release metadata cannot describe an unbound foundation"
-        );
-        return "unbound".into();
-    }
-    assert_eq!(
-        revisions.len(),
-        1,
-        "the xcss package must use one immutable revision"
-    );
-    revisions.into_iter().next().expect("one xcss revision")
-}
+use std::{env, path::PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=XSSI_BUILD_METADATA_DIR");
     println!("cargo:rerun-if-env-changed=XCSS_WEB_DIST");
-    println!("cargo:rerun-if-env-changed=XSZS_SOURCE_REVISION");
+    println!("cargo:rerun-if-env-changed=ANA_SERVER_SOURCE_REVISION");
     let target = env::var("TARGET").expect("Cargo provides TARGET to build scripts");
-    let revision = env::var("XSZS_SOURCE_REVISION").unwrap_or_else(|_| "unbound".to_owned());
+    let revision = env::var("ANA_SERVER_SOURCE_REVISION").unwrap_or_else(|_| "unbound".to_owned());
     if revision != "unbound"
         && (revision.len() != 40
             || !revision
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
     {
-        panic!("XSZS_SOURCE_REVISION must be 40 lowercase hexadecimal characters");
+        panic!("ANA_SERVER_SOURCE_REVISION must be 40 lowercase hexadecimal characters");
     }
     if target != "x86_64-unknown-linux-gnu" {
-        panic!("all xszs server builds require x86_64-unknown-linux-gnu");
+        panic!("all ana-server server builds require x86_64-unknown-linux-gnu");
     }
-    println!("cargo:rustc-env=XSZS_SOURCE_REVISION={revision}");
-    println!("cargo:rustc-env=XSZS_BUILD_TARGET={target}");
-    let xcss_revision =
-        locked_xcss_revision(&fs::read_to_string("../../Cargo.lock").expect("read Cargo.lock"));
-    println!("cargo:rustc-env=XCSS_REVISION={xcss_revision}");
-    println!("cargo:rerun-if-changed=../../Cargo.lock");
+    println!("cargo:rustc-env=ANA_SERVER_SOURCE_REVISION={revision}");
+    println!("cargo:rustc-env=ANA_SERVER_BUILD_TARGET={target}");
+    let source = include_str!("../server-foundation/IMPORT_REVISION").trim();
+    assert!(
+        source.len() == 40
+            && source
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "the local XCSS import requires a full lowercase Git revision for provenance",
+    );
+    println!("cargo:rustc-env=XCSS_REVISION={source}");
+    println!("cargo:rerun-if-changed=../server-foundation/IMPORT_REVISION");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
     let web_root = env::var_os("XCSS_WEB_DIST")
         .map(PathBuf::from)
@@ -95,7 +59,7 @@ fn emit_installation_metadata() {
         destination.is_absolute() && destination.is_dir(),
         "explicit metadata destination must exist and be absolute"
     );
-    let revision = std::env::var("XSZS_SOURCE_REVISION")
+    let revision = std::env::var("ANA_SERVER_SOURCE_REVISION")
         .expect("release metadata requires a source-bound build");
     let hash = database_definition::SCHEMA_SHA256;
     let schema = xcss::contracts::SchemaIdentity::new(
@@ -152,19 +116,19 @@ fn emit_installation_metadata() {
     };
     identity.validate().expect("release identity");
     std::fs::write(
-        destination.join("xszs-identity.json"),
+        destination.join("ana-server-identity.json"),
         serde_json::to_vec(&identity).unwrap(),
     )
     .unwrap();
     std::fs::write(
-        destination.join("xszs-schema.json"),
+        destination.join("ana-server-schema.json"),
         serde_json::to_vec(&schema).unwrap(),
     )
     .unwrap();
-    std::fs::write(destination.join("xszs-state-contract.json"), bytes).unwrap();
+    std::fs::write(destination.join("ana-server-state-contract.json"), bytes).unwrap();
     let generated = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
         .join("xcss-web-assets.rs.manifest.json");
-    std::fs::copy(generated, destination.join("xszs-web-assets.json"))
+    std::fs::copy(generated, destination.join("ana-server-web-assets.json"))
         .expect("copy exact embedded Web manifest");
     installation_definition::emit(
         &destination,

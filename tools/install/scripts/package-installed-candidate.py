@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Assemble the installed candidate or official release from the same build receipts."""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import package
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = 'x86_64-unknown-linux-gnu'
+PRODUCT = 'ana-server'
+
+
+def source_version(source):
+    value = tomllib.loads((source / 'Cargo.toml').read_text())['workspace']['package']['version']
+    if not isinstance(value, str):
+        raise ValueError('package requires an explicit product version')
+    return value
+
+
+def environment():
+    value = {key: item for key, item in os.environ.items()
+             if not any(part in key.upper() for part in ('TOKEN', 'PASSWORD', 'SECRET', 'SIGNING', 'PRIVATE_KEY'))}
+    value.update(GIT_NO_REPLACE_OBJECTS='1', PYTHONDONTWRITEBYTECODE='1')
+    for key in ('XSSI_BUILD_METADATA_DIR', 'XSSI_BUILD_RECEIPT_DIR', 'XSSI_BUILD_SOURCE_REVISION',
+                'XSSI_IDENTITY_FILE', 'XSSI_SCHEMA_FILE', 'XSSI_FRONTEND_METADATA_FILE', 'XSSI_MEDIA_ARCHIVE'):
+        value.pop(key, None)
+    return value
+
+
+def git(root, *args):
+    return subprocess.check_output(['git', '-C', str(root), *args], env=environment(),
+                                   stdin=subprocess.DEVNULL, text=True).strip()
+
+
+def verify_checkout(source, revision):
+    if (re.fullmatch(r'[0-9a-f]{40}', revision) is None
+            or Path(git(source, 'rev-parse', '--show-toplevel')) != source
+            or git(source, 'rev-parse', 'HEAD') != revision
+            or git(source, 'status', '--porcelain=v1', '--untracked-files=all')):
+        raise ValueError('candidate requires the exact clean source revision')
+
+
+def verify_installer(source, installer, revision):
+    if installer != source / 'tools/install' or installer.resolve(strict=True) != installer:
+        raise ValueError('candidate installer must come from the product source checkout')
+    verify_checkout(source, revision)
+
+
+def read_metadata(metadata):
+    package.private_chain(metadata)
+    result = {}
+    for path in sorted(metadata.rglob('*')):
+        if path.is_dir() and not path.is_symlink():
+            package.private_chain(path)
+            continue
+        package.private_chain(path.parent)
+        result[path.relative_to(metadata).as_posix()] = package.bytes_regular(path, 16 * 1024 * 1024)
+    return result
+
+
+def binary_digest(binary):
+    if not stat.S_ISREG(binary.lstat().st_mode):
+        raise ValueError('candidate Server must be a regular file')
+    with binary.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def validate_build(binary, materials, product, version, revision):
+    for name in (f'{product}-identity.json', f'{product}-schema.json', f'{product}-state-contract.json',
+                 f'{product}-web-assets.json', 'contracts/install.json', 'frontend.json'):
+        if name not in materials:
+            raise ValueError('candidate is missing exact build metadata: ' + name)
+    receipt = package.loads(package.bytes_regular(Path(str(binary) + '.xssi-web-build.json'), 16 * 1024 * 1024))
+    identity = package.loads(materials[f'{product}-identity.json'])
+    expected = {'product': product, 'version': version, 'source_revision': revision, 'target': TARGET}
+    if (not isinstance(receipt, dict) or receipt.get('format') != 'xssi-web-build-receipt-v1'
+            or not isinstance(receipt.get('identity'), dict) or not isinstance(identity, dict)
+            or any(receipt['identity'].get(key) != value or identity.get(key) != value for key, value in expected.items())):
+        raise ValueError('candidate build and package identities differ from the source product/version/revision/target')
+    digest = receipt.get('binary_sha256')
+    if not isinstance(digest, str) or re.fullmatch('[0-9a-f]{64}', digest) is None:
+        raise ValueError('candidate Server requires an exact build digest')
+    return digest, identity
+
+
+def write(path, value, mode=0o644):
+    missing = []
+    directory = path.parent
+    while not directory.exists():
+        missing.append(directory)
+        directory = directory.parent
+    for directory in reversed(missing):
+        directory.mkdir(mode=0o755)
+        directory.chmod(0o755)
+    with path.open('xb') as stream:
+        stream.write(value)
+    path.chmod(mode)
+
+
+def stage_server(binary, destination, expected_digest):
+    # The Cargo output may have a second link in deps/. Refuse symbolic links
+    # and bind the bytes copied into the package to the compiler receipt.
+    descriptor = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    digest = hashlib.sha256()
+    created = False
+    try:
+        with os.fdopen(descriptor, 'rb') as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError('candidate server must be a regular file')
+            if info.st_size > package.MAX_FILE_BYTES:
+                raise ValueError('candidate server exceeds the package file limit')
+            with destination.open('xb') as output:
+                created = True
+                size = 0
+                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                    size += len(chunk)
+                    if size > package.MAX_FILE_BYTES:
+                        raise ValueError('candidate server exceeds the package file limit')
+                    digest.update(chunk)
+                    output.write(chunk)
+                output.flush()
+                os.fsync(output.fileno())
+        if digest.hexdigest() != expected_digest:
+            raise ValueError('staged Server differs from its exact build receipt')
+        destination.chmod(0o755)
+    except BaseException:
+        if created:
+            destination.unlink(missing_ok=True)
+        raise
+
+
+def stage_notices(source, destination):
+    for relative, name in (
+        ('LICENSE', 'LICENSE'),
+        ('crates/server-foundation/LICENSE', 'XCSS-LICENSE-APACHE'),
+        ('tools/install/foundation/LICENSE', 'XCSC-LICENSE-APACHE'),
+    ):
+        shutil.copyfile(source / relative, destination / name)
+
+
+def build_candidate(product, source, binary, metadata, output, *, installer=ROOT):
+    if product != PRODUCT:
+        raise ValueError('unsupported candidate product')
+    for directory in (source, installer, binary.parent, metadata, output.parent):
+        package.private_chain(directory)
+    if (not output.is_absolute() or output.exists() or output.is_symlink()
+            or any(output == root or root in output.parents for root in (source, installer, metadata))):
+        raise ValueError('candidate output must be a fresh absolute directory outside its inputs')
+    revision = git(source, 'rev-parse', 'HEAD')
+    verify_installer(source, installer, revision)
+    version = source_version(source)
+    materials = read_metadata(metadata)
+    digest, identity = validate_build(binary, materials, product, version, revision)
+    epoch = int(git(source, 'show', '-s', '--format=%ct', revision))
+    name = f'{product}-{version}-linux-x86_64'
+    output.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(prefix='.candidate-', dir=output) as temporary:
+        work = Path(temporary)
+        stage = work / name
+        inputs = work / 'metadata'
+        for relative, value in materials.items():
+            write(inputs / relative, value)
+        for directory in (stage, stage / 'bin', stage / 'share'):
+            directory.mkdir(mode=0o755)
+            directory.chmod(0o755)
+        stage_server(binary, stage / 'bin' / product, digest)
+        stage_notices(source, stage / 'share')
+        for relative, value in materials.items():
+            if relative.startswith('contracts/'):
+                write(stage / 'share' / relative, value)
+        for suffix in ('state-contract', 'web-assets'):
+            write(stage / 'share' / f'{suffix}.json', materials[f'{product}-{suffix}.json'])
+        write(stage / 'config/config.json.example', package.bytes_regular(source / 'config/ana-server.json.example'))
+        write(stage / 'share/README.md', package.bytes_regular(source / 'docs/server-release-readme.md'))
+        env = environment()
+        env.update({'XSSI_IDENTITY_FILE': str(inputs / f'{product}-identity.json'),
+                    'XSSI_SCHEMA_FILE': str(inputs / f'{product}-schema.json'),
+                    'XSSI_FRONTEND_METADATA_FILE': str(inputs / 'frontend.json')})
+        subprocess.run(['bash', str(installer / 'scripts/build-package.sh'), product, str(source), str(stage)],
+                       cwd=installer, env=env, stdin=subprocess.DEVNULL, check=True)
+        verified = package.verify(stage)
+        server_entry = next(entry for entry in verified['files'] if entry['path'] == verified['server'])
+        if verified['identity'] != identity or server_entry['sha256'] != digest:
+            raise ValueError('normal package producer changed the candidate Server or identity')
+        verify_installer(source, installer, revision)
+        archive = output / f'{name}.tar.gz'
+        with archive.open('xb') as raw, gzip.GzipFile(filename='', fileobj=raw, mode='wb', mtime=epoch) as compressed:
+            with tarfile.open(fileobj=compressed, mode='w', format=tarfile.PAX_FORMAT) as tar:
+                for path in [stage, *sorted(stage.rglob('*'))]:
+                    if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                        raise ValueError('package has an unsafe filesystem entry')
+                    entry = tar.gettarinfo(str(path), arcname=str(path.relative_to(work)))
+                    entry.uid = entry.gid = 0
+                    entry.uname = entry.gname = ''
+                    entry.mtime = epoch
+                    if entry.isfile():
+                        with path.open('rb') as stream:
+                            tar.addfile(entry, stream)
+                    else:
+                        tar.addfile(entry)
+        write(output / 'SHA256SUMS', f'{binary_digest(archive)}  {archive.name}\n'.encode('ascii'))
+    return archive
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('product', choices=(PRODUCT,))
+    for name in ('source', 'binary', 'metadata', 'output'):
+        parser.add_argument(name, type=Path)
+    args = parser.parse_args()
+    print(build_candidate(args.product, args.source, args.binary, args.metadata, args.output))
+
+
+if __name__ == '__main__':
+    main()

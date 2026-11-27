@@ -10,8 +10,8 @@ import "@xcss/web/web-fonts/fonts.css";
 import "@xcss/web/admin-ui/styles.css";
 import "@xcss/web/admin-ui/date-range.css";
 import "./styles.css";
-import wasmUrl from "../pkg/xszs_web_bg.wasm?url";
+import wasmUrl from "../pkg/ana_server_web_bg.wasm?url";
 await startApplication(async () => {
-  const { default: init } = await import("../pkg/xszs_web.js");
+  const { default: init } = await import("../pkg/ana_server_web.js");
   await init({ module_or_path: wasmUrl });
 });

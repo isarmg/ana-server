@@ -125,7 +125,7 @@ fn error_envelope(status: StatusCode, message: String) -> ErrorEnvelope {
         _ => ("request_failed", false),
     };
     ErrorEnvelope::with_code(
-        ErrorCode::new(code).expect("built-in xszs error code must be valid"),
+        ErrorCode::new(code).expect("built-in ana-server error code must be valid"),
         message,
     )
     .retryable(retryable)

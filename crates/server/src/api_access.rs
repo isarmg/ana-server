@@ -1,18 +1,16 @@
+use ana_protocol::{
+    ApiKeyCreated, ApiKeyRecord, AuditEvent, AuditPage, CreateApiKeyRequest, EmptyRequest,
+};
 use axum::{
     Json,
     extract::{Extension, State},
     http::StatusCode,
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::{TryRng, rngs::SysRng};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 use xcss::server_cli::{ContractJson, ContractPath, ContractQuery};
-use xszs_protocol::{
-    ApiKeyCreated, ApiKeyRecord, AuditEvent, AuditPage, CreateApiKeyRequest, EmptyRequest,
-};
 
 use crate::{audit, auth::AuthContext, error::AppError, routes::AppState};
 
@@ -34,11 +32,13 @@ pub async fn create_api_key(
             "API key name must contain 1 to 100 characters",
         ));
     }
-    let mut bytes = [0_u8; 32];
-    SysRng
-        .try_fill_bytes(&mut bytes)
-        .expect("operating system entropy is available");
-    let token = format!("pbk_{}", URL_SAFE_NO_PAD.encode(bytes));
+    let random = xcss::admin_auth::random_token().map_err(|_| {
+        AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "API key generation failed",
+        )
+    })?;
+    let token = format!("pbk_{random}");
     let prefix = token.chars().take(12).collect::<String>();
     let hash = Sha256::digest(token.as_bytes()).to_vec();
     // Authentication may have happened before an administrator rotated this
@@ -49,7 +49,7 @@ pub async fn create_api_key(
         r#"
         SELECT EXISTS(
             SELECT 1 FROM devices d
-            WHERE d.id = ?1 AND d.account_id = ?2 AND d.pairing_status = 'paired'
+            WHERE d.id = ?1 AND d.account_id = ?2 AND d.status = 'active'
               AND ((?3 = 'device' AND d.id = ?4 AND d.token_hash = ?5)
                    OR (?3 = 'api_key' AND EXISTS (
                        SELECT 1 FROM api_keys k

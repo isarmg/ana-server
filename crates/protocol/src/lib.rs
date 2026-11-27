@@ -18,17 +18,19 @@ pub fn parse_upload_operation(value: &str) -> Option<Uuid> {
 #[serde(deny_unknown_fields)]
 pub struct EmptyRequest {}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BootstrapRequest {
-    pub authorization_code: String,
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
     pub device_name: String,
     pub platform: String,
+    pub device_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BootstrapResponse {
+pub struct LoginResponse {
     pub account_id: Uuid,
     pub device_id: Uuid,
     pub bearer_token: String,
@@ -123,6 +125,8 @@ pub struct ResourceSummary {
     pub filename: String,
     pub mime_type: String,
     pub content_size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_blake3: Option<String>,
     pub storage_encoding: StorageEncoding,
     pub metadata: Option<serde_json::Value>,
     pub manifest_path: String,
