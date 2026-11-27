@@ -258,22 +258,24 @@ def load_adapter(path, revision):
     path = path.resolve(strict=True)
     source = path.parent.parent
     require(path.parent.name == 'scripts' and path.is_file(), 'Expected source scripts adapter')
+    require(re.fullmatch(r'[0-9a-f]{40}', revision) is not None,
+            'Expected exact candidate source revision')
     require(checkout_git(source, 'rev-parse', 'HEAD').decode().strip() == revision
             and not checkout_git(source, 'status', '--porcelain=v1', '--untracked-files=all').strip(),
             'Adapter source must be the exact clean candidate revision')
-    installer = Path(__file__).resolve().parents[1]
-    pin = (source / 'config/xssi.lock').read_text()
-    require(re.fullmatch(r'git_rev=[0-9a-f]{40}\n', pin) is not None,
-            'Expected exact installer lock')
-    require(checkout_git(installer, 'rev-parse', 'HEAD').decode().strip() == pin[8:].strip()
-            and not checkout_git(installer, 'status', '--porcelain=v1', '--untracked-files=all').strip(),
-            'Harness must run from the exact clean pinned installer checkout')
-    require(checkout_git(source, 'ls-files', '--error-unmatch', str(path)).strip(),
-            'Adapter must be tracked source')
+    installer = source / 'tools/install'
+    harness = Path(__file__).resolve(strict=True)
+    require(harness == installer / 'tests/installed_lifecycle.py'
+            and Path(checkout_git(installer, 'rev-parse', '--show-toplevel').decode().strip()) == source,
+            'Harness must run from the installer bundled in the candidate source checkout')
+    require(checkout_git(source, 'ls-files', '--error-unmatch', '--',
+                         path.relative_to(source).as_posix(),
+                         harness.relative_to(source).as_posix()).strip(),
+            'Adapter and bundled harness must be tracked source')
     spec = importlib.util.spec_from_file_location('product_adapter', path)
     adapter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adapter)
-    require(re.fullmatch(r'[a-z][a-z0-9]+', adapter.PRODUCT) is not None,
+    require(re.fullmatch(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)*', adapter.PRODUCT) is not None,
             'Invalid adapter product')
     require(adapter.ACCOUNT == 'isarmg-' + adapter.PRODUCT, 'Invalid adapter account')
     require(isinstance(adapter.SERVICES, tuple) and adapter.SERVICES

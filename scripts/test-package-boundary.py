@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -156,5 +157,30 @@ class PackageBoundaryTests(unittest.TestCase):
         self.assertNotIn("github.com/isarmg/xssi",text)
         self.assertNotIn('"verify-release"',text)
         self.assertNotIn('"release-identity"',text)
+
+    def test_ana_upgrade_uses_publication_repository_and_product_archive_name(self):
+        path = SCRIPT.parents[1] / "tools/install/scripts/upgrade.py"
+        spec = importlib.util.spec_from_file_location("upgrade", path)
+        upgrade = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(upgrade)
+        product, version = "ana-server", "1.0.2"
+        name = f"{product}-{version}-linux-x86_64.tar.gz"
+        asset = {"name": name, "size": 1, "digest": "sha256:" + "a" * 64,
+                 "browser_download_url": f"https://github.com/isarmg/xszs/releases/download/v{version}/{name}"}
+        release = {"tag_name": f"v{version}", "draft": False, "prerelease": False, "assets": [asset]}
+        self.assertEqual(upgrade.select_asset(release, product, version), asset)
+        asset["browser_download_url"] = f"https://github.com/isarmg/ana-server/releases/download/v{version}/{name}"
+        with self.assertRaisesRegex(ValueError, "outside the official product release"):
+            upgrade.select_asset(release, product, version)
+
+        root = Path("/fixture/ana-server")
+        installed = {"identity": {"product": product, "version": "1.0.1"}}
+        with (patch.object(upgrade.package, "verify", return_value=installed),
+              patch.object(upgrade.material_store, "begin", return_value=(None, root)),
+              patch.object(upgrade, "download", side_effect=RuntimeError("fixture download")) as download,
+              self.assertRaisesRegex(RuntimeError, "fixture download")):
+            upgrade.locked_run(SimpleNamespace(version=version), root)
+        download.assert_called_once_with(f"https://api.github.com/repos/isarmg/xszs/releases/tags/v{version}",
+                                         root / "release-api.json", 1024 * 1024)
 
 if __name__=="__main__":unittest.main()

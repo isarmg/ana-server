@@ -77,6 +77,10 @@ def readiness_address(address):
         ip=ipaddress.ip_address('::1' if ip.version==6 and mapped is None else '127.0.0.1')
     return f'[{ip}]:{port}' if ip.version==6 else f'{ip}:{port}'
 
+def release_repository(product):
+    # The Ana Server product name differs from its GitHub publication repository.
+    return 'isarmg/xszs' if product == 'ana-server' else f'isarmg/{product}'
+
 def select_asset(release,product,version):
     if product not in package.PRODUCTS or not re.fullmatch(package.VERSION_PATTERN,version):
         raise ValueError('release selection requires a supported product and canonical version')
@@ -88,7 +92,7 @@ def select_asset(release,product,version):
     candidates=[asset for asset in assets if isinstance(asset,dict) and asset.get('name')==expected]
     if len(candidates)!=1:raise ValueError('release must contain one exact platform archive')
     asset=candidates[0]
-    prefix=f'https://github.com/isarmg/{product}/releases/download/v{version}/'
+    prefix=f'https://github.com/{release_repository(product)}/releases/download/v{version}/'
     if asset.get('browser_download_url')!=prefix+expected:raise ValueError('asset is outside the official product release')
     if type(asset.get('size')) is not int or not 0<asset['size']<=package.MAX_TOTAL_BYTES:
         raise ValueError('invalid release archive size')
@@ -144,7 +148,7 @@ def locked_run(args,root,tool_lock_fd=None):
     if source['identity']['version']==args.version:raise ValueError('requested version is already installed')
     material_record,work=material_store.begin(root,'download',tool_lock_fd)
     info=work/'release-api.json'
-    download(f'https://api.github.com/repos/isarmg/{product}/releases/tags/v{args.version}',info,1024*1024)
+    download(f'https://api.github.com/repos/{release_repository(product)}/releases/tags/v{args.version}',info,1024*1024)
     release=package.loads(package.bytes_regular(info))
     asset=select_asset(release,product,args.version)
     archive=work/'release.tar.gz'
