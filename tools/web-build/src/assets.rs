@@ -745,6 +745,19 @@ impl Linker {
         Ok(output)
     }
 
+    fn runtime_source_path(&self, source: &Path) -> Result<String> {
+        let relative = if let Ok(generated) = source.strip_prefix(&self.pkg) {
+            format!("pkg/{}", inventory::relative(generated)?)
+        } else {
+            inventory::relative(source.strip_prefix(&self.web)?)?
+        };
+        if self.config.web.runtime_root == "product" {
+            Ok(format!("web/{relative}"))
+        } else {
+            Ok(relative)
+        }
+    }
+
     pub fn finish(mut self, provenance: &[u8]) -> Result<(BTreeMap<String, Vec<u8>>, Value)> {
         self.copy_public()?;
         let mut script = String::new();
@@ -882,22 +895,17 @@ impl Linker {
         let mut modules = Vec::new();
         for path in ordered {
             let module = &self.modules[&path];
-            let relative = if module.source.starts_with(&self.pkg) {
-                format!(
-                    "pkg/{}",
-                    inventory::relative(module.source.strip_prefix(&self.pkg)?)?
-                )
-            } else {
-                inventory::relative(module.source.strip_prefix(&self.web)?)?
-            };
-            let relative = if self.config.web.runtime_root == "product" {
-                format!("web/{relative}")
-            } else {
-                relative
-            };
             let mut delivered = vec![module.output.clone()];
             delivered.extend(module.facades.clone());
-            modules.push(json!({"path":relative,"sha256":inventory::sha(&inventory::read(&module.source)?),"files":delivered,"imports":module.imports.iter().map(|path|ids[path]).collect::<Vec<_>>()}));
+            modules.push(json!({"path":self.runtime_source_path(&module.source)?,"sha256":inventory::sha(&inventory::read(&module.source)?),"files":delivered,"imports":module.imports.iter().map(|path|ids[path]).collect::<Vec<_>>()}));
+        }
+        for source in &self.css_seen {
+            modules.push(json!({
+                "path": self.runtime_source_path(source)?,
+                "sha256": inventory::sha(&inventory::read(source)?),
+                "files": [&css],
+                "imports": [],
+            }));
         }
         let outputs = self
             .outputs
@@ -1449,7 +1457,18 @@ mod tests {
         let wasm = outputs.keys().find(|v| v.ends_with(".wasm")).unwrap();
         assert!(html.contains(wasm));
         assert!(outputs.contains_key(&format!("{wasm}.gz")));
-        assert_eq!(receipt["modules"].as_array().unwrap().len(), 2);
+        let modules = receipt["modules"].as_array().unwrap();
+        assert_eq!(modules.len(), 3);
+        let css = outputs.keys().find(|name| name.ends_with(".css")).unwrap();
+        assert_eq!(
+            modules[2],
+            json!({
+                "path": "src/style.css",
+                "sha256": inventory::sha(&inventory::read(&web.join("src/style.css"))?),
+                "files": [css],
+                "imports": [],
+            })
+        );
         let all_js = outputs
             .iter()
             .filter(|(n, _)| n.ends_with(".js"))

@@ -6,7 +6,7 @@
     "Cargo.toml": "58c3975a0d8283b8b04f536d69899f18b0aa4819275941fef41da9651f9d34e9",
     "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "README.md": "0280da4a64838764944fc85d5c59d3574368a83e71144c3b37c110c29760db46",
-    "src/assets.rs": "bfa7721c974a29302a7aaa5a84e67c6e63757e1c59fd65015394eb277575e8ec",
+    "src/assets.rs": "da6b3e65eb4a61b0f995cb6cb7561edfddbeaa13e130bb2a854e5b744dbbaad6",
     "src/dev.rs": "6759e07eb8df0b62ab9f2ec8901df06adf062cc040aa8c25b29ef47b5924a42e",
     "src/graph.rs": "d7bb4daa1bfba59cb2e9b754053f833d9b9621562aa4ed9ce98695586ae5dbc7",
     "src/inventory.rs": "7f4bdde1a3e72f0d7a6ed5a636f625f7f4d5dc27f20b3a48322fc12ab1f1ce05",
