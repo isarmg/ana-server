@@ -26,7 +26,7 @@
 
 发行必须使用锁定工具链与 Cargo/npm 锁、明确源码 revision，并运行格式、静态检查、相关风险测试及最终归档验收。协议、Web、Linux Server 与最终归档分别验证；每份结果记录具体源码和平台。主机安装与设备上传使用真实目标环境验收。
 
-Rust 固定 [官方当前稳定版 1.99.0](https://blog.rust-lang.org/releases/)，不为制造升级而切换到预发行工具链。依赖最低版本与锁均更新到当前合适稳定线；SQLx 0.9.0、Tokio 1.53.2、Axum 0.8.9 保持已有当前主线，重新解析的传递依赖记录在根 Cargo.lock 中。unsafe 结论见 [审查记录](unsafe-audit.md)。
+Rust 固定 [官方当前稳定版 1.99.0](https://blog.rust-lang.org/releases/)，不为制造升级而切换到预发行工具链。依赖最低版本与锁均更新到当前合适稳定线；SQLx 0.9.1、Tokio 1.53.2、Axum 0.8.9 保持已有当前主线，重新解析的传递依赖记录在根 Cargo.lock 中。unsafe 结论见 [审查记录](unsafe-audit.md)。
 
 ## 统一规范适用验收
 

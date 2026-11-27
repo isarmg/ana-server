@@ -10,6 +10,9 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
+
+const ADMINISTRATOR_UID: u32 = 0;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Object {
@@ -70,8 +73,13 @@ fn save_control(
     }
     Ok(())
 }
-fn work_directory(parent: &Path, root: &Path, operation: &str) -> anyhow::Result<PathBuf> {
-    private(parent)?;
+fn work_directory(
+    parent: &Path,
+    root: &Path,
+    operation: &str,
+    administrator_uid: u32,
+) -> anyhow::Result<PathBuf> {
+    private(parent, administrator_uid)?;
     let parent_info = fs::symlink_metadata(parent)?;
     let work = parent.join(operation);
     let name = format!("{operation}.json");
@@ -79,7 +87,7 @@ fn work_directory(parent: &Path, root: &Path, operation: &str) -> anyhow::Result
     if intent.try_exists()? {
         let info = fs::symlink_metadata(&intent)?;
         ensure!(
-            info.uid() == 0 && info.mode() & 0o7777 == 0o600,
+            info.uid() == administrator_uid && info.mode() & 0o7777 == 0o600,
             "creation work intent ownership differs"
         );
         let mut authority: WorkAuthority =
@@ -113,7 +121,7 @@ fn work_directory(parent: &Path, root: &Path, operation: &str) -> anyhow::Result
         let info = fs::symlink_metadata(&work)?;
         ensure!(
             info.is_dir()
-                && info.uid() == 0
+                && info.uid() == administrator_uid
                 && info.dev() == device
                 && info.ino() == inode
                 && matches!(info.mode() & 0o7777, 0 | 0o700),
@@ -147,6 +155,7 @@ fn work_directory(parent: &Path, root: &Path, operation: &str) -> anyhow::Result
 }
 struct Active {
     path: PathBuf,
+    administrator_uid: u32,
     journal: Journal,
     files: BTreeMap<PathBuf, bool>,
     directories: Vec<PathBuf>,
@@ -188,11 +197,11 @@ fn save(active: &Active) -> anyhow::Result<()> {
     }
     Ok(())
 }
-fn private(path: &Path) -> anyhow::Result<()> {
+fn private(path: &Path, administrator_uid: u32) -> anyhow::Result<()> {
     crate::contracts::normalized(path)?;
     let info = fs::symlink_metadata(path)?;
     ensure!(
-        info.is_dir() && info.uid() == 0 && info.mode() & 0o7777 == 0o700,
+        info.is_dir() && info.uid() == administrator_uid && info.mode() & 0o7777 == 0o700,
         "creation control directory is not private to administrator"
     );
     Ok(())
@@ -213,7 +222,7 @@ impl Session {
         );
         let install_info = fs::symlink_metadata(context.root.join("maintenance/install.json"))?;
         ensure!(
-            install_info.uid() == 0 && install_info.mode() & 0o7777 == 0o600,
+            install_info.uid() == ADMINISTRATOR_UID && install_info.mode() & 0o7777 == 0o600,
             "installation journal is not administrator controlled"
         );
         let install: serde_json::Value = crate::strict_json::decode(&crate::contracts::read(
@@ -286,21 +295,23 @@ impl Session {
             .map(|spec| context.path(spec))
             .collect::<anyhow::Result<Vec<_>>>()?;
         let parent = context.root.join("maintenance/install");
-        private(parent.parent().context("maintenance missing")?)?;
+        private(
+            parent.parent().context("maintenance missing")?,
+            ADMINISTRATOR_UID,
+        )?;
         if !parent.try_exists()? {
             fs::DirBuilder::new().mode(0o700).create(&parent)?;
             fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
             File::open(parent.parent().context("parent missing")?)?.sync_all()?;
         }
-        private(&parent)?;
-        let work = work_directory(&parent, &context.root, operation)?;
+        let work = work_directory(&parent, &context.root, operation, ADMINISTRATOR_UID)?;
         let path = work.join("created.json");
         let contract_sha256 = hash(&serde_json::to_vec(&context.contract)?);
         let config_sha256 = hash(&serde_json::to_vec(&context.value)?);
         let journal = if path.try_exists()? {
             let info = fs::symlink_metadata(&path)?;
             ensure!(
-                info.uid() == 0 && info.mode() & 0o7777 == 0o600,
+                info.uid() == ADMINISTRATOR_UID && info.mode() & 0o7777 == 0o600,
                 "creation journal is not administrator controlled"
             );
             let journal: Journal =
@@ -367,6 +378,7 @@ impl Session {
         }
         let active = Active {
             path,
+            administrator_uid: ADMINISTRATOR_UID,
             journal,
             files,
             directories,
@@ -458,7 +470,7 @@ fn verify_object(active: &Active, object: &Object) -> anyhow::Result<()> {
                 "created inode changed"
             );
             ensure!(
-                info.uid() == 0 || info.uid() == active.journal.uid,
+                info.uid() == active.administrator_uid || info.uid() == active.journal.uid,
                 "created owner changed"
             );
             ensure!(info.mode() & 0o7022 == 0, "created permissions changed");
@@ -527,7 +539,7 @@ pub fn record(path: &Path, info: &Metadata) -> anyhow::Result<()> {
         );
         ensure!(
             !active.journal.complete
-                && info.uid() == 0
+                && info.uid() == active.administrator_uid
                 && (info.is_dir() || info.is_file())
                 && (directory || info.nlink() == 1),
             "new creation lacks administrator authority"
@@ -565,6 +577,7 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, Active) {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().to_path_buf();
+        let administrator_uid = rustix::process::geteuid().as_raw();
         let state = root.join("state");
         let control = root.join("control");
         for path in [&state, &control] {
@@ -581,7 +594,7 @@ mod tests {
             root: root.clone(),
             contract_sha256: "a".repeat(64),
             config_sha256: "b".repeat(64),
-            uid: 0,
+            uid: if administrator_uid == 1 { 2 } else { 1 },
             gid: 0,
             username: "admin".into(),
             password_hash: String::new(),
@@ -592,6 +605,7 @@ mod tests {
             temporary,
             Active {
                 path: control.join("created.json"),
+                administrator_uid,
                 journal,
                 files,
                 directories: vec![state],
@@ -687,6 +701,7 @@ mod tests {
     fn durable_work_intent_only_creates_when_no_unknown_directory_exists() {
         let temporary = tempfile::tempdir().unwrap();
         let parent = temporary.path().join("install");
+        let administrator_uid = rustix::process::geteuid().as_raw();
         fs::DirBuilder::new().mode(0o700).create(&parent).unwrap();
         let operation = uuid::Uuid::new_v4().to_string();
         let info = fs::metadata(&parent).unwrap();
@@ -701,10 +716,11 @@ mod tests {
         };
         let name = format!("{operation}.json");
         save_control(&parent, &name, &authority, false).unwrap();
-        let work = work_directory(&parent, temporary.path(), &operation).unwrap();
+        let work =
+            work_directory(&parent, temporary.path(), &operation, administrator_uid).unwrap();
         let inode = fs::metadata(&work).unwrap().ino();
         assert_eq!(
-            work_directory(&parent, temporary.path(), &operation).unwrap(),
+            work_directory(&parent, temporary.path(), &operation, administrator_uid).unwrap(),
             work
         );
         assert_eq!(fs::metadata(&work).unwrap().ino(), inode);
@@ -715,7 +731,7 @@ mod tests {
         let unknown = parent.join(&other);
         fs::DirBuilder::new().mode(0o700).create(&unknown).unwrap();
         let unknown_inode = fs::metadata(&unknown).unwrap().ino();
-        assert!(work_directory(&parent, temporary.path(), &other).is_err());
+        assert!(work_directory(&parent, temporary.path(), &other, administrator_uid).is_err());
         assert_eq!(fs::metadata(&unknown).unwrap().ino(), unknown_inode);
     }
 }
