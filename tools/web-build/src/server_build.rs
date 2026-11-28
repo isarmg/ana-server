@@ -290,7 +290,11 @@ pub fn build(
         "Invalid native build mode"
     );
     let root = &options.root;
-    let config_file = path(root, config_path.unwrap_or("xcss-web-build.json"), false)?;
+    let config_file = path(
+        root,
+        config_path.unwrap_or(crate::WEB_BUILD_FILENAME),
+        false,
+    )?;
     let config: Config = serde_json::from_slice(&read(&config_file, 64 * 1024)?)?;
     ensure!(
         config.format == 1

@@ -13,7 +13,7 @@ xcss 提供原生服务端 crate `xcss`、浏览器 crate `xcss-web` 及 Rust We
 
 ## 接入与来源
 
-服务端组件使用 `server-control-plane` 或 `server-filesystem`；管理 Web 使用 `web-csr-admin` 或 `web-embedded-native`。`xcss-product.toml` 声明具体组合与能力，产品固定 Rust 完整 Git 修订号、精确版本及唯一 Web 发行归档的完整性摘要。
+服务端组件使用 `server-control-plane` 或 `server-filesystem`；管理 Web 使用 `web-csr-admin` 或 `web-embedded-native`。`ana-server-product.toml` 声明具体组合与能力，产品固定 Rust 完整 Git 修订号、精确版本及唯一 Web 发行归档的完整性摘要。
 
 `xcss-web` 提供管理布局、公共交互及无障碍展示原语。实例统计、授权码、CPU/GPU/SSD/RAM、摄像头和远程桌面控制等内容与行为由产品定义。CSS、字体和必要的 DOM 适配仍从可校验的公共来源使用，不能在产品中形成另一份手工维护来源。
 

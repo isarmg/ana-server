@@ -13,7 +13,7 @@
     "check:dependencies": "node tests/dependencies.test.mjs",
     "build": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- build --product-root ..",
     "test:browser": "npm run build && node tests/browser-acceptance.mjs",
-    "build:server": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- server --product-root .. --config xcss-web-build.json --mode development",
+    "build:server": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- server --product-root .. --config ana-server-web-build.json --mode development",
     "preview": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- preview --product-root .. --bind 127.0.0.1:4173",
     "test:startup": "node tests/startup-failure.mjs"
   },

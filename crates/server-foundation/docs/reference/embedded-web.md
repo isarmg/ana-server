@@ -12,7 +12,7 @@ xcss `1.0.0` 的 `xcss::web_assets` 生成资源表、确定性 JSON 清单和 S
 
 ## 声明构建输入
 
-服务端 component 的 `xcss-product.toml` capabilities 增加 `embedded-web`。产品根目录提供：
+服务端 component 的 `ana-server-product.toml` capabilities 增加 `embedded-web`。产品根目录提供：
 
 ```json
 {
@@ -27,7 +27,7 @@ xcss `1.0.0` 的 `xcss::web_assets` 生成资源表、确定性 JSON 清单和 S
 }
 ```
 
-将示例保存为产品根目录的 `xcss-web-build.json`。字段声明构建输入。路径必须规范、相对且留在仓库中，不得通过 `..`、反斜线或链接
+将示例保存为产品根目录的 `ana-server-web-build.json`。字段声明构建输入。路径必须规范、相对且留在仓库中，不得通过 `..`、反斜线或链接
 逃逸。输出目录必须与源码目录分开；根 Web 使用 `directory: "."` 时，仍应给它专用输出目录。
 选定的 Cargo 软件包同时在 `[dependencies]` 和 `[build-dependencies]` 中声明同一个 `xcss` crate，
 固定相同完整修订号和精确版本，再通过 `xcss::web_assets` 模块调用构建与运行时 API。

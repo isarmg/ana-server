@@ -16,6 +16,7 @@ use std::{
 pub const RUST: &str = "1.99.0";
 pub const BINDGEN: &str = "0.2.129";
 pub const TARGET: &str = "wasm32-unknown-unknown";
+pub const WEB_BUILD_FILENAME: &str = "ana-server-web-build.json";
 
 /// Bind provenance to the implementation actually compiled into this binary.
 pub fn compiled_inputs() -> Vec<(&'static str, String)> {
@@ -132,23 +133,27 @@ fn target_directory(options: &Options) -> Result<PathBuf> {
     })
 }
 
-fn validate_generated(directory: &Path) -> Result<()> {
-    if !directory.exists() {
-        return Ok(());
+fn validate_generated_outputs(pkg: &Path, dist: &Path) -> Result<()> {
+    for (directory, receipt) in [
+        (pkg, PathBuf::from(WEB_BUILD_FILENAME)),
+        (dist, Path::new("assets").join(WEB_BUILD_FILENAME)),
+    ] {
+        if !directory.exists() {
+            continue;
+        }
+        inventory::physical(directory)?;
+        ensure!(
+            directory.is_dir(),
+            "Generated destination must be a physical directory"
+        );
+        inventory::files(directory)?;
+        ensure!(
+            fs::read_dir(directory)?.next().is_none() || directory.join(&receipt).is_file(),
+            "Refusing to replace {} without its generated Web build receipt at {}",
+            directory.display(),
+            receipt.display()
+        );
     }
-    inventory::physical(directory)?;
-    ensure!(
-        directory.is_dir(),
-        "Generated destination must be a physical directory"
-    );
-    inventory::files(directory)?;
-    ensure!(
-        fs::read_dir(directory)?.next().is_none()
-            || directory.join("xcss-web-build.json").is_file()
-            || directory.join("assets/xcss-web-build.json").is_file(),
-        "Refusing to replace a nonempty directory without xcss-web generated-output provenance: {}",
-        directory.display()
-    );
     Ok(())
 }
 
@@ -159,8 +164,7 @@ fn replace_pair(
     stage_dist: &Path,
     backup: &Path,
 ) -> Result<()> {
-    validate_generated(pkg)?;
-    validate_generated(dist)?;
+    validate_generated_outputs(pkg, dist)?;
     let old_pkg = backup.join("previous-pkg");
     let old_dist = backup.join("previous-dist");
     let had_pkg = pkg.exists();
@@ -223,8 +227,8 @@ pub fn build(options: &Options) -> Result<Value> {
         web.clone()
     };
     let dist = distribution(options)?;
-    validate_generated(&web.join("pkg"))?;
-    validate_generated(&dist)?;
+    let pkg = web.join("pkg");
+    validate_generated_outputs(&pkg, &dist)?;
     let inventory_path = env::var_os("ANA_SERVER_FRONTEND_METADATA_FILE").map(PathBuf::from);
     let tools = env::var_os("ANA_SERVER_BUILD_TOOLS_DIR").map(PathBuf::from);
     ensure!(
@@ -281,7 +285,7 @@ pub fn build(options: &Options) -> Result<Value> {
     object.extend(json!({"format":1,"rust":RUST,"wasm_bindgen":BINDGEN,"package":package,"profile":profile,"files":generated,"asset_builder":"xcss-web-build/1.0.0","csr_graph":csr_graph,"rust_runtime":rust_runtime.clone()}).as_object().expect("Constant object").clone());
     let mut provenance = serde_json::to_vec(&metadata)?;
     provenance.push(b'\n');
-    fs::write(stage_pkg.join("xcss-web-build.json"), &provenance)?;
+    fs::write(stage_pkg.join(WEB_BUILD_FILENAME), &provenance)?;
     let (outputs, mut runtime) =
         assets::Linker::new(&web, &stage_pkg, config).finish(&provenance)?;
     rust_runtime["outputs"] = json!(
@@ -310,13 +314,7 @@ pub fn build(options: &Options) -> Result<Value> {
     );
     // Metadata is staged with the output and published as a create-new file only
     // after every source/hash/license/budget gate has passed.
-    replace_pair(
-        &web.join("pkg"),
-        &stage_pkg,
-        &dist,
-        &stage_dist,
-        stage.path(),
-    )?;
+    replace_pair(&pkg, &stage_pkg, &dist, &stage_dist, stage.path())?;
     if let Some(path) = inventory_path {
         use std::io::Write;
         let mut open = fs::OpenOptions::new();
@@ -346,13 +344,16 @@ mod tests {
     #[test]
     fn failed_publish_preserves_previous_pair() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        for name in ["pkg", "dist", "stage-pkg", "backups"] {
-            fs::create_dir(dir.path().join(name))?;
+        for name in ["pkg", "dist/assets", "stage-pkg", "backups"] {
+            fs::create_dir_all(dir.path().join(name))?;
         }
         fs::write(dir.path().join("pkg/old"), "old package")?;
         fs::write(dir.path().join("dist/old"), "old dist")?;
-        fs::write(dir.path().join("pkg/xcss-web-build.json"), "{}")?;
-        fs::write(dir.path().join("dist/xcss-web-build.json"), "{}")?;
+        fs::write(dir.path().join("pkg/ana-server-web-build.json"), "{}")?;
+        fs::write(
+            dir.path().join("dist/assets/ana-server-web-build.json"),
+            "{}",
+        )?;
         let result = replace_pair(
             &dir.path().join("pkg"),
             &dir.path().join("stage-pkg"),

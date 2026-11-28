@@ -32,7 +32,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Install pinned wasm-bindgen CLI
         run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
-      - run: cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config xcss-web-build.json --mode development --web-only
+      - run: cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config ana-server-web-build.json --mode development --web-only
       - run: ./scripts/check-workflow-supply-chain.sh
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

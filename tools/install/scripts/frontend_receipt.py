@@ -413,7 +413,7 @@ def rendered_components(source_root,root,stage,data,recorded,target_files,source
 
 def generate(source_root,stage,metadata,binary):
     source_root=Path(source_root).resolve(strict=True);stage=Path(stage).resolve(strict=True)
-    specification=sbom.load(source_root/'xcss-web-build.json')
+    specification=sbom.load(source_root/'ana-server-web-build.json')
     directory=specification['web']['directory']
     if directory!='.':sbom.relative(directory)
     root=(source_root/directory).resolve(strict=True)
@@ -442,7 +442,7 @@ def generate(source_root,stage,metadata,binary):
     if any(name.endswith('.wasm') for name in recorded):
         if 'rust' not in data:
             raise ValueError('compiled WASM has no actual Rust runtime graph receipt')
-        provenance='assets/xcss-web-build.json'
+        provenance='assets/ana-server-web-build.json'
         if provenance not in recorded:
             raise ValueError('compiled WASM has no embedded Rust build provenance')
         embedded=sbom.load(distribution/provenance).get('rust_runtime')

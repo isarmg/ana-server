@@ -20,7 +20,7 @@ cargo +1.99.0 run --locked --manifest-path tools/web-build/Cargo.toml -- build -
 
 默认构建生成优化 WASM，先在临时目录生成绑定，再更新 `web/pkg`。Rust 构建器输出到 `web/dist`；Axum 嵌入资源流程继续使用这个目录。`CARGO_TARGET_DIR` 和 `WASM_BINDGEN` 可以显式指定缓存目录和固定版本工具路径。
 
-每份构建包含 `assets/xcss-web-build.json`，记录 Rust 输入、锁文件、公共组件输入、构建工具及生成文件的 SHA-256。编译期间输入变化会中止构建。WASM 上限 4 MiB，普通资产上限 512 KiB，完整资产上限 16 MiB；字体保留原许可证。
+每份构建包含 `assets/ana-server-web-build.json`，记录 Rust 输入、锁文件、公共组件输入、构建工具及生成文件的 SHA-256。编译期间输入变化会中止构建。WASM 上限 4 MiB，普通资产上限 512 KiB，完整资产上限 16 MiB；字体保留原许可证。
 
 ## 验证
 

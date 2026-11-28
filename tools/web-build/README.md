@@ -13,18 +13,11 @@ cargo run --locked --manifest-path tools/web-build/Cargo.toml -- server --produc
 
 首次准备需要 Rust `1.99.0`、`wasm32-unknown-unknown` target、wasm-bindgen CLI `0.2.129`，以及两个独立 Cargo.lock 的缓存依赖。`--offline` 控制浏览器 Cargo，工具自身 Cargo 也应加 `--offline`。`WASM_BINDGEN` 可指定已验证版本的 CLI。工具与浏览器分开使用 target：`CARGO_TARGET_DIR` 控制启动工具和原生服务器，`XCSS_WASM_TARGET_DIR` 控制浏览器编译，默认 `<product>/target/xcss-web`。浏览器默认两个编译 job；显式 `CARGO_BUILD_JOBS` 可覆盖。
 
-构建工具的唯一维护来源为 xcss 的 `tools/web-build`。在所选 xcss 源码根目录，将已提交的工具源码、锁文件、测试、说明及原始许可证分发到明确的产品目录：
-
-```sh
-python3 scripts/vendor-xcss-web.py --component builder --destination /absolute/product/tools/web-build
-python3 scripts/vendor-xcss-web.py --component builder --check --destination /absolute/product/tools/web-build
-```
-
-`SOURCE.json` 绑定完整 Git 修订、来源目录和逐文件 SHA-256。声明嵌入式 Web 构建的产品必须保留该清单；构建前后核对来源、完整库存和实际编译输入，并将工具来源写入资源 provenance。下游不手改快照。没有清单的已有目录仅在所有既有文件与所选已提交源码逐字节一致时接管；改过或未知文件会阻断覆盖。已有物理 `target/` 缓存不分发、不计入源码库存，也不由同步删除。
+此目录包含 `ana-server` 使用并维护的 `xcss-web-build` 源码。`SOURCE.json` 中的 `base_revision` 和 `source_directory` 记录 XCSS 导入来源，`files` 记录本目录现有源码和文档的 SHA-256。修改这些文件时一并更新对应摘要。构建会核对清单、实际编译输入和源文件变化，并将工具来源写入资源清单。`target/` 缓存不计入源码清单。
 
 ## 配置
 
-读取产品的 `web/rust-web.toml`。未知配置字段与未知 CLI 选项会报错。普通 CSR 示例：
+Web 资源设置读自 `web/rust-web.toml`，`server` 命令默认读取产品根目录的 `ana-server-web-build.json`。未知配置字段与未知 CLI 选项会报错。普通 CSR 示例：
 
 ```toml
 [web]
@@ -47,7 +40,7 @@ licenses = [
 # "hls.js" = "vendor/hls/hls.mjs"
 ```
 
-入口默认为 `src/main.js`。`base` 只接受同源 `/` 或 `/prefix/`。`--dist` 或 `XCSS_WEB_DIST` 覆盖输出路径，默认按产品根目录解释相对路径。源目录及其祖先不可用作输出目录。现有非空输出目录须包含 xcss-web 生成清单才能替换。
+入口默认为 `src/main.js`。`base` 只接受同源 `/` 或 `/prefix/`。`--dist` 或 `XCSS_WEB_DIST` 覆盖输出路径，默认按产品根目录解释相对路径。源目录及其祖先不可用作输出目录。替换非空输出目录时，构建器要求 `pkg/ana-server-web-build.json` 和 `dist/assets/ana-server-web-build.json` 位于各自输出目录的预期路径。
 
 `xczs` 保留服务器生成 HTML 和 `__ASSETS_PREFIX__`、`__INDEX_DATA__`、`__WASM_PRELOAD__` 模板。工具不把它转换成 SPA：
 
@@ -85,7 +78,7 @@ css_output = "dist/platform.css"
 - `web/public` 按原目录复制到输出根目录。CSS 的绝对 URL 优先匹配 public 文件并保留固定 URL（例如 `/legacy/bannerWave1.png`）；ESM 绝对导入优先匹配 Web 源文件，其次在 public 内查找。引用 public 资源不会额外生成一份哈希文件；固定资源仍计入预算、源码漂移检查和 receipt。根 URL 拒绝 `..`、协议相对 URL、符号链接及越界路径，public 不能覆盖生成入口或追溯清单。
 - 生成独立 WASM、确定性 gzip（mtime 0）、对应 WASM preload、字体 preload、独立 stylesheet，并保留原 inline font boot。不开启 source map，不引入远端 script/style。
 - 默认单文件预算：普通资源 512 KiB、WASM/其 gzip 4 MiB、字体 16 MiB；bundle 最终输出 16 MiB。配置可以收紧这些上限，不能放宽。没有 public 清单时，public 全部按这些原严格上限计入 bundle。复制资源、清单、许可、HTML 同样计入预算。
-- `web/pkg/xcss-web-build.json` 与 `dist/assets/xcss-web-build.json` 保留 `format/rust/wasm_bindgen/package/profile/files/browser_inputs/shared_inputs/builder_sha256/cargo_packages` 字段，同时增加资源、其他 path/patch 依赖、工具源码清单。工具的运行时源码还会对比编译到执行文件中的源码字节，拒绝使用过期工具伪造构建来源。
+- `web/pkg/ana-server-web-build.json` 与 `web/dist/assets/ana-server-web-build.json` 记录工具链、配置、Cargo 包、源码、资源和 path/patch 依赖。构建器比较本地源码与编译到执行文件中的源码摘要，确保清单对应实际运行的构建工具。
 - 所有 `web/vendor/<package>/SOURCE.json` 精确校验目录文件名和 SHA-256；增加未登记文件、改动实现或许可证都会失败。构建前后再次比较整套源代码/lock/vendor/资源清单，即使构建过程中同时更新 SOURCE.json 也不能绕过漂移检测。
 - 验证通过后再替换生成的 pkg/dist。普通失败会恢复上一对输出；不宣称跨两个目录的重命名具备断电原子性。构建不可与另一个指向相同输出的构建并发执行。
 - `assets/vendor-sources.json` 保存完整的 browser vendor 来源。设置 `ANA_SERVER_BUILD_TOOLS_DIR` 与 `ANA_SERVER_FRONTEND_METADATA_FILE` 时生成 runtime receipt，字段为 `format_version=1`、`distribution`、`modules`、`outputs`、`rust`，模块 SHA 和输出 SHA 均绑定本次实际字节。`rust` 记录 WASM 输出、全部本地 Rust 输入及 Cargo.lock 摘要、工具链、目标、profile、feature 选项，以及 `cargo tree --edges normal,no-proc-macro` 的所选运行图；同一构建定义进入嵌入 Server 的资源 provenance。发布器在私有快照中重新查询并核对图，生成独立 WASM Cargo SBOM 和原始许可，绑定最终 Server 字节；host macro、build、dev 依赖不作为浏览器运行组件。两个环境变量需同时提供、绝对路径，receipt 必须创建为新文件。

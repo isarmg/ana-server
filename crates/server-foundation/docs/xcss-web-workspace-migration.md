@@ -40,7 +40,7 @@ python3 xcss/scripts/vendor-xcss-web.py --check
 
 固定 Rust 1.99.0、xcss-web-core 0.8.19、wasm-bindgen 0.2.129；Node 版本遵循各仓库 `.node-version`。先安装 wasm32-unknown-unknown target 和同版本 wasm-bindgen-cli。`xczs` 在仓库根目录执行 `npm ci`、`npm run build:platform`；其余五个产品执行 `npm ci --prefix web`、`npm run build --prefix web`。后续 Axum 打包流程继续读取 `web/dist`。
 
-`web/pkg/xcss-web-build.json` 及发布资源 `assets/xcss-web-build.json` 记录 Cargo 锁定依赖、源码与公共快照、构建工具和产物 SHA-256。构建脚本拒绝不一致快照、符号链接和编译期间变动的输入。
+`web/pkg/ana-server-web-build.json` 及发布资源 `assets/ana-server-web-build.json` 记录 Cargo 锁定依赖、源码与公共快照、构建工具和产物 SHA-256。构建脚本拒绝不一致快照、符号链接和编译期间变动的输入。
 
 ## 收益和成本
 
@@ -79,7 +79,7 @@ python3 xcss/scripts/vendor-xcss-web.py --check
 
 六个产品的前端 Rust 锁文件已纳入 CI 和发布流程的独立 `cargo audit --deny yanked` 检查。2026-10-16 使用当天本机 RustSec 数据库与 registry 索引检查，六份锁文件均通过；保留的 `paste 1.0.15` 产生上游停止维护提示 `RUSTSEC-2024-0436`，没有新增忽略规则。
 
-`xcss-web-build.json` 记录前端 Rust 包、来源及校验和，作为现有发布清单的补充；这些包目前没有合并进远端打包器输出的 CycloneDX SBOM。根锁文件的原有审计、打包器版本及发布权限边界继续沿用。
+`ana-server-web-build.json` 记录前端 Rust 包、来源及校验和，作为现有发布清单的补充；这些包目前没有合并进远端打包器输出的 CycloneDX SBOM。根锁文件的原有审计、打包器版本及发布权限边界继续沿用。
 
 ## 本次验收结果
 

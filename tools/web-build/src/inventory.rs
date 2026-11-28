@@ -293,7 +293,7 @@ pub fn snapshot(root: &Path) -> Result<Value> {
     let builder = root.join("tools/web-build");
     let builder_source = builder_source(
         &builder,
-        root.join("xcss-web-build.json").is_file() && builder.join("Cargo.toml").is_file(),
+        root.join(crate::WEB_BUILD_FILENAME).is_file() && builder.join("Cargo.toml").is_file(),
     )?;
     let mut tool_inputs = Files::new();
     for name in ["Cargo.toml", "Cargo.lock", "SOURCE.json"] {

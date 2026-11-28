@@ -6,7 +6,7 @@
 |---|---|
 | 目标平台编译失败 | xcss 的 Rust 与 Web 构建需要 Linux x86_64 GNU；确认构建主机和 Cargo target |
 | 清单/锁文件不一致 | 核对精确工具链和变更的依赖字段，按相同版本更新对应锁文件 |
-| 产品来源检查失败 | 同时检查 `xcss-product.toml`、Cargo/npm 清单及锁文件的版本、完整 revision、tgz URL 和完整性摘要 |
+| 产品来源检查失败 | 同时检查 `ana-server-product.toml`、Cargo/npm 清单及锁文件的版本、完整 revision、tgz URL 和完整性摘要 |
 | `links=sqlite3` 冲突 | 用 `cargo tree --locked` 找到不同 SQLite 原生链接来源，统一到当前 SQLx 适配器的依赖图 |
 | Web 导出或静态资源缺失 | 重新运行公共构建，核对源文件到 dist、exports 和真实 tgz 的对应关系 |
 | Web 资源预算超限 | 定位输出文件大小，拆分或优化内容；需要调整时使用有界 `maxAssetBytes` |

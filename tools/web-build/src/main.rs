@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use std::{collections::BTreeMap, env, path::PathBuf};
+use xcss_web_build::WEB_BUILD_FILENAME;
 
 fn main() {
     if let Err(error) = run() {
@@ -131,7 +132,7 @@ fn run() -> Result<()> {
             ))?;
         }
         "help" | "--help" | "-h" => println!(
-            "xcss-web-build build|check|test|serve|preview|server|vendor|check-vendor\n  --product-root DIR --offline --debug --dist DIR\n  serve: --bind 127.0.0.1:5173 --proxy /api=http://127.0.0.1:8080 [--no-watch] [--skip-build]\n  server: --mode development|release --config xcss-web-build.json [--web-only|--rust-only] [--source-revision SHA]\n  vendor: --source DIR --destination vendor/NAME --origin HTTPS_URL --revision IMMUTABLE_ID --include PATH (repeatable)\nConfiguration: web/rust-web.toml; see tools/web-build/README.md"
+            "xcss-web-build build|check|test|serve|preview|server|vendor|check-vendor\n  --product-root DIR --offline --debug --dist DIR\n  serve: --bind 127.0.0.1:5173 --proxy /api=http://127.0.0.1:8080 [--no-watch] [--skip-build]\n  server: --mode development|release --config {WEB_BUILD_FILENAME} [--web-only|--rust-only] [--source-revision SHA]\n  vendor: --source DIR --destination vendor/NAME --origin HTTPS_URL --revision IMMUTABLE_ID --include PATH (repeatable)\nConfiguration: web/rust-web.toml; see tools/web-build/README.md"
         ),
         _ => bail!("Unknown command {command:?}; use help"),
     }

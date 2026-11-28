@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 声明产品形态
 
-产品根目录的 [xcss-product.toml](../../../xcss-product.toml) 记录本地 `foundation.path` 和 `foundation.version`。`ana-server` 使用以下组件：
+产品根目录的 [ana-server-product.toml](../../../ana-server-product.toml) 记录本地 `foundation.path` 和 `foundation.version`。`ana-server` 使用以下组件：
 
 ```toml
 [[components]]
@@ -34,7 +34,7 @@ web_profile = "web-csr-admin"
 capabilities = ["embedded-web", "platform-sqlite", "admin-persistent", "server-runtime", "server-health"]
 ```
 
-声明 `embedded-web` 后提供实际的 `xcss-web-build.json`，将最终静态资源内嵌 Server。产品业务 DTO、权限和状态机由产品维护，不进入公共库。
+声明 `embedded-web` 后提供实际的 `ana-server-web-build.json`，将最终静态资源内嵌 Server。产品业务 DTO、权限和状态机由产品维护，不进入公共库。
 
 ## 浏览器与构建
 

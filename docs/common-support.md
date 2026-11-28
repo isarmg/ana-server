@@ -8,7 +8,7 @@
 | `xcss-web` | `wasm32-unknown-unknown` 浏览器 CSR | `web/xcss-web/vendor/xcss-web/SOURCE.json` 绑定官方修订与逐文件摘要；前端 `Cargo.lock` |
 | `@xcss/web` | 当前使用的 CSS、字体与必要 DOM 适配 | `web/vendor/xcss/SOURCE.json` 记录原始 Git 提交及逐文件 SHA-256 |
 
-`xcss-product.toml` 声明 Axum、`web-csr-admin` 和实际公共能力。浏览器内部核心和过程宏由公共入口引入。本仓库维护这些源码，修改发布资源时一并更新文件清单和摘要。
+`ana-server-product.toml` 声明 Axum、`web-csr-admin` 和实际公共能力。浏览器内部核心和过程宏由公共入口引入。本仓库维护这些源码，修改发布资源时一并更新文件清单和摘要。
 
 ## 构建与检查
 

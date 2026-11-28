@@ -93,7 +93,7 @@ def main()->None:
         })
         run(["cargo","+1.99.0","run","--quiet","--locked","--manifest-path",
              str(source/"tools/web-build/Cargo.toml"),"--","server","--product-root",str(source),
-             "--config","xcss-web-build.json","--mode","release","--source-revision",revision],
+             "--config","ana-server-web-build.json","--mode","release","--source-revision",revision],
             cwd=source,env=env)
         delivery=work/"delivery"
         run(["bash",str(source/"scripts/package-installed-candidate.sh"),

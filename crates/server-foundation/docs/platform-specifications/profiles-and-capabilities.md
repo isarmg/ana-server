@@ -1,6 +1,6 @@
 # 运行形态（Profile）与能力（Capability）规范
 
-运行形态是 xcss 发布并验证过的有限能力组合。产品的 `xcss-product.toml` 必须为每个组件选择一个
+运行形态是 xcss 发布并验证过的有限能力组合。产品的 `ana-server-product.toml` 必须为每个组件选择一个
 运行形态，并声明该运行形态的全部必选能力；只能追加运行形态明确允许的可选能力。
 
 第一代运行形态是：`server-control-plane`、`server-filesystem`、
