@@ -44,7 +44,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 |---|---|---|---|---|---|---|
 | MED-P-001 | Android/iOS 把授权范围内的照片、视频和设备生成缩略图备份到自托管 ana-server | ana 仓库、`crates/server` | 核心 | 高 | 项目不再是完整移动媒体备份系统 | 两平台至少一条原始媒体+缩略图端到端 |
 | MED-P-002 | ana-server 唯一支持 `x86_64-unknown-linux-gnu`，正式主机唯一为 Linux AMD64 | `xcss::server_target`、server `build.rs`、release/systemd/scripts | 保障 | 高 | 会产生未经验证的 ana-server 平台制品 | 非目标编译、错误 ELF、错误 uname、systemd architecture |
-| MED-P-004 | ana-server 软件为 `1.0.1`、数据库合同为 `v1`/revision 1；ana 发行与移动状态另有独立身份 | metadata、ana 移动端状态版本、release identity | 保障 | 高 | 混用版本维度会误拒绝兼容状态或误收旧状态 | 各边界按自己的 product/version/revision 精确拒绝 |
+| MED-P-004 | ana-server 软件为 `1.0.2`、数据库合同为 `v1`/revision 1，ana 发行与移动状态另有独立身份 | metadata、ana 移动端状态版本、release identity | 保障 | 高 | 混用版本维度会误拒绝兼容状态或误收旧状态 | 各边界按自己的 product/version/revision 精确拒绝 |
 | MED-P-005 | 数据库只接受当前精确结构 | ana-server CLI、ana 本地数据库打开流程 | 保障 | 高 | 在线转换会把未知状态带入服务进程 | CLI 清单；Schema mismatch 只读失败 |
 | MED-P-006 | ana-server 配置位于 `config/`，部署材料由仓库内的安装工具及产品安装定义生成；移动客户端只存在于独立 ana 仓库 | 仓库目录 | 开发运维 | 低 | 跨仓库路径和构建命令易被混用 | README、CI 和脚本只引用实际存在的目录 |
 | MED-P-007 | Rust/xcss-web 管理 Web 位于 `web/`，由仓库内 Rust 工具构建并随 ana-server 交付 | 目录结构、workspace scripts | 开发运维 | 低 | 客户端代码位置不一致，维护人员难以识别边界 | README、CI、构建脚本使用统一路径 |
@@ -150,7 +150,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
-| MED-R-001 | ana-server 软件为 1.0.1，数据库 Schema identity 为 ana-server v1、revision 1、SHA `0e37f8a3992b1904215d5f4c9ac428448752718506611f818482d890322d300d`；管理员和平台 DDL 由 xcss 组合 | `database.rs`、`schema/generated/current_schema.sql` | 保障 | 高 | 错库或 DDL drift 必须拒绝 | metadata、现场 fingerprint、当前身份精确校验 |
+| MED-R-001 | ana-server 数据库 Schema identity 为 ana-server v1、revision 1，当前 SHA-256 由 `database_definition.rs` 定义，管理员和平台 DDL 由 xcss 组合 | `crates/server/src/database_definition.rs`、`schema/generated/current_schema.sql` | 保障 | 高 | 错库或 DDL drift 必须拒绝 | metadata、现场 fingerprint、当前身份精确校验 |
 | MED-R-003 | ana-server 持完整运行锁后仅复制一次 main/WAL/journal 私有 generation，源未变化确认后在同一快照上完成 schema、integrity、FK、管理员和业务授权检查 | `crates/server/src/database.rs` | 保障 | 高 | 启动验证可能读取跨时刻混合状态或写源库 | WAL、并发变化、symlink、cleanup |
 | MED-R-004 | ana-server open 使用 WAL、foreign keys、busy timeout，离线 setup 做 integrity/FK 校验 | `database.rs`、生成材料和 包内安装辅助程序 | 保障 | 高 | 并发/损坏行为不可预测 | PRAGMA、corruption、FK violation |
 | MED-R-005 | runtime lock 同时绑定数据库与 DATA_DIR，防止两个 ana-server 管同一状态 | `runtime_lock.rs` | 保障 | 高 | 双实例可同时提交、清理和改账户路径 | 同 DB/不同 data、同 data/不同 DB、symlink/hardlink |
