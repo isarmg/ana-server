@@ -86,7 +86,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 | MED-U-003 | 只接受 `plain-v1` storage encoding | `StorageEncoding`、Schema CHECK | 保障 | 高 | 多 encoding 会要求下载、离线检查和恢复分支 | 非当前枚举拒绝；DB CHECK |
 | MED-U-004 | manifest body 最大 1 MiB（最多 4096 块），普通 JSON 最大 256 KiB，metadata 最大 64 KiB | `routes::router`、`validate_upload_request` | 保障 | 中 | 超大 manifest/metadata 可耗尽内存和 DB | 边界、超限、非法 JSON、连接恢复 |
 | MED-U-005 | parts 必须从 0 连续编号、非空、每块不超过 `MAX_PART_BYTES`，sizes 总和等于 content size | `validate_upload_request` | 保障 | 高 | 缺块、重叠或溢出会导致错误拼装 | 空文件、零块、gap、overflow、超大 part |
-| MED-U-006 | 每块和完整对象使用 64 hex BLAKE3 | ana `crates/crypto`、ana-server storage/commit | 保障 | 高 | 传输损坏、错序和去重碰撞无法被当前流程识别 | 大小写 hex、错误 part、错误 full hash、篡改 |
+| MED-U-006 | 每块和完整对象使用 64 位十六进制 BLAKE3，创建上传时将摘要统一为小写 | ana `crates/crypto`、ana-server storage/commit | 保障 | 高 | 传输损坏、错序和去重碰撞无法被当前流程识别 | 大小写 hex、错误 part、错误 full hash、篡改 |
 | MED-U-007 | create upload 对相同账户内容先检查已有 blob，文件与 size/full hash 均匹配才去重 | `create_upload`、`inspect_object` | 核心 | 高 | 相同媒体重复占空间；只信 DB 会复用损坏文件 | 同账户正例、跨账户隔离、DB/file mismatch |
 | MED-U-008 | create 必须携带稳定 UUID `X-Upload-Operation`；同账户/实例、同 operation、相同完整 manifest 重试返回原缺块/提交结果，已有后续提交则 `upload_superseded`；新 generation 不按内容 Hash 合并 | `replay_upload_operation` | 保障 | 高 | 移动网络重试会创建重复暂存和配额预留 | 同请求、不同 hash、已 commit、并发 create |
 | MED-U-009 | quota 在创建时计入已用 blob、活跃上传预留和本次总 bytes；0 表示不限 | `ensure_quota` | 保障 | 高 | 单账户可占满共享盘，或并发 upload 越过额度 | 边界、并发预留、overflow、unlimited |

@@ -278,14 +278,14 @@ async fn create_upload(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     headers: HeaderMap,
-    ContractJson(request): ContractJson<CreateUploadRequest>,
+    ContractJson(mut request): ContractJson<CreateUploadRequest>,
 ) -> Result<Json<CreateUploadResponse>, AppError> {
     let operation_id = headers
         .get(UPLOAD_OPERATION_HEADER)
         .and_then(|value| value.to_str().ok())
         .and_then(parse_upload_operation)
         .ok_or_else(|| AppError::bad_request("X-Upload-Operation must be a non-nil UUID"))?;
-    let requested_bytes = validate_upload_request(&request, state.config.max_part_bytes)?;
+    let requested_bytes = normalize_upload_request(&mut request, state.config.max_part_bytes)?;
     let manifest = serde_json::to_value(&request)?;
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     if let Some(response) =
@@ -690,8 +690,8 @@ async fn resource_manifest(
     ))
 }
 
-fn validate_upload_request(
-    request: &CreateUploadRequest,
+fn normalize_upload_request(
+    request: &mut CreateUploadRequest,
     max_part_bytes: usize,
 ) -> Result<i64, AppError> {
     if request.source_asset_id.is_empty()
@@ -713,8 +713,10 @@ fn validate_upload_request(
     {
         return Err(AppError::bad_request("upload manifest is incomplete"));
     }
+    // Hash verification, replay identity and blob lookup use canonical digests.
+    request.content_blake3.make_ascii_lowercase();
     let mut total = 0_u64;
-    for (position, part) in request.parts.iter().enumerate() {
+    for (position, part) in request.parts.iter_mut().enumerate() {
         if part.index as usize != position
             || (part.size == 0 && request.content_size != 0)
             || part.size > max_part_bytes as u64
@@ -722,6 +724,7 @@ fn validate_upload_request(
         {
             return Err(AppError::bad_request("invalid part manifest"));
         }
+        part.blake3.make_ascii_lowercase();
         total = total
             .checked_add(part.size)
             .ok_or_else(|| AppError::bad_request("upload size overflow"))?;
@@ -886,7 +889,7 @@ mod tests {
             "exercise the old body-limit failure"
         );
         assert!(bytes.len() <= UPLOAD_MANIFEST_BODY_LIMIT);
-        validate_upload_request(&request, 16 * 1024 * 1024).unwrap();
+        normalize_upload_request(&mut request, 16 * 1024 * 1024).unwrap();
         request.parts.push(ana_protocol::UploadPartSpec {
             index: 4096,
             size: 1,
@@ -894,7 +897,7 @@ mod tests {
         });
         request.content_size += 1;
         assert_eq!(
-            validate_upload_request(&request, 16 * 1024 * 1024)
+            normalize_upload_request(&mut request, 16 * 1024 * 1024)
                 .unwrap_err()
                 .status,
             StatusCode::BAD_REQUEST
@@ -903,7 +906,7 @@ mod tests {
         request.content_size = 16 * 1024 * 1024 + 1;
         request.parts[0].size = request.content_size;
         assert_eq!(
-            validate_upload_request(&request, 16 * 1024 * 1024)
+            normalize_upload_request(&mut request, 16 * 1024 * 1024)
                 .unwrap_err()
                 .status,
             StatusCode::BAD_REQUEST

@@ -280,10 +280,20 @@ async fn create_operation_resumes_parts_after_restart_and_replays_committed_and_
     let operation = Uuid::new_v4();
     let bytes = b"restart bytes";
     let manifest = operation_manifest(bytes);
+    let mut uppercase = manifest.clone();
+    uppercase["content_blake3"] = json!(
+        manifest["content_blake3"]
+            .as_str()
+            .unwrap()
+            .to_ascii_uppercase()
+    );
+    for part in uppercase["parts"].as_array_mut().unwrap() {
+        part["blake3"] = json!(part["blake3"].as_str().unwrap().to_ascii_uppercase());
+    }
     let first = json_body(
         send(
             &app,
-            operation_request(operation, manifest.clone(), token),
+            operation_request(operation, uppercase, token),
             StatusCode::OK,
         )
         .await,
