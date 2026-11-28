@@ -699,7 +699,6 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                 action_error,
                 move |_| {
                     candidate.set(String::new());
-                    cursor.set(String::new());
                     revision.update(|v| *v += 1)
                 },
             ),
