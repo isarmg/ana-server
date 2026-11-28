@@ -7,7 +7,7 @@ use xcss_web::{
 };
 
 use crate::{
-    common::{Failure, enc, field, form, mutation, mutation_typed, navigate, t},
+    common::{Failure, enc, field, form, mutation, navigate, t},
     models::User,
 };
 
@@ -106,7 +106,7 @@ fn credentials_form(account: Option<User>, revision: RwSignal<u64>) -> impl Into
                         let element = event.target().and_then(|target| {
                             target.dyn_into::<web_sys::HtmlFormElement>().ok()
                         });
-                        mutation(
+                        mutation::<()>(
                             format!("/api/v1/admin/users/{}/password", enc(&user.id)),
                             "PUT",
                             Some(json!({"username": username, "password": password})),
@@ -122,7 +122,7 @@ fn credentials_form(account: Option<User>, revision: RwSignal<u64>) -> impl Into
                         );
                     } else {
                         let display_name = field(&values, "display_name");
-                        mutation_typed(
+                        mutation(
                             "/api/v1/admin/users".into(),
                             "POST",
                             Some(json!({"username": username, "password": password, "display_name": display_name})),

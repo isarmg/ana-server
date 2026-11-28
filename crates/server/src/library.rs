@@ -434,6 +434,8 @@ pub async fn delete_asset_permanently(
 /// the next startup/periodic reconciliation pass. If commit fails after
 /// unlink, the restored row points to a missing unreferenced file and the next
 /// pass safely finishes the metadata deletion.
+/// Pending uploads also pin the physical path. Concurrent publication can
+/// target the same content path under distinct proposed blob IDs.
 pub(crate) async fn reconcile_orphan_blobs(
     state: &AppState,
     account_filter: Option<Uuid>,
@@ -444,6 +446,11 @@ pub(crate) async fn reconcile_orphan_blobs(
         WHERE (?1 IS NULL OR b.account_id = ?1)
           AND NOT EXISTS (SELECT 1 FROM resources r WHERE r.blob_id = b.id)
           AND NOT EXISTS (SELECT 1 FROM uploads u WHERE u.commit_blob_id = b.id)
+          AND NOT EXISTS (
+              SELECT 1 FROM uploads u
+              WHERE u.commit_state IN ('commit_started', 'finalizing', 'unknown')
+                AND u.account_id = b.account_id AND u.commit_final_key = b.storage_path
+          )
         ORDER BY b.created_at, b.id
         "#,
     )
@@ -455,10 +462,15 @@ pub(crate) async fn reconcile_orphan_blobs(
         let mut transaction = state.pool.begin().await?;
         let orphan: Option<(Uuid, String)> = sqlx::query_as(
             r#"
-            DELETE FROM blobs
-            WHERE id = ?
-              AND NOT EXISTS (SELECT 1 FROM resources r WHERE r.blob_id = blobs.id)
-              AND NOT EXISTS (SELECT 1 FROM uploads u WHERE u.commit_blob_id = blobs.id)
+            DELETE FROM blobs AS b
+            WHERE b.id = ?
+              AND NOT EXISTS (SELECT 1 FROM resources r WHERE r.blob_id = b.id)
+              AND NOT EXISTS (SELECT 1 FROM uploads u WHERE u.commit_blob_id = b.id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM uploads u
+                  WHERE u.commit_state IN ('commit_started', 'finalizing', 'unknown')
+                    AND u.account_id = b.account_id AND u.commit_final_key = b.storage_path
+              )
             RETURNING account_id, storage_path
             "#,
         )

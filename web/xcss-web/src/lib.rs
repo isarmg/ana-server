@@ -1,11 +1,9 @@
 use xcss_web::component::{component_props_builder, component_view};
 mod account_settings;
 pub mod common;
-mod contracts;
 mod models;
 use common::*;
 use models::*;
-use serde_json::Value;
 use xcss_web::components::{AccountPage, AdminShell};
 use xcss_web::prelude::*;
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
@@ -278,7 +276,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
             }
         )
     });
-    let (data, error) = resource_typed::<models::Overview>(path, revision, 0);
+    let (data, error) = resource::<models::Overview>(path, revision);
     let candidate = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let action_error = RwSignal::new(None);
@@ -698,7 +696,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
         )
         .on(
             xcss_web::ev::click,
-            move |_| mutation(
+            move |_| mutation::<()>(
                 format!("/api/v1/admin/instances/{target}{}", if permanent { "" } else { "/revoke" }),
                 if permanent { "DELETE" } else { "POST" },
                 None,
@@ -818,7 +816,7 @@ fn quota_bytes(v: &str) -> Option<u64> {
 #[component]
 fn Details(id: String, revision: RwSignal<u64>) -> impl IntoView {
     let p = format!("/api/v1/admin/users/{}", enc(&id));
-    let (data, error) = resource_typed::<User>(Signal::derive(move || p.clone()), revision, 0);
+    let (data, error) = resource::<User>(Signal::derive(move || p.clone()), revision);
     View::new((
         xcss_web::html::h1()
             .child(
@@ -1323,9 +1321,7 @@ fn UserDetails(
                                             return;
                                         }
                                     };
-                                    mutation_typed::<
-                                        User,
-                                    >(
+                                    mutation::<User>(
                                         format!("/api/v1/admin/users/{}", enc(& id.get_value())),
                                         "PUT",
                                         Some(body),
@@ -1420,7 +1416,7 @@ fn UserDetails(
                             let path = format!(
                                 "/api/v1/admin/instances/{target}{}", if permanent { "" } else { "/revoke" }
                             );
-                            mutation(
+                            mutation::<()>(
                                 path,
                                 if permanent { "DELETE" } else { "POST" },
                                 None,
@@ -1450,21 +1446,24 @@ fn UserDetails(
 
 #[component]
 fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
-    let selected = RwSignal::new(user_id.clone());
+    let scoped = !user_id.is_empty();
     let p = if user_id.is_empty() {
         String::new()
     } else {
         format!("/api/v1/admin/users/{}", enc(&user_id))
     };
-    let (user, user_error) = resource(Signal::derive(move || p.clone()), revision, 0);
+    let (user, user_error) = resource::<User>(Signal::derive(move || p.clone()), revision);
     let range = RwSignal::new((String::new(), String::new()));
     let range_valid = RwSignal::new(false);
     let applied = RwSignal::new((String::new(), String::new()));
     let cursor = RwSignal::new(String::new());
     let local = RwSignal::new(0);
     let instance = Signal::derive(move || {
-        user.get()
-            .and_then(|u| rows(&u, "instances").first().cloned())
+        user.with(|user| {
+            user.as_ref()
+                .and_then(|user| user.instances.first())
+                .cloned()
+        })
     });
     let path = Signal::derive(move || {
         revision.get();
@@ -1481,11 +1480,11 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
         if !c.is_empty() {
             q.push(format!("cursor={}", enc(&c)))
         }
-        if !selected.get().is_empty() {
+        if scoped {
             let Some(i) = instance.get() else {
                 return String::new();
             };
-            q.push(format!("instance_id={}", enc(&text(&i, "id"))))
+            q.push(format!("instance_id={}", enc(&i.id)))
         }
         format!(
             "/api/v1/admin/logs{}",
@@ -1496,18 +1495,20 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
             }
         )
     });
-    let (data, error) = resource(path, local, 0);
+    let (data, error) = resource::<LogPage>(path, local);
     Effect::new(move |_| {
-        if let Some(d) = data.get()
+        let initial = data.with(|page| {
+            page.as_ref().map(|page| {
+                (
+                    page.date.clone(),
+                    page.end_date.as_ref().unwrap_or(&page.date).clone(),
+                )
+            })
+        });
+        if let Some(initial) = initial
             && applied.get_untracked().0.is_empty()
         {
-            let s = text(&d, "date");
-            let e = d
-                .get("end_date")
-                .and_then(Value::as_str)
-                .unwrap_or(&s)
-                .to_string();
-            range.set((s, e));
+            range.set(initial);
         }
     });
     View::new(
@@ -1522,8 +1523,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                                 IntoRender::into_render({
                                     move || {
                                         format!(
-                                            "{}{}", t("设备：", "Device: "), instance.get().map(| i
-                                            | text(& i, "name")).unwrap_or(t("全部设备",
+                                            "{}{}", t("设备：", "Device: "), instance.get().map(|device| device.name).unwrap_or(t("全部设备",
                                             "All devices"))
                                         )
                                     }
@@ -1722,7 +1722,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                                 #[allow(unused_braces)]
                                 {
                                     IntoRender::into_render({
-                                        rows(&d, "logs")
+                                        d.logs
                                             .into_iter()
                                             .map(|l| {
                                                 View::new(
@@ -1737,7 +1737,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                                 #[allow(unused_braces)]
                                 {
                                     IntoRender::into_render({
-                                        text(&l, "occurred_at")
+                                        l.occurred_at
                                     })
                                 },
                             )
@@ -1746,7 +1746,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
             xcss_web::html::td()
                 .child((
                     IntoRender::into_render({
-                        action_label(&text(&l, "action"))
+                        action_label(&l.action)
                     }),
                     " ",
                     xcss_web::html::code()
@@ -1754,7 +1754,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                             #[allow(unused_braces)]
                             {
                                 IntoRender::into_render({
-                                    text(&l, "action")
+                                    l.action
                                 })
                             },
                         ),
@@ -1764,7 +1764,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                     #[allow(unused_braces)]
                     {
                         IntoRender::into_render({
-                            text(&l, "entity_id")
+                            l.entity_id
                         })
                     },
                 ),

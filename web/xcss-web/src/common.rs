@@ -1,24 +1,10 @@
+use crate::models::{self, AdminReply, Paged};
 use serde_json::Value;
 use wasm_bindgen::{JsCast, closure::Closure};
 use xcss_web::api::{self, ApiError, RequestOptions};
 use xcss_web::component::{component_props_builder, component_view};
 pub use xcss_web::i18n::t;
 use xcss_web::prelude::*;
-pub fn text(v: &Value, k: &str) -> String {
-    v.get(k).and_then(Value::as_str).unwrap_or("—").to_string()
-}
-pub fn num(v: &Value, k: &str) -> f64 {
-    v.get(k).and_then(Value::as_f64).unwrap_or(0.)
-}
-pub fn flag(v: &Value, k: &str) -> bool {
-    v.get(k).and_then(Value::as_bool).unwrap_or(false)
-}
-pub fn rows(v: &Value, k: &str) -> Vec<Value> {
-    v.get(k)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-}
 pub fn enc(v: &str) -> String {
     js_sys::encode_uri_component(v)
         .as_string()
@@ -49,113 +35,63 @@ pub fn route() -> RwSignal<String> {
     });
     state
 }
-pub fn resource(
-    path: Signal<String>,
-    revision: RwSignal<u64>,
-    poll_ms: u32,
-) -> (RwSignal<Option<Value>>, RwSignal<Option<ApiError>>) {
-    resource_typed(path, revision, poll_ms)
+async fn request<T: AdminReply>(
+    path: &str,
+    method: &str,
+    body: Option<Value>,
+    options: RequestOptions,
+) -> Result<T, ApiError> {
+    let value = api::request_with_options(path, method, body, options).await?;
+    models::decode(value, path).map_err(response_error)
 }
-pub fn resource_typed<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
+
+pub(crate) fn resource<T: AdminReply + Clone + Send + Sync + 'static>(
     path: Signal<String>,
     revision: RwSignal<u64>,
-    poll_ms: u32,
 ) -> (RwSignal<Option<T>>, RwSignal<Option<ApiError>>) {
     let data = RwSignal::new(None);
     let error = RwSignal::new(None);
     let previous = StoredValue::new(String::new());
-    let visible = RwSignal::new(0u64);
-    if poll_ms > 0 {
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-            if !web_sys::window().unwrap().document().unwrap().hidden() {
-                visible.update(|v| *v += 1)
-            }
-        });
-        let cb = send_wrapper::SendWrapper::new(cb);
-        let doc = web_sys::window().unwrap().document().unwrap();
-        let _ =
-            doc.add_event_listener_with_callback("visibilitychange", cb.as_ref().unchecked_ref());
-        on_cleanup(move || {
-            let _ = web_sys::window()
-                .unwrap()
-                .document()
-                .unwrap()
-                .remove_event_listener_with_callback(
-                    "visibilitychange",
-                    cb.as_ref().unchecked_ref(),
-                );
-        });
-    }
     Effect::new(move |_| {
         let path = path.get();
         revision.get();
-        visible.get();
-        let controller = web_sys::AbortController::new().unwrap();
-        let stop = controller.signal();
-        let cleanup_controller = send_wrapper::SendWrapper::new(controller);
-        on_cleanup(move || cleanup_controller.abort());
-        if path.is_empty() {
-            data.set(None);
-            return;
-        }
         if previous.get_value() != path {
             data.set(None);
             previous.set_value(path.clone());
         }
         error.set(None);
+        if path.is_empty() {
+            return;
+        }
+        let controller = web_sys::AbortController::new().unwrap();
+        let signal = controller.signal();
+        let cleanup = send_wrapper::SendWrapper::new(controller);
+        on_cleanup(move || cleanup.abort());
         xcss_web::task::spawn_local(async move {
-            let mut first = true;
-            loop {
-                if stop.aborted() {
-                    break;
+            let result = request::<T>(
+                &path,
+                "GET",
+                None,
+                RequestOptions {
+                    signal: Some(signal.clone()),
+                    timeout_ms: 10_000,
+                    max_response_bytes: 1024 * 1024,
+                    ..Default::default()
+                },
+            )
+            .await;
+            if !signal.aborted() {
+                match result {
+                    Ok(reply) => data.set(Some(reply)),
+                    Err(failure) => error.set(Some(failure)),
                 }
-                if first || poll_ms == 0 || !web_sys::window().unwrap().document().unwrap().hidden()
-                {
-                    first = false;
-                    let result = api::request_typed_validated_with_options::<T>(
-                        &path,
-                        "GET",
-                        None,
-                        RequestOptions {
-                            signal: Some(stop.clone()),
-                            timeout_ms: 10_000,
-                            max_response_bytes: 1024 * 1024,
-                            ..Default::default()
-                        },
-                        |v| crate::contracts::validate(&path, v),
-                    )
-                    .await;
-                    if stop.aborted() {
-                        break;
-                    }
-                    match result {
-                        Ok(v) => {
-                            data.set(Some(v));
-                            error.set(None)
-                        }
-                        Err(e) => error.set(Some(response_error(e))),
-                    }
-                }
-                if poll_ms == 0 {
-                    break;
-                }
-                gloo_timers::future::TimeoutFuture::new(poll_ms).await;
             }
         });
     });
     (data, error)
 }
-pub fn mutation(
-    path: String,
-    method: &'static str,
-    body: Option<Value>,
-    busy: RwSignal<bool>,
-    error: RwSignal<Option<ApiError>>,
-    done: impl FnOnce(Value) + 'static,
-) {
-    mutation_typed(path, method, body, busy, error, done)
-}
-pub fn mutation_typed<T: serde::de::DeserializeOwned + 'static>(
+
+pub(crate) fn mutation<T: AdminReply + 'static>(
     path: String,
     method: &'static str,
     body: Option<Value>,
@@ -169,29 +105,27 @@ pub fn mutation_typed<T: serde::de::DeserializeOwned + 'static>(
     busy.set(true);
     error.set(None);
     let controller = web_sys::AbortController::new().unwrap();
-    let stop = controller.signal();
-    let cleanup_controller = send_wrapper::SendWrapper::new(controller);
-    on_cleanup(move || cleanup_controller.abort());
+    let signal = controller.signal();
+    let cleanup = send_wrapper::SendWrapper::new(controller);
+    on_cleanup(move || cleanup.abort());
     xcss_web::task::spawn_local(async move {
-        let result = api::request_typed_validated_with_options::<T>(
+        let result = request::<T>(
             &path,
             method,
             body,
             RequestOptions {
-                signal: Some(stop.clone()),
+                signal: Some(signal.clone()),
                 ..Default::default()
             },
-            |v| valid_mutation_response(&path, method, v),
         )
         .await;
-        if stop.aborted() {
-            return;
+        if !signal.aborted() {
+            match result {
+                Ok(reply) => done(reply),
+                Err(failure) => error.set(Some(failure)),
+            }
+            busy.set(false);
         }
-        match result {
-            Ok(v) => done(v),
-            Err(e) => error.set(Some(response_error(e))),
-        }
-        busy.set(false);
     });
 }
 pub fn form(ev: &web_sys::SubmitEvent) -> web_sys::FormData {
@@ -324,20 +258,8 @@ pub fn Failure(
     }
 }
 
-pub trait PageCursors {
-    fn previous_cursor(&self) -> Option<String>;
-    fn next_cursor(&self) -> Option<String>;
-}
-impl PageCursors for Value {
-    fn previous_cursor(&self) -> Option<String> {
-        self["previous_cursor"].as_str().map(str::to_owned)
-    }
-    fn next_cursor(&self) -> Option<String> {
-        self["next_cursor"].as_str().map(str::to_owned)
-    }
-}
 #[component]
-pub fn Pagination<T: PageCursors + Clone + Send + Sync + 'static>(
+pub fn Pagination<T: Paged + Clone + Send + Sync + 'static>(
     data: RwSignal<Option<T>>,
     cursor: RwSignal<String>,
     revision: RwSignal<u64>,
@@ -373,14 +295,17 @@ pub fn Pagination<T: PageCursors + Clone + Send + Sync + 'static>(
                     .class("xcss-button")
                     .disabled(
                         ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move || {
-                            data.with(|v| v.as_ref().and_then(PageCursors::previous_cursor))
-                                .is_none()
+                            data.with(|page| {
+                                page.as_ref()
+                                    .is_none_or(|page| page.cursors().previous_cursor.is_none())
+                            })
                         }),
                     )
                     .on(xcss_web::ev::click, move |_| {
-                        if let Some(c) = data
-                            .with_untracked(|v| v.as_ref().and_then(PageCursors::previous_cursor))
-                        {
+                        if let Some(c) = data.with_untracked(|v| {
+                            v.as_ref()
+                                .and_then(|page| page.cursors().previous_cursor.clone())
+                        }) {
                             cursor.set(c)
                         }
                     }),
@@ -394,14 +319,17 @@ pub fn Pagination<T: PageCursors + Clone + Send + Sync + 'static>(
                     .class("xcss-button")
                     .disabled(
                         ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move || {
-                            data.with(|v| v.as_ref().and_then(PageCursors::next_cursor))
-                                .is_none()
+                            data.with(|page| {
+                                page.as_ref()
+                                    .is_none_or(|page| page.cursors().next_cursor.is_none())
+                            })
                         }),
                     )
                     .on(xcss_web::ev::click, move |_| {
-                        if let Some(c) =
-                            data.with_untracked(|v| v.as_ref().and_then(PageCursors::next_cursor))
-                        {
+                        if let Some(c) = data.with_untracked(|v| {
+                            v.as_ref()
+                                .and_then(|page| page.cursors().next_cursor.clone())
+                        }) {
                             cursor.set(c)
                         }
                     }),
@@ -1073,20 +1001,6 @@ fn invalid_response() -> ApiError {
         request_id: None,
         retryable: false,
         retry_after_seconds: None,
-    }
-}
-
-fn valid_mutation_response(path: &str, method: &str, value: &Value) -> bool {
-    let no_content = method == "DELETE"
-        || method == "POST" && path.ends_with("/revoke")
-        || method == "PUT"
-            && path.starts_with("/api/v1/admin/users/")
-            && path.ends_with("/password")
-        || method == "PATCH" && path.starts_with("/api/v1/monitoring/client-instances/");
-    if no_content {
-        value.is_null()
-    } else {
-        crate::contracts::validate(path, value)
     }
 }
 

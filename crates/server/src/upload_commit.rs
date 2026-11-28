@@ -2,7 +2,6 @@ use std::collections::HashSet;
 
 use ana_protocol::CreateUploadRequest;
 use axum::http::StatusCode;
-use serde_json::Value;
 use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
@@ -51,11 +50,12 @@ pub(crate) enum CommitFailpoint {
     MetadataCommitted,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, sqlx::FromRow)]
 struct CommitRecord {
     upload_id: Uuid,
     account_id: Uuid,
     asset_id: Uuid,
+    #[sqlx(json)]
     request: CreateUploadRequest,
     commit_state: String,
     commit_error: Option<String>,
@@ -70,17 +70,17 @@ struct CommitRecord {
     current_account_path: String,
 }
 
-#[derive(Debug, Clone)]
-struct ReadyCommit {
+#[derive(Debug)]
+struct ReadyCommit<'a> {
     upload_id: Uuid,
     account_id: Uuid,
     asset_id: Uuid,
-    request: CreateUploadRequest,
-    staged_key: Option<String>,
-    final_key: String,
-    account_path: String,
+    request: &'a CreateUploadRequest,
+    staged_key: Option<&'a str>,
+    final_key: &'a str,
+    account_path: &'a str,
     expected_size: u64,
-    expected_blake3: String,
+    expected_blake3: &'a str,
     proposed_blob_id: Uuid,
 }
 
@@ -160,18 +160,19 @@ async fn complete_work(
         Ok(ready) => ready,
         Err(message) => return mark_unknown(state, &record, message).await,
     };
+    let mut final_verified = false;
     if record.commit_state == COMMIT_STARTED {
         match state
             .storage
             .inspect_object(
-                &ready.account_path,
-                &ready.final_key,
+                ready.account_path,
+                ready.final_key,
                 ready.expected_size,
-                &ready.expected_blake3,
+                ready.expected_blake3,
             )
             .await
         {
-            Ok(ObjectState::Matches) => {}
+            Ok(ObjectState::Matches) => final_verified = true,
             Ok(ObjectState::Mismatch) => {
                 return mark_unknown(state, &record, "final blob hash or size conflicts").await;
             }
@@ -179,18 +180,18 @@ async fn complete_work(
                 return mark_unknown(state, &record, "deduplicated blob is missing").await;
             }
             Ok(ObjectState::Missing) => {
-                let Some(staged_key) = ready.staged_key.as_deref() else {
+                let Some(staged_key) = ready.staged_key else {
                     return mark_unknown(state, &record, "upload commit has no staged key").await;
                 };
                 if let Err(error) = state
                     .storage
                     .assemble_commit(
-                        &ready.account_path,
+                        ready.account_path,
                         ready.upload_id,
                         &ready.request.parts,
                         staged_key,
                         ready.expected_size,
-                        &ready.expected_blake3,
+                        ready.expected_blake3,
                     )
                     .await
                 {
@@ -213,17 +214,16 @@ async fn complete_work(
         }
         transition_to_finalizing(&state.pool, upload_id).await?;
         stop_at(failpoint, CommitFailpoint::Finalizing)?;
-        record.commit_state = FINALIZING.to_owned();
     }
 
-    if record.commit_state == FINALIZING {
+    if !final_verified {
         match state
             .storage
             .inspect_object(
-                &ready.account_path,
-                &ready.final_key,
+                ready.account_path,
+                ready.final_key,
                 ready.expected_size,
-                &ready.expected_blake3,
+                ready.expected_blake3,
             )
             .await
         {
@@ -232,50 +232,18 @@ async fn complete_work(
                 return mark_unknown(state, &record, "final blob hash or size conflicts").await;
             }
             Ok(ObjectState::Missing) => {
-                let Some(staged_key) = ready.staged_key.as_deref() else {
+                let Some(staged_key) = ready.staged_key else {
                     return mark_unknown(state, &record, "deduplicated blob is missing").await;
                 };
-                match state
-                    .storage
-                    .inspect_commit_stage(
-                        &ready.account_path,
-                        ready.upload_id,
-                        staged_key,
-                        ready.expected_size,
-                        &ready.expected_blake3,
-                    )
-                    .await
-                {
-                    Ok(ObjectState::Matches) => {}
-                    Ok(ObjectState::Missing) => {
-                        return mark_unknown(
-                            state,
-                            &record,
-                            "finalizing upload has neither staged nor final blob",
-                        )
-                        .await;
-                    }
-                    Ok(ObjectState::Mismatch) => {
-                        return mark_unknown(state, &record, "staged blob is corrupt").await;
-                    }
-                    Err(error) => {
-                        return mark_unknown(
-                            state,
-                            &record,
-                            &format!("cannot safely inspect staged blob: {error}"),
-                        )
-                        .await;
-                    }
-                }
                 if let Err(error) = state
                     .storage
                     .publish_commit(
-                        &ready.account_path,
+                        ready.account_path,
                         ready.upload_id,
                         staged_key,
-                        &ready.final_key,
+                        ready.final_key,
                         ready.expected_size,
-                        &ready.expected_blake3,
+                        ready.expected_blake3,
                     )
                     .await
                 {
@@ -301,9 +269,9 @@ async fn complete_work(
 
     let outcome = commit_metadata_with_race_retry(state, &ready).await?;
     stop_at(failpoint, CommitFailpoint::MetadataCommitted)?;
-    if let Some(staged_key) = ready.staged_key.as_deref()
+    if let Some(staged_key) = ready.staged_key
         && let Err(error) =
-            cleanup_committed_stage(state, ready.upload_id, &ready.account_path, staged_key).await
+            cleanup_committed_stage(state, ready.upload_id, ready.account_path, staged_key).await
     {
         tracing::warn!(upload_id = %upload_id, ?error, "committed staged blob needs reconciliation cleanup");
     }
@@ -421,16 +389,10 @@ async fn transition_to_finalizing(pool: &SqlitePool, upload_id: Uuid) -> Result<
 
 async fn commit_metadata_with_race_retry(
     state: &AppState,
-    ready: &ReadyCommit,
+    ready: &ReadyCommit<'_>,
 ) -> Result<CommitOutcome, AppError> {
     let mut approved_candidate = None;
     for _ in 0..3 {
-        if let Some(candidate) =
-            load_blob_candidate(&state.pool, ready.account_id, &ready.expected_blake3).await?
-        {
-            validate_blob_candidate(state, ready, &candidate).await?;
-            approved_candidate = Some(candidate);
-        }
         match commit_metadata(state, ready, approved_candidate.as_ref()).await? {
             MetadataResult::Committed(outcome) => return Ok(outcome),
             MetadataResult::ValidateCandidate(candidate) => {
@@ -446,9 +408,9 @@ async fn commit_metadata_with_race_retry(
                 .await;
             }
             MetadataResult::Superseded => {
-                if let Some(staged_key) = ready.staged_key.as_deref()
+                if let Some(staged_key) = ready.staged_key
                     && let Err(error) = state.storage.remove_commit_stage(
-                        &ready.account_path,
+                        ready.account_path,
                         ready.upload_id,
                         staged_key,
                     )
@@ -471,7 +433,7 @@ async fn commit_metadata_with_race_retry(
 
 async fn commit_metadata(
     state: &AppState,
-    ready: &ReadyCommit,
+    ready: &ReadyCommit<'_>,
     approved_candidate: Option<&BlobCandidate>,
 ) -> Result<MetadataResult, AppError> {
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -480,7 +442,7 @@ async fn commit_metadata(
             .bind(ready.account_id)
             .fetch_optional(&mut *transaction)
             .await?;
-    if current_account_path.as_deref() != Some(ready.account_path.as_str()) {
+    if current_account_path.as_deref() != Some(ready.account_path) {
         transaction.rollback().await?;
         return Ok(MetadataResult::AccountPathChanged);
     }
@@ -495,7 +457,7 @@ async fn commit_metadata(
     )
     .bind(ready.proposed_blob_id)
     .bind(ready.account_id)
-    .bind(&ready.expected_blake3)
+    .bind(ready.expected_blake3)
     .bind(
         i64::try_from(ready.request.content_size).map_err(|_| {
             AppError::conflict("upload expected size cannot be represented by SQLite")
@@ -506,18 +468,19 @@ async fn commit_metadata(
             AppError::conflict("upload expected size cannot be represented by SQLite")
         })?,
     )
-    .bind(&ready.final_key)
+    .bind(ready.final_key)
     .bind(serde_json::to_value(&ready.request.parts)?)
     .execute(&mut *transaction)
     .await?;
 
-    let actual = load_blob_candidate(&mut *transaction, ready.account_id, &ready.expected_blake3)
+    let actual = load_blob_candidate(&mut *transaction, ready.account_id, ready.expected_blake3)
         .await?
         .ok_or_else(|| AppError::conflict("blob metadata insert did not persist"))?;
-    let approved = actual.id == ready.proposed_blob_id && actual.storage_path == ready.final_key
-        || approved_candidate.is_some_and(|candidate| {
-            candidate.id == actual.id && candidate.storage_path == actual.storage_path
-        });
+    // The pending receipt pins the known final path from publication through
+    // this transaction. A different path needs its own verification outside
+    // the SQLite writer, followed by a match on all the observed metadata.
+    let approved = actual.storage_path == ready.final_key && candidate_matches(&actual, ready)
+        || approved_candidate == Some(&actual);
     if !approved {
         transaction.rollback().await?;
         return Ok(MetadataResult::ValidateCandidate(actual));
@@ -556,7 +519,7 @@ async fn commit_metadata(
         return Ok(MetadataResult::Superseded);
     }
     let resource_id =
-        upsert_resource(&mut transaction, ready.asset_id, actual.id, &ready.request).await?;
+        upsert_resource(&mut transaction, ready.asset_id, actual.id, ready.request).await?;
     audit::record_change(
         &mut transaction,
         ready.account_id,
@@ -608,12 +571,10 @@ async fn commit_metadata(
 
 async fn validate_blob_candidate(
     state: &AppState,
-    ready: &ReadyCommit,
+    ready: &ReadyCommit<'_>,
     candidate: &BlobCandidate,
 ) -> Result<(), AppError> {
-    if u64::try_from(candidate.stored_size).ok() != Some(ready.expected_size)
-        || candidate.content_blake3 != ready.expected_blake3
-    {
+    if !candidate_matches(candidate, ready) {
         return mark_unknown_message(
             &state.pool,
             ready.upload_id,
@@ -624,10 +585,10 @@ async fn validate_blob_candidate(
     match state
         .storage
         .inspect_object(
-            &ready.account_path,
+            ready.account_path,
             &candidate.storage_path,
             ready.expected_size,
-            &ready.expected_blake3,
+            ready.expected_blake3,
         )
         .await
     {
@@ -649,6 +610,11 @@ async fn validate_blob_candidate(
             .await
         }
     }
+}
+
+fn candidate_matches(candidate: &BlobCandidate, ready: &ReadyCommit<'_>) -> bool {
+    u64::try_from(candidate.stored_size).ok() == Some(ready.expected_size)
+        && candidate.content_blake3 == ready.expected_blake3
 }
 
 async fn validate_committed(
@@ -691,10 +657,10 @@ async fn validate_committed(
     match state
         .storage
         .inspect_object(
-            &ready.account_path,
-            &ready.final_key,
+            ready.account_path,
+            ready.final_key,
             ready.expected_size,
-            &ready.expected_blake3,
+            ready.expected_blake3,
         )
         .await
     {
@@ -711,8 +677,8 @@ async fn validate_committed(
             .await;
         }
     }
-    if let Some(staged_key) = ready.staged_key.as_deref() {
-        cleanup_committed_stage(state, ready.upload_id, &ready.account_path, staged_key).await?;
+    if let Some(staged_key) = ready.staged_key {
+        cleanup_committed_stage(state, ready.upload_id, ready.account_path, staged_key).await?;
     }
     Ok(CommitOutcome {
         resource_id,
@@ -741,10 +707,10 @@ async fn cleanup_committed_stage(
     Ok(())
 }
 
-fn ready_commit(record: &CommitRecord) -> Result<ReadyCommit, &'static str> {
+fn ready_commit(record: &CommitRecord) -> Result<ReadyCommit<'_>, &'static str> {
     let account_path = record
         .commit_account_path
-        .clone()
+        .as_deref()
         .ok_or("upload commit has no account path")?;
     if account_path != record.current_account_path {
         return Err("account storage path changed during upload commit");
@@ -755,7 +721,7 @@ fn ready_commit(record: &CommitRecord) -> Result<ReadyCommit, &'static str> {
         .ok_or("upload commit has no valid expected size")?;
     let expected_blake3 = record
         .expected_blake3
-        .clone()
+        .as_deref()
         .ok_or("upload commit has no expected hash")?;
     if expected_size != record.request.content_size
         || expected_blake3 != record.request.content_blake3
@@ -766,11 +732,11 @@ fn ready_commit(record: &CommitRecord) -> Result<ReadyCommit, &'static str> {
         upload_id: record.upload_id,
         account_id: record.account_id,
         asset_id: record.asset_id,
-        request: record.request.clone(),
-        staged_key: record.staged_key.clone(),
+        request: &record.request,
+        staged_key: record.staged_key.as_deref(),
         final_key: record
             .final_key
-            .clone()
+            .as_deref()
             .ok_or("upload commit has no final key")?,
         account_path,
         expected_size,
@@ -784,12 +750,14 @@ async fn load_commit(
     upload_id: Uuid,
     required_account_id: Option<Uuid>,
 ) -> Result<CommitRecord, AppError> {
-    let row = sqlx::query(
+    sqlx::query_as(
         r#"
-        SELECT u.id, u.account_id, u.asset_id, u.request, u.commit_state, u.commit_error,
-               u.commit_staged_key, u.commit_final_key, u.commit_account_path,
-               u.commit_expected_size, u.commit_expected_blake3, u.commit_blob_id,
-               u.commit_resource_id, u.commit_deduplicated,
+        SELECT u.id AS upload_id, u.account_id, u.asset_id, u.request,
+               u.commit_state, u.commit_error, u.commit_account_path,
+               u.commit_staged_key AS staged_key, u.commit_final_key AS final_key,
+               u.commit_expected_size AS expected_size, u.commit_expected_blake3 AS expected_blake3,
+               u.commit_blob_id AS blob_id, u.commit_resource_id AS resource_id,
+               u.commit_deduplicated AS deduplicated,
                a.storage_path AS current_account_path
         FROM uploads u
         JOIN accounts a ON a.id = u.account_id
@@ -800,24 +768,7 @@ async fn load_commit(
     .bind(required_account_id)
     .fetch_optional(pool)
     .await?
-    .ok_or_else(|| AppError::not_found("upload not found"))?;
-    Ok(CommitRecord {
-        upload_id: row.get("id"),
-        account_id: row.get("account_id"),
-        asset_id: row.get("asset_id"),
-        request: serde_json::from_value(row.get::<Value, _>("request"))?,
-        commit_state: row.get("commit_state"),
-        commit_error: row.get("commit_error"),
-        staged_key: row.get("commit_staged_key"),
-        final_key: row.get("commit_final_key"),
-        commit_account_path: row.get("commit_account_path"),
-        expected_size: row.get("commit_expected_size"),
-        expected_blake3: row.get("commit_expected_blake3"),
-        blob_id: row.get("commit_blob_id"),
-        resource_id: row.get("commit_resource_id"),
-        deduplicated: row.get("commit_deduplicated"),
-        current_account_path: row.get("current_account_path"),
-    })
+    .ok_or_else(|| AppError::not_found("upload not found"))
 }
 
 async fn ensure_commit_quota(
@@ -972,17 +923,24 @@ pub(crate) async fn reconcile_all(state: &AppState) -> Result<ReconcileReport, A
     .await?;
     let mut report = ReconcileReport::default();
     for upload_id in upload_ids {
-        let before: String = sqlx::query_scalar("SELECT commit_state FROM uploads WHERE id = ?")
-            .bind(upload_id)
-            .fetch_one(&state.pool)
-            .await?;
+        let before: Option<String> =
+            sqlx::query_scalar("SELECT commit_state FROM uploads WHERE id = ?")
+                .bind(upload_id)
+                .fetch_optional(&state.pool)
+                .await?;
+        let Some(before) = before else { continue };
         let result: Result<(), AppError> = if before == COMMITTED {
             let _guard = state.storage.lock_upload_commit(upload_id).await?;
-            let record = load_commit(&state.pool, upload_id, None).await?;
+            let record = match load_commit(&state.pool, upload_id, None).await {
+                Ok(record) if record.commit_state == COMMITTED => record,
+                Ok(_) => continue,
+                Err(error) if error.status == StatusCode::NOT_FOUND => continue,
+                Err(error) => return Err(error),
+            };
             let ready = ready_commit(&record).map_err(AppError::conflict)?;
-            match ready.staged_key.as_deref() {
+            match ready.staged_key {
                 Some(staged_key) => {
-                    cleanup_committed_stage(state, upload_id, &ready.account_path, staged_key).await
+                    cleanup_committed_stage(state, upload_id, ready.account_path, staged_key).await
                 }
                 None => continue,
             }
@@ -1003,10 +961,12 @@ pub(crate) async fn reconcile_all(state: &AppState) -> Result<ReconcileReport, A
                         .bind(upload_id)
                         .fetch_optional(&state.pool)
                         .await?;
-                if after.as_deref() == Some(UNKNOWN) {
-                    report.marked_unknown = report.marked_unknown.saturating_add(1);
-                } else {
-                    report.errors = report.errors.saturating_add(1);
+                match after.as_deref() {
+                    None => continue,
+                    Some(UNKNOWN) => {
+                        report.marked_unknown = report.marked_unknown.saturating_add(1)
+                    }
+                    Some(_) => report.errors = report.errors.saturating_add(1),
                 }
                 tracing::warn!(upload_id = %upload_id, ?error, "upload reconciliation did not complete");
             }

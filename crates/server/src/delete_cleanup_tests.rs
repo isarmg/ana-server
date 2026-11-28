@@ -1,6 +1,64 @@
 use super::*;
 
 #[tokio::test]
+async fn asset_reclamation_preserves_the_shared_path_of_a_pending_upload() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account_id, device_id) = seed_account(&pool, "blobs/shared-path", "shared-path").await;
+    let content = b"two publications of one content path";
+    let pending = seed_received_upload(&state, account_id, device_id, content, "pending").await;
+    upload_commit::complete_with_failpoint(&state, pending, account_id, CommitFailpoint::Published)
+        .await
+        .expect_err("interrupt the first commit after publication and before metadata");
+
+    let other = seed_received_upload(&state, account_id, device_id, content, "other").await;
+    let committed = upload_commit::complete(&state, other, account_id)
+        .await
+        .expect("another upload commits metadata for the same physical path");
+    let (object_key, distinct_ids): (String, bool) = sqlx::query_as(
+        "SELECT b.storage_path, u.commit_blob_id <> b.id FROM uploads u JOIN blobs b \
+         ON b.account_id = u.account_id AND b.storage_path = u.commit_final_key \
+         WHERE u.id = ? AND u.commit_state = 'finalizing'",
+    )
+    .bind(pending)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(distinct_ids, "pending upload only pins the matching path");
+    sqlx::query("UPDATE assets SET deleted_at = datetime('now') WHERE id = ?")
+        .bind(committed.asset_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let status = library::delete_asset_permanently(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(AuthContext {
+            account_id,
+            device_id,
+            actor_kind: "device".into(),
+            actor_id: device_id,
+            credential_hash: vec![],
+        }),
+        xcss::server_cli::ContractPath(committed.asset_id),
+        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
+    )
+    .await
+    .expect("delete the committed asset without unlinking the pending upload's bytes");
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        std::fs::read(workspace.data().join(object_key)).unwrap(),
+        content
+    );
+    let recovered = upload_commit::complete(&state, pending, account_id)
+        .await
+        .expect("the first upload can complete with the retained object");
+    assert!(recovered.deduplicated);
+    assert_ne!(recovered.asset_id, committed.asset_id);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
 async fn instance_deletion_preserves_pending_blob_reclamation() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;

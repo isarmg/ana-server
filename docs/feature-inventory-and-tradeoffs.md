@@ -138,7 +138,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 | MED-W-002 | 统一完整有序实例列表、详细信息和日志视图；实例列表按 NOCASE/原名/UUID 排序并以每页 50 条正反 keyset 遍历，全局统计来自 SQL 聚合，详情独立按 ID 读取；日志默认显示 UTC 当天，按 UTC 日历日期范围（包含起止当天）和实例筛选；年月日数字直接编辑、回车应用，前后端拒绝非法日期和倒置范围，以每页 50 条正反游标遍历全部审计记录；管理员账号仅由 xcss Shell 右上角人物图标设置；业务读取失败清除旧数据，安全错误显示 Request ID 和显式重试 | `Application`、`Overview`、`UserDetails`、`Logs` | 建议保留 | 中 | 身份域混淆或失败后仍显示过期状态 | 125 同名实例三页、全局统计、独立详情、创建/删除后复核、超过 200 条同时间日志完整翻页、坏游标、实例过滤与日期边界、失败/重试、账号设置、无内部错误泄漏 |
 | MED-W-003 | 总览聚合 total instance、used/pending/quota 和每实例资源数；在线数由实例列表统一计算 | `/api/v1/admin/overview`、Overview guard | 建议保留 | 中 | 容量和实例状态只能手工查询 | unlimited quota、large safe integer、空库 |
 | MED-W-004 | 管理页创建备份账号、重设密码、编辑配额和撤销设备。已撤销且没有备份记录的设备可以删除 | `AccountSettings`、`Overview`、`UserDetails` | 核心 | 高 | 撤销凭据后仍能访问，或误删有数据的设备 | 账号创建、密码重设、设备撤销和删除、配额 |
-| MED-W-005 | 业务 JSON 在进入组件前校验必需字段与类型，路径只允许 `/api/v1/admin/*` | `web/xcss-web/src/contracts.rs`、`models.rs`、`common.rs` | 保障 | 中 | 漂移响应会进入组件，或产品 client 被用于移动路由 | 缺失/错误类型、错误 prefix；当前 guard 容忍响应额外字段 |
+| MED-W-005 | 管理响应在解码为 DTO 时验证必需字段、类型、整数和条数。账号详情和日志再核对请求范围 | `web/xcss-web/src/models.rs`、`common.rs` | 保障 | 中 | 漂移或超出请求范围的响应会进入组件 | 缺失/错误类型、超大整数、错误账号或日期；允许额外响应字段 |
 | MED-W-006 | xcss 统一 system/light/dark 主题；产品不读写浏览器存储 | Shell 主题选择器 | 可选 | 低 | 私有外观与平台漂移 | 移动明暗主题 WCAG AA、无横向溢出 |
 | MED-W-007 | xcss tokens/reset/accessibility 提供 focus、reduced motion、forced colors 基线 | CSS imports、`data-xcss-scope` | 保障 | 中 | 基础行为跨项目漂移 | keyboard、focus、high contrast、CSS digest |
 | MED-W-008 | 业务 CSS 仅保留 `.media-*` 布局，导航/表单/弹窗/通知来自共享 UI，字体使用 Maple 同源资产 | `web/src/styles.css`、xcss CSS imports | 建议保留 | 中 | 重复平台样式重新分叉 | 禁止私有字体/token、窄屏、长文本、progress |

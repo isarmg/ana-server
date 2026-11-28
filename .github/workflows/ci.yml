@@ -208,7 +208,7 @@ jobs:
       - name: Package the exact release binary with real helper and audits
         id: package_candidate
         run: |
-          bash scripts/package-installed-candidate.sh \
+          python3 -I -B tools/install/scripts/package-installed-candidate.py "$GITHUB_WORKSPACE" \
             "$CARGO_TARGET_DIR/$SERVER_TARGET/release/ana-server" \
             "$RUNNER_TEMP/install-metadata" "$RUNNER_TEMP/install-candidate"
       - name: Exercise production TLS authentication and installed systemd lifecycle

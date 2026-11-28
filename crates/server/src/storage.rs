@@ -229,24 +229,16 @@ impl LocalStorage {
         expected_blake3: &str,
     ) -> Result<ObjectState, AppError> {
         let key = scoped_blob_key(configured_path, storage_path)?;
-        match existing_file_matches(&self.files, key.as_path(), expected_size, expected_blake3)
-            .await?
-        {
-            None => Ok(ObjectState::Missing),
-            Some(true) => Ok(ObjectState::Matches),
-            Some(false) => Ok(ObjectState::Mismatch),
-        }
+        self.inspect_file(&key, expected_size, expected_blake3)
+            .await
     }
 
-    pub(crate) async fn inspect_commit_stage(
+    async fn inspect_file(
         &self,
-        configured_path: &str,
-        upload_id: Uuid,
-        staged_key: &str,
+        key: &StorageKey,
         expected_size: u64,
         expected_blake3: &str,
     ) -> Result<ObjectState, AppError> {
-        let key = commit_stage_key(configured_path, upload_id, staged_key)?;
         match existing_file_matches(&self.files, key.as_path(), expected_size, expected_blake3)
             .await?
         {
@@ -267,13 +259,7 @@ impl LocalStorage {
     ) -> Result<(), AppError> {
         let staged = commit_stage_key(configured_path, upload_id, staged_key)?;
         match self
-            .inspect_commit_stage(
-                configured_path,
-                upload_id,
-                staged_key,
-                expected_size,
-                expected_blake3,
-            )
+            .inspect_file(&staged, expected_size, expected_blake3)
             .await?
         {
             ObjectState::Matches => return Ok(()),
@@ -366,18 +352,13 @@ impl LocalStorage {
     ) -> Result<(), AppError> {
         let staged = commit_stage_key(configured_path, upload_id, staged_key)?;
         let final_blob = scoped_blob_key(configured_path, final_key)?;
-        if self
-            .inspect_commit_stage(
-                configured_path,
-                upload_id,
-                staged_key,
-                expected_size,
-                expected_blake3,
-            )
+        match self
+            .inspect_file(&staged, expected_size, expected_blake3)
             .await?
-            != ObjectState::Matches
         {
-            return Err(AppError::conflict("staged blob is missing or corrupt"));
+            ObjectState::Matches => {}
+            ObjectState::Missing => return Err(AppError::conflict("staged blob is missing")),
+            ObjectState::Mismatch => return Err(AppError::conflict("staged blob is corrupt")),
         }
         let parent = final_blob
             .as_path()
@@ -387,7 +368,7 @@ impl LocalStorage {
         self.files
             .link_no_replace(staged.as_path(), final_blob.as_path())?;
         if self
-            .inspect_object(configured_path, final_key, expected_size, expected_blake3)
+            .inspect_file(&final_blob, expected_size, expected_blake3)
             .await?
             != ObjectState::Matches
         {

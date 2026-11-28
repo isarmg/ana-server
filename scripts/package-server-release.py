@@ -96,7 +96,7 @@ def main()->None:
              "--config","ana-server-web-build.json","--mode","release","--source-revision",revision],
             cwd=source,env=env)
         delivery=work/"delivery"
-        run(["bash",str(source/"scripts/package-installed-candidate.sh"),
+        run([sys.executable,"-I","-B",str(installer/"scripts/package-installed-candidate.py"),str(source),
              str(target/TARGET/"release"/PRODUCT),str(metadata),str(delivery)],cwd=source,env=env)
         verify_source_checkout(SOURCE,revision)
         staged_archive=delivery/archive.name

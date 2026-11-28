@@ -7,7 +7,7 @@ use crate::error::AppError;
 
 pub(crate) const SUPERSEDED_REASON: &str = "superseded by newer committed resource";
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(crate) struct BlobCandidate {
     pub(crate) id: Uuid,
     pub(crate) storage_path: String,
