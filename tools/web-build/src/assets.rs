@@ -14,6 +14,10 @@ use std::{
 
 const MAX_PUBLIC_MEDIA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PUBLIC_MEDIA_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ASSET_BYTES: usize = 512 * 1024;
+const MAX_WASM_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -98,7 +102,7 @@ impl Default for Web {
     fn default() -> Self {
         Self {
             kind: "spa".into(),
-            entry: String::new(),
+            entry: "src/main.js".into(),
             entries: BTreeMap::new(),
             copies: BTreeMap::new(),
             css_output: String::new(),
@@ -106,10 +110,10 @@ impl Default for Web {
             runtime_root: "web".into(),
             dist: "web/dist".into(),
             base: "/".into(),
-            max_asset_bytes: 512 * 1024,
-            max_wasm_bytes: 4 * 1024 * 1024,
-            max_font_bytes: 16 * 1024 * 1024,
-            max_total_bytes: 16 * 1024 * 1024,
+            max_asset_bytes: MAX_ASSET_BYTES,
+            max_wasm_bytes: MAX_WASM_BYTES,
+            max_font_bytes: MAX_FONT_BYTES,
+            max_total_bytes: MAX_TOTAL_BYTES,
             public_assets_manifest: String::new(),
             licenses: vec![
                 "vendor/xcss/web-fonts/OFL.txt".into(),
@@ -124,19 +128,11 @@ impl Default for Web {
 impl Config {
     pub fn read(web: &Path) -> Result<Self> {
         let path = web.join("rust-web.toml");
-        let mut config: Self = if path.exists() {
+        let config: Self = if path.exists() {
             toml::from_str(&String::from_utf8(inventory::read(&path)?)?)?
         } else {
             Self::default()
         };
-        if config.web.entry.is_empty() {
-            config.web.entry = if web.join("src/main-xcss-web.js").is_file() {
-                "src/main-xcss-web.js"
-            } else {
-                "src/main.js"
-            }
-            .into();
-        }
         inventory::relative(Path::new(&config.web.entry))?;
         ensure!(
             matches!(config.web.kind.as_str(), "spa" | "embedded"),
@@ -173,25 +169,25 @@ impl Config {
                 && !config.web.base.starts_with("//"),
             "base must be a local /path/ URL"
         );
-        for limit in [
-            config.web.max_asset_bytes,
-            config.web.max_wasm_bytes,
-            config.web.max_font_bytes,
-            config.web.max_total_bytes,
+        for (name, limit, maximum) in [
+            (
+                "max_asset_bytes",
+                config.web.max_asset_bytes,
+                MAX_ASSET_BYTES,
+            ),
+            ("max_wasm_bytes", config.web.max_wasm_bytes, MAX_WASM_BYTES),
+            ("max_font_bytes", config.web.max_font_bytes, MAX_FONT_BYTES),
+            (
+                "max_total_bytes",
+                config.web.max_total_bytes,
+                MAX_TOTAL_BYTES,
+            ),
         ] {
             ensure!(
-                (1..=64 * 1024 * 1024).contains(&limit),
-                "Asset budget must be in 1..67108864"
+                (1..=maximum).contains(&limit),
+                "Asset budget {name} must be between 1 and {maximum} bytes"
             );
         }
-        // Raising an established project budget requires a separately reviewed code change.
-        ensure!(
-            config.web.max_asset_bytes <= 512 * 1024
-                && config.web.max_wasm_bytes <= 4 * 1024 * 1024
-                && config.web.max_font_bytes <= 16 * 1024 * 1024
-                && config.web.max_total_bytes <= 16 * 1024 * 1024,
-            "Configuration may tighten but cannot relax asset budgets"
-        );
         for destination in config.aliases.values() {
             inventory::relative(Path::new(destination.trim_end_matches('/')))?;
         }

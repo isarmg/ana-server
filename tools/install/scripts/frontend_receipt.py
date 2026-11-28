@@ -191,7 +191,7 @@ class Packages:
             if not isinstance(self.source_revision,str) or not re.fullmatch('[0-9a-f]{40}',self.source_revision):
                 raise ValueError('integrated XCSS requires the exact product source revision')
             package={'name':package_name,'version':source['version'],'license':'Apache-2.0'}
-            source_url=f'https://github.com/isarmg/xszs/tree/{self.source_revision}/{INTEGRATED_XCSS}'
+            source_url=f'https://github.com/isarmg/ana-server/tree/{self.source_revision}/{INTEGRATED_XCSS}'
             kind='integrated'
         else:
             package=tomllib.loads(files['Cargo.toml'].decode())['package']

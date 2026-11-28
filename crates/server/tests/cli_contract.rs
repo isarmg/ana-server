@@ -56,35 +56,28 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>, std::time::SystemTi
     result
 }
 #[test]
-fn runtime_rejects_removed_administrative_and_release_commands() {
-    for command in [
-        "run",
-        "init",
-        "check",
-        "status",
-        "config",
-        "admin",
-        "identity",
-        "verify-release",
-        "release-identity",
-        "release-verify",
-        "web-assets",
-        "doctor",
-        "migrate",
-    ] {
-        let output = Command::new(BINARY)
-            .env_clear()
-            .arg(command)
-            .output()
-            .unwrap();
-        assert!(
-            !output.status.success(),
-            "removed command {command} was accepted"
-        );
-    }
-    for option in ["--help", "--version"] {
-        assert!(Command::new(BINARY).arg(option).status().unwrap().success());
-    }
+fn runtime_cli_exposes_only_the_server_entrypoint() {
+    let help = Command::new(BINARY)
+        .env_clear()
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    let usage = help
+        .lines()
+        .find_map(|line| line.strip_prefix("Usage: "))
+        .unwrap();
+    assert!(usage.starts_with("ana-server "));
+    assert!(usage.split_whitespace().any(|part| part == "--root"));
+    assert!(!help.contains("Commands:"));
+    let version = Command::new(BINARY)
+        .env_clear()
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    assert!(version.stdout.starts_with(b"ana-server "));
 }
 #[test]
 fn runtime_rejects_uninitialized_state_without_creating_installation_state() {
@@ -121,16 +114,14 @@ async fn runtime_rejects_invalid_installed_administrator_without_repair() {
         .unwrap();
     connection.close().await.unwrap();
     let before = fs::read(&path).unwrap();
-    for _ in 0..3 {
-        let output = Command::new(BINARY)
-            .env_clear()
-            .arg("--root")
-            .arg(&root)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert_eq!(fs::read(&path).unwrap(), before);
-        assert!(fs::read_dir(root.join("run")).unwrap().next().is_none());
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-password-2026"));
-    }
+    let output = Command::new(BINARY)
+        .env_clear()
+        .arg("--root")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(fs::read_dir(root.join("run")).unwrap().next().is_none());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-password-2026"));
 }

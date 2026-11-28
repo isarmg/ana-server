@@ -426,15 +426,16 @@ def main():
     phase('restart-and-persistence')
     run('systemctl', 'restart', *SERVICES)
     ready()
-    require(all(property_value('MainPID', unit) != pid
-                and property_value('MainPID', unit).isdecimal()
-                and int(property_value('MainPID', unit)) > 0 for unit, pid in first_pids.items()),
+    restarted_pids = {unit: property_value('MainPID', unit) for unit in SERVICES}
+    require(all(pid.isdecimal() and int(pid) > 0 and pid != first_pids[unit]
+                for unit, pid in restarted_pids.items()),
             'Restart did not replace every service process')
     adapter.persisted(request, session, state, require)
     print('PASS: real systemd start, administrator login, business mutations, restart and persisted session/data', flush=True)
     phase('stop-and-offline-check')
     run('systemctl', 'disable', '--now', *SERVICES)
     require(all(property_value('MainPID', unit) == '0' for unit in SERVICES), 'Writer still running after stop')
+    adapter.verify_shutdown(root, require)
     run('bash', str(root / 'maintenance.sh'), '--root', str(root), '--json', 'check')
     # Uninstall is deliberately operator-managed in this product. Only remove
     # files whose recorded inode and digest still match this installation.
@@ -454,7 +455,6 @@ def main():
         shutil.rmtree(root / name)
     require(all(stat.S_ISREG(path.lstat().st_mode) and archive_digest(path) == digest
                 for path, digest in retained.items()), 'Operator uninstall changed retained state')
-    adapter.retained(root, shared, state, require)
     require(pwd.getpwnam(ACCOUNT) == identity, 'Account identity changed; refusing cleanup')
     run('userdel', ACCOUNT)
     try:

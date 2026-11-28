@@ -6,7 +6,7 @@
 
 当前 `main` 已合并 xcss-web CSR 与 Rust 原生构建；直接在主分支构建和验收。正式发行和线上部署继续使用产品发布流程。
 
-`web/xcss-web/src` 是界面、状态和请求校验的实现；`web/src/main-xcss-web.js` 负责加载字体、CSS、角标绘制适配器和 WASM。退役的 React 对照源码、模拟测试和独立配置已从工作树移除，历史差异可通过 Git 查阅；当前 Rust 单元测试和真实 WASM 浏览器验收继续保留。
+`web/xcss-web/src` 是界面、状态和请求校验的实现；`web/src/main.js` 负责加载字体、CSS、角标绘制适配器和 WASM。退役的 React 对照源码、模拟测试和独立配置已从工作树移除，历史差异可通过 Git 查阅；当前 Rust 单元测试和真实 WASM 浏览器验收继续保留。
 
 ## 构建
 
@@ -29,7 +29,7 @@ cargo +1.99.0 run --locked --manifest-path tools/web-build/Cargo.toml -- check -
 cargo +1.99.0 run --locked --manifest-path tools/web-build/Cargo.toml -- test --product-root .
 cargo +1.99.0 test --locked --manifest-path tools/web-build/Cargo.toml
 npm ci --prefix web
-npm run check:xcss --prefix web
+npm run check:dependencies --prefix web
 npx --prefix web playwright install chromium firefox
 npm run test:browser --prefix web
 ```
@@ -46,7 +46,7 @@ npm run test:browser --prefix web
 
 压缩适配只用于静态 WASM，不涉及认证/API 响应。通用协商实现来自固定 xcss crate 的 `xcss::web_assets::wasm::response`，产品不再保存复制的 Rust 模块或 Vite 插件。浏览器快照使用上游显式 `--destination` 导出并核验来源。
 
-CI 安装候选和正式 release 均单独审计 `web/xcss-web/Cargo.lock`，保留原根锁打包审计和 yanked 检查。内嵌 `xcss-web-build.json` 的前端 Rust 依赖清单补充现有 SBOM，当前并未将它合并进远端打包器生成的 CycloneDX 文件。
+安装候选和正式发行复用仓库内的打包器。它审计服务端、安装助手和浏览器 Rust 的锁文件，检查撤回的依赖版本，并将实际编译的 WASM 依赖、CSS 来源及许可证写入发行包的 CycloneDX SBOM。
 
 ### 实例取消与永久删除
 

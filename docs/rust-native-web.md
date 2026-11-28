@@ -1,6 +1,6 @@
 # Rust 原生 Web 构建与测试
 
-生产前端编译、资源整理、gzip、清单、预算/许可证检查和后端集成使用本仓库 `tools/web-build`，不需要 `npm ci`、Node 或 Vite。后端仍为 Axum。前端只使用裁剪的 xcss-web CSR；框架源码与公共组件由 xcss 统一维护与同步。
+生产前端编译、资源整理、gzip、清单、预算/许可证检查和后端集成都使用本仓库的 `tools/web-build`。Axum 嵌入编译好的 xcss-web CSR 界面，框架与公共组件源码由 ana-server 仓库维护。
 
 在产品根目录执行：
 
@@ -14,7 +14,7 @@ cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml --
 
 管理界面挂载于 `/admin/`，根路径 `/` 保持 404。`web/rust-web.toml` 的 `base` 必须为 `/admin/`；字体预载使用 vendor 源路径，由构建器转换为同一管理前缀下的实际哈希 URL。开发与预览访问 `/admin/`，API 仍使用 `/api/v1`。
 
-字体等待样式通过 `main-xcss-web.js` 导入已有 `boot.css`，随普通外链 CSS 输出。HTML 不含内联启动样式，继续遵守 Axum 原有严格 `style-src 'self'`；无需放宽 CSP。
+字体等待样式通过 `main.js` 导入已有 `boot.css`，随普通外链 CSS 输出。HTML 不含内联启动样式，继续遵守 Axum 原有严格 `style-src 'self'`；无需放宽 CSP。
 
 package.json 的 build/dev/check/test 入口调用同一套 Rust 命令。Node/Playwright 只用于当前真实浏览器验收，已删除退役的 Vite 配置、插件及其编译依赖；生产构建不读取 node_modules。历史 React 夹具不再参与默认测试，现行行为由 Rust 单测和实际 WASM 浏览器测试验证。
 
@@ -28,4 +28,4 @@ CI 与正式打包脚本的生产 build/server 直接调用 Cargo，保留原 so
 
 一次性视图迁移已经完成，对应转换器及独立锁文件已退役，历史实现可通过 xcss 的 Git 历史查阅。组件适配块保留了 codegen 对 let-and-return、unit props 的局部 lint 边界；业务逻辑没有全文件 lint 豁免。后续维护可直接编辑普通 Rust 视图，再执行相同构建与浏览器验收。
 
-公共 CSS、字体及 DOM 适配器使用 `web/vendor/xcss` 的审计快照；`@xcss/web/` 是 Rust 构建器别名，不是 npm 运行时依赖。`SOURCE.json` 保留已发布 v1.0.0 包的来源、完整性摘要与逐文件 SHA-256。更新公共资源须重新导出和验证快照；不能仅升级 npm 包或指向尚未发布的资源。`npm run check:xcss --prefix web` 校验实际快照与当前入口，CI 保留该门禁。
+公共 CSS、字体及 DOM 适配器来自 `web/vendor/xcss`，通过 Rust 构建器的 `@xcss/web/` 别名引用。`SOURCE.json` 记录原始提交和逐文件 SHA-256，由构建器与打包器使用。`npm run check:dependencies --prefix web` 检查浏览器测试清单和锁文件，并防止引入 npm 运行时依赖。

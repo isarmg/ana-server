@@ -35,6 +35,16 @@ def verify_source_checkout(source:Path,revision:str)->None:
             or run(["git","status","--porcelain=v1","--untracked-files=all"],cwd=source)):
         raise ValueError("source changed during package construction")
 
+def release_version(source: Path, revision: str, release_tag: str | None) -> str:
+    version = tomllib.loads((source / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+    tag = f"v{version}"
+    if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) is None or (release_tag is not None and release_tag != tag):
+        raise ValueError("release tag must match the server Cargo version")
+    if (run(["git", "cat-file", "-t", f"refs/tags/{tag}"], cwd=source) != "tag"
+            or run(["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], cwd=source) != revision):
+        raise ValueError("official packages require the current annotated version tag at HEAD")
+    return version
+
 def private_source_checkout(destination:Path,revision:str)->Path:
     if re.fullmatch(r"[0-9a-f]{40}",revision) is None:
         raise ValueError("private build requires the exact current source revision")
@@ -55,18 +65,13 @@ def private_source_checkout(destination:Path,revision:str)->Path:
     return destination
 
 def main()->None:
-    if len(sys.argv)!=2:
-        raise SystemExit(f"usage: {Path(__file__).name} /absolute/output-directory")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit(f"usage: {Path(__file__).name} /absolute/output-directory [RELEASE_TAG]")
     output=Path(sys.argv[1])
     if not output.is_absolute() or not output.is_dir() or output.resolve()!=output or output==SOURCE or SOURCE in output.parents:
         raise ValueError("output must be an existing absolute directory outside the source repository")
-    if run(["git","status","--porcelain=v1","--untracked-files=all"]):
-        raise ValueError("official packages require a clean source tree")
     revision=run(["git","rev-parse","HEAD"])
-    version=tomllib.loads((SOURCE/"Cargo.toml").read_text())["workspace"]["package"]["version"]
-    tag=f"v{version}"
-    if run(["git","cat-file","-t",f"refs/tags/{tag}"])!="tag" or run(["git","rev-parse",f"refs/tags/{tag}^{{commit}}"])!=revision:
-        raise ValueError("official packages require the current annotated version tag at HEAD")
+    version=release_version(SOURCE, revision, sys.argv[2] if len(sys.argv)==3 else None)
     name=f"{PRODUCT}-{version}-linux-x86_64"
     archive=output/f"{name}.tar.gz"
     checksum=output/f"{name}.tar.gz.sha256"

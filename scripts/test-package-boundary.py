@@ -11,9 +11,19 @@ import unittest
 from unittest.mock import patch
 
 SCRIPT=Path(__file__).with_name("package-server-release.py")
-spec=importlib.util.spec_from_file_location("packager",SCRIPT)
-module=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+ROOT=SCRIPT.resolve().parents[1]
+
+
+def load_script(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    with patch.object(sys, "path", [str(path.parent), *sys.path]):
+        spec.loader.exec_module(module)
+    return module
+
+
+module = load_script("packager", SCRIPT)
+candidate = load_script("candidate", ROOT / "tools/install/scripts/package-installed-candidate.py")
 
 class PackageBoundaryTests(unittest.TestCase):
     def create_source(self,parent:Path)->tuple[Path,str]:
@@ -75,6 +85,23 @@ class PackageBoundaryTests(unittest.TestCase):
                     module.private_source_checkout(parent/"private","main")
             self.assertFalse((parent/"private").exists())
 
+    def test_formal_release_requires_matching_annotated_tag(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, _ = self.create_source(Path(temporary))
+            (source / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3"\n')
+            module.run(["git", "add", "Cargo.toml"], cwd=source)
+            self.commit_source(source)
+            revision = module.run(["git", "rev-parse", "HEAD"], cwd=source)
+            module.run(["git", "tag", "v1.2.3"], cwd=source)
+            with self.assertRaisesRegex(ValueError, "annotated"):
+                module.release_version(source, revision, "v1.2.3")
+            module.run(["git", "tag", "-d", "v1.2.3"], cwd=source)
+            module.run(["git", "-c", "user.name=Package fixture", "-c", "user.email=fixture@example.invalid",
+                        "tag", "-a", "v1.2.3", "-m", "Fixture"], cwd=source)
+            self.assertEqual(module.release_version(source, revision, "v1.2.3"), "1.2.3")
+            with self.assertRaisesRegex(ValueError, "Cargo version"):
+                module.release_version(source, revision, "v1.2.4")
+
     def test_private_build_rejects_committed_links_before_checkout(self):
         with tempfile.TemporaryDirectory() as temporary:
             parent=Path(temporary);source,_=self.create_source(parent)
@@ -108,10 +135,6 @@ class PackageBoundaryTests(unittest.TestCase):
                 self.assertEqual({name:environment[name] for name in trust},trust)
 
     def test_staged_server_rejects_replaced_build_bytes_or_a_foreign_receipt(self):
-        path = SCRIPT.parents[1] / "tools/install/scripts/package-installed-candidate.py"
-        spec = importlib.util.spec_from_file_location("candidate", path)
-        candidate = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(candidate)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             binary, staged = root / "server", root / "staged"
@@ -147,30 +170,59 @@ class PackageBoundaryTests(unittest.TestCase):
                     candidate.validate_build(binary, materials, product, version, revision)
                 receipt["identity"][field] = identity[field]
 
-    def test_bundled_installer_builds_separately_from_the_runtime(self):
-        root=SCRIPT.parents[1]
-        self.assertFalse((root/"install.sh").exists())
-        self.assertTrue((root/"tools/install/scripts/build-package.sh").is_file())
-        self.assertTrue((root/"tools/install/foundation/Cargo.toml").is_file())
-        text=SCRIPT.read_text()
-        self.assertIn('installer=source/"tools/install"',text)
-        self.assertIn("scripts/package-installed-candidate.sh",text)
-        self.assertNotIn("github.com/isarmg/xssi",text)
-        self.assertNotIn('"verify-release"',text)
-        self.assertNotIn('"release-identity"',text)
+    def test_bundled_installer_requires_the_reviewed_checkout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, _ = self.create_source(Path(temporary))
+            installer = source / "tools/install"
+            installer.mkdir(parents=True)
+            manifest = installer / "Cargo.toml"
+            manifest.write_text("[package]\n")
+            module.run(["git", "add", "tools/install"], cwd=source)
+            self.commit_source(source)
+            revision = candidate.git(source, "rev-parse", "HEAD")
+            candidate.verify_installer(source, installer, revision)
+            with self.assertRaisesRegex(ValueError, "must come from the product"):
+                candidate.verify_installer(source, Path(temporary), revision)
+            manifest.write_text("[workspace]\n")
+            with self.assertRaisesRegex(ValueError, "exact clean source revision"):
+                candidate.verify_installer(source, installer, revision)
+
+    def test_redistributed_notices_preserve_the_original_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary)
+            candidate.stage_notices(ROOT, destination)
+            for relative, filename in (
+                ("LICENSE", "LICENSE"),
+                ("crates/server-foundation/LICENSE", "XCSS-LICENSE-APACHE"),
+                ("tools/install/foundation/LICENSE", "XCSC-LICENSE-APACHE"),
+            ):
+                self.assertEqual((destination / filename).read_bytes(), (ROOT / relative).read_bytes())
+
+    def test_workflow_gate_rejects_unreviewed_cache_action_references(self):
+        reviewed = "actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809"
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn(reviewed, workflow)
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            module.run(["git", "init", "--quiet"], cwd=source)
+            file = source / ".github/workflows/ci.yml"
+            file.parent.mkdir(parents=True)
+            file.write_text(workflow)
+            module.run(["git", "add", ".github"], cwd=source)
+            command = ["bash", str(ROOT / "scripts/check-workflow-supply-chain.sh")]
+            subprocess.run(command, cwd=source, capture_output=True, check=True)
+            for reference in ("actions/cache/restore@v4", reviewed.replace("/restore@", "/unknown@"),
+                              "actions/cache/restore@" + "a" * 40):
+                with self.subTest(reference=reference):
+                    file.write_text(workflow.replace(reviewed, reference))
+                    self.assertNotEqual(subprocess.run(command, cwd=source, capture_output=True).returncode, 0)
 
     def test_integrated_xcss_receipt_binds_checkout_revision_and_real_font_paths(self):
-        root = SCRIPT.resolve().parents[1]
-        path = root / "tools/install/scripts/frontend_receipt.py"
-        spec = importlib.util.spec_from_file_location("frontend_receipt", path)
-        frontend = importlib.util.module_from_spec(spec)
-        with patch.object(sys, "path", [str(path.parent), *sys.path]):
-            spec.loader.exec_module(frontend)
-
-        web = root / "web"
+        frontend = load_script("frontend_receipt", ROOT / "tools/install/scripts/frontend_receipt.py")
+        web = ROOT / "web"
         vendor = web / "vendor/xcss"
         revision = "b" * 40
-        packages = frontend.Packages(web, root, revision)
+        packages = frontend.Packages(web, ROOT, revision)
         owner, directory, font_sources = packages.sdk_fonts()
         self.assertEqual((owner, directory, font_sources),
                          ("vendor/xcss", vendor / "web-fonts", "web-fonts"))
@@ -180,7 +232,7 @@ class PackageBoundaryTests(unittest.TestCase):
         self.assertEqual(archive["files"]["LICENSE"], (vendor / "LICENSE").read_bytes())
         source = json.loads((vendor / "SOURCE.json").read_text())
         self.assertEqual(archive["source"]["url"],
-                         f"https://github.com/isarmg/xszs/tree/{revision}/web/vendor/xcss")
+                         f"https://github.com/isarmg/ana-server/tree/{revision}/web/vendor/xcss")
         for filename in ("provenance.json", "CJK-LICENSE.txt", "MapleMonoFull-Regular.woff2"):
             key = f"{font_sources}/{filename}"
             self.assertEqual(hashlib.sha256(archive["files"][key]).hexdigest(), source["files"][key])
@@ -188,17 +240,14 @@ class PackageBoundaryTests(unittest.TestCase):
             packages.git_vendor(owner, {**source, "package": "xcss-web"})
 
     def test_ana_upgrade_uses_publication_repository_and_product_archive_name(self):
-        path = SCRIPT.parents[1] / "tools/install/scripts/upgrade.py"
-        spec = importlib.util.spec_from_file_location("upgrade", path)
-        upgrade = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(upgrade)
+        upgrade = load_script("upgrade", ROOT / "tools/install/scripts/upgrade.py")
         product, version = "ana-server", "1.0.2"
         name = f"{product}-{version}-linux-x86_64.tar.gz"
         asset = {"name": name, "size": 1, "digest": "sha256:" + "a" * 64,
-                 "browser_download_url": f"https://github.com/isarmg/xszs/releases/download/v{version}/{name}"}
+                 "browser_download_url": f"https://github.com/isarmg/ana-server/releases/download/v{version}/{name}"}
         release = {"tag_name": f"v{version}", "draft": False, "prerelease": False, "assets": [asset]}
         self.assertEqual(upgrade.select_asset(release, product, version), asset)
-        asset["browser_download_url"] = f"https://github.com/isarmg/ana-server/releases/download/v{version}/{name}"
+        asset["browser_download_url"] = f"https://github.com/isarmg/ana/releases/download/v{version}/{name}"
         with self.assertRaisesRegex(ValueError, "outside the official product release"):
             upgrade.select_asset(release, product, version)
 
@@ -209,7 +258,7 @@ class PackageBoundaryTests(unittest.TestCase):
               patch.object(upgrade, "download", side_effect=RuntimeError("fixture download")) as download,
               self.assertRaisesRegex(RuntimeError, "fixture download")):
             upgrade.locked_run(SimpleNamespace(version=version), root)
-        download.assert_called_once_with(f"https://api.github.com/repos/isarmg/xszs/releases/tags/v{version}",
+        download.assert_called_once_with(f"https://api.github.com/repos/isarmg/ana-server/releases/tags/v{version}",
                                          root / "release-api.json", 1024 * 1024)
 
 if __name__=="__main__":unittest.main()

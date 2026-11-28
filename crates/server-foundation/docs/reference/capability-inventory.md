@@ -263,7 +263,7 @@
 | FND-261 | 清单 assertion检查Node engine精确字符串 | `assertXcssWebToolchain` | 任何范围变化拒绝 |
 | FND-262 | Node 版本在去除首尾空白后必须为精确值 | `assertXcssWebToolchain` 的 `nodeVersion.trim()` | 精确值与额外版本文本负例；上游 `.node-version` 由仓库规则另验 |
 | FND-263 | dependencies/devDependencies 中出现工具链包时要求精确版本 | `assertXcssWebToolchain` 的两类清单遍历 | 两类 section 漂移负例；上游 peer、平台元数据和 lock 由仓库及打包规则另验 |
-| FND-264 | 不强制消费者使用pnpm | assertion只检查工具链，不查packageManager | xsos/xscs/xszs/xcos npm lock验证 |
+| FND-264 | 不强制消费者使用pnpm | assertion只检查工具链，不查packageManager | xsos/xscs/ana-server/xcos npm lock验证 |
 | FND-265 | 浏览器默认baseUrl为当前页面来源根 | `resolveAdministratorBaseUrl` | browser location测试 |
 | FND-266 | 浏览器显式baseUrl仍必须同来源 | base/当前页面来源比较 | 跨源负例 |
 | FND-267 | baseUrl只允许HTTP(S)且无用户信息 | URL 验证 | protocol/userinfo负例 |

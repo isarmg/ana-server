@@ -2,7 +2,7 @@
 
 本文描述 ana-server 当前工作树的服务端、xcss-web 管理 Web、协议、存储和交付边界。
 服务端源码、`schema/generated/current_schema.sql` 和发行 manifest 是实现依据。
-移动队列、FFI、Android/iOS 权限与交互由 [Client 文档](https://github.com/isarmg/xszc/blob/main/docs/README.md)维护。
+移动队列、FFI、Android/iOS 权限与交互由 [Client 文档](https://github.com/isarmg/ana/blob/main/docs/README.md)维护。
 
 ## 1. 阅读规则
 
@@ -128,7 +128,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 
 服务端的设备/API key 鉴权、账户隔离、上传续传、图库查询和同步事件形成移动端接口合同。
 两端原生交互、权限、后台调度、队列和恢复校验见 Client 仓库；本仓库只验证服务端协议与数据行为。
-接口消费者与管理员身份边界见[接口与消费者边界](https://github.com/isarmg/xszs/blob/main/docs/interface-consumers.md)。
+接口消费者与管理员身份边界见[接口与消费者边界](https://github.com/isarmg/ana-server/blob/main/docs/interface-consumers.md)。
 
 ## 7. 基于 Rust/xcss-web 的管理员 Web
 
@@ -215,5 +215,5 @@ Server 在打开状态前验证唯一当前 Schema 和身份。非当前状态�
 ## 图库接口与派生预览
 
 图库提供类型/日期/设备筛选、UUID 快照水位、资产/资源/标签批量 SQL、1600 像素派生预览，
-以及鉴权 Range/HEAD/ETag 内容读取；具体协议与验证见 [图库 API](https://github.com/isarmg/xszs/blob/main/docs/gallery-api.md)。
+以及鉴权 Range/HEAD/ETag 内容读取；具体协议与验证见 [图库 API](https://github.com/isarmg/ana-server/blob/main/docs/gallery-api.md)。
 移动端实现和原生平台验证由 Client 仓库维护。

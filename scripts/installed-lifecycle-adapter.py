@@ -64,6 +64,8 @@ def persisted(request, session, state, require):
             'Account creation audit event did not survive restart')
 
 
-def retained(root, shared, state, require):
-    require(all((root / name).is_file() for name in RETAINED_FILES),
-            'Operator uninstall did not retain the backup database')
+def verify_shutdown(root, require):
+    log = root / 'logs' / f'{PRODUCT}.jsonl'
+    with log.open() as stream:
+        stopped = sum(json.loads(line).get('event') == 'common.runtime.stopped' for line in stream)
+    require(stopped == 2, 'Restart and stop must each complete graceful shutdown')

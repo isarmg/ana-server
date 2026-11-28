@@ -9,15 +9,11 @@
   "scripts": {
     "dev": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- serve --product-root .. --debug --bind 127.0.0.1:5173",
     "typecheck": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- check --product-root ..",
-    "test:unit": "npm run test:xcss-web",
-    "check:xcss": "node tests/xcss-baseline.test.mjs",
+    "test:unit": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- test --product-root ..",
+    "check:dependencies": "node tests/dependencies.test.mjs",
     "build": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- build --product-root ..",
     "test:browser": "npm run build && node tests/browser-acceptance.mjs",
     "build:server": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- server --product-root .. --config xcss-web-build.json --mode development",
-    "build:xcss-web": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- build --product-root ..",
-    "check:xcss-web": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- check --product-root ..",
-    "test:xcss-web": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- test --product-root ..",
-    "test:browser:xcss-web": "npm run test:browser",
     "preview": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- preview --product-root .. --bind 127.0.0.1:4173",
     "test:startup": "node tests/startup-failure.mjs"
   },

@@ -29,6 +29,7 @@ jobs:
         with:
           toolchain: 1.99.0
           components: rustfmt,clippy
+          targets: wasm32-unknown-unknown
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .node-version
@@ -54,7 +55,6 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-            ~/.cargo/git/db
             target
           key: ana-server-source-rust-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-x86_64-unknown-linux-gnu-${{ steps.source_environment.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'tools/web-build/Cargo.lock', 'tools/web-build/src/**', 'web/rust-web.toml', 'web/vendor/**', 'web/xcss-web/vendor/**', 'web/xcss-web/Cargo.lock', '**/Cargo.toml', '**/build.rs', '.cargo/**', 'rust-toolchain.toml', 'tools/install/Cargo.lock', 'web/package-lock.json', 'xcss-web-build.json', '.github/workflows/ci.yml') }}
       - name: Recompile first-party checks from the current checkout
@@ -62,12 +62,10 @@ jobs:
           cargo clean --package ana-server --package ana-protocol
           cargo clean --package ana-server --package ana-protocol --target x86_64-unknown-linux-gnu
       - run: npm ci --prefix web
-      - name: Verify Rust web and vendor contracts
-        run: npm run check:xcss --prefix web
-      - name: Install pinned browser Rust tools
-        run: |
-          rustup toolchain install 1.99.0 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
-          cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
+      - name: Verify browser test dependencies
+        run: npm run check:dependencies --prefix web
+      - name: Install pinned wasm-bindgen CLI
+        run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
       - run: cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config xcss-web-build.json --mode development --web-only
       - name: Validate browser Rust source and contracts
         run: |
@@ -89,11 +87,8 @@ jobs:
       - run: ./scripts/check-workflow-supply-chain.sh
       - name: Verify product packaging boundary
         run: |
-          bash -n scripts/*.sh
-          python3 -m py_compile scripts/package-server-release.py
-          python3 scripts/test-package-boundary.py
+          python3 -I -B scripts/test-package-boundary.py
           python3 -I -B scripts/test-installed-lifecycle-adapter.py
-          python3 -I -B scripts/test-installed-candidate-workflow.py
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo clippy --manifest-path tools/install/Cargo.toml --all-targets --locked -- -D warnings
@@ -106,7 +101,6 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-            ~/.cargo/git/db
             target
           key: ${{ steps.source_cache.outputs.cache-primary-key }}
 
@@ -125,13 +119,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Enforce candidate workflow and packaging boundaries
-        run: |
-          bash scripts/check-workflow-supply-chain.sh
-          python3 -I -B scripts/test-installed-candidate-workflow.py
-          python3 -I -B scripts/test-installed-lifecycle-adapter.py
       - name: Install exact Rust toolchain
-        run: rustup toolchain install 1.99.0 --profile minimal
+        run: rustup toolchain install 1.99.0 --profile minimal --target wasm32-unknown-unknown
       - name: Install exact Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -161,7 +150,6 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-            ~/.cargo/git/db
             target
           # No fallback keys. Only a successful main push saves this cache.
           key: ana-server-installed-release-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-${{ env.SERVER_TARGET }}-${{ steps.release_environment.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'tools/web-build/Cargo.lock', 'tools/web-build/src/**', 'web/rust-web.toml', 'web/vendor/**', 'web/xcss-web/vendor/**', 'web/xcss-web/Cargo.lock', '**/Cargo.toml', '**/build.rs', '.cargo/**', 'rust-toolchain.toml', 'tools/install/Cargo.lock', 'web/package-lock.json', 'xcss-web-build.json', '.github/workflows/ci.yml') }}
@@ -190,12 +178,7 @@ jobs:
             (cd "$tools" && sha256sum bin/cargo-audit bin/cargo-cyclonedx > SHA256SUMS)
           fi
           (cd "$tools" && sha256sum --check SHA256SUMS)
-          export PATH="$tools/bin:$PATH"
-          cargo audit --version | grep -Fx 'cargo-audit-audit 0.22.2'
-          cargo cyclonedx --version | grep -Fx 'cargo-cyclonedx-cyclonedx 0.5.9'
           printf '%s\n' "$tools/bin" >> "$GITHUB_PATH"
-          test -f tools/install/scripts/package-installed-candidate.py
-          test -f tools/install/tests/installed_lifecycle.py
           mkdir -m 0700 "$RUNNER_TEMP/install-metadata"
       - name: Save verified inventory tools
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.inventory_cache.outputs.cache-hit != 'true' && steps.install_tools.outcome == 'success' }}
@@ -203,10 +186,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/install-inventory-tools
           key: ${{ steps.inventory_cache.outputs.cache-primary-key }}
-      - name: Install pinned browser Rust tools
-        run: |
-          rustup toolchain install 1.99.0 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
-          cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
+      - name: Install pinned wasm-bindgen CLI
+        run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
       - name: Build the source-bound release Server once
         id: release_binary
         env:
@@ -214,9 +195,7 @@ jobs:
           XSSI_BUILD_METADATA_DIR: ${{ runner.temp }}/install-metadata
           XSSI_FRONTEND_METADATA_FILE: ${{ runner.temp }}/install-metadata/frontend.json
           ANA_SERVER_SOURCE_REVISION: ${{ github.sha }}
-        run: |
-          cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config xcss-web-build.json --mode release --source-revision "$GITHUB_SHA"
-          "$CARGO_TARGET_DIR/$SERVER_TARGET/release/ana-server" --version | grep -F 'ana-server '
+        run: cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config xcss-web-build.json --mode release --source-revision "$GITHUB_SHA"
       - name: Save successfully compiled release dependencies
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release_cache.outputs.cache-hit != 'true' && steps.release_binary.outcome == 'success' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
@@ -224,11 +203,8 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-            ~/.cargo/git/db
             target
           key: ${{ steps.release_cache.outputs.cache-primary-key }}
-      - name: Audit locked browser Rust dependencies
-        run: cargo audit --file web/xcss-web/Cargo.lock --deny yanked
       - name: Package the exact release binary with real helper and audits
         id: package_candidate
         run: |

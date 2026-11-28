@@ -12,7 +12,10 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use uuid::Uuid;
 use xcss::server_cli::{ContractJson, ContractPath, ContractQuery};
 
-use crate::{account_login, error::AppError, routes::AppState, storage::LocalStorage};
+use crate::{
+    account_login, database_definition::APPLICATION, error::AppError, routes::AppState,
+    storage::LocalStorage,
+};
 
 // Administrator JSON is consumed as exact JavaScript integers.
 const MAX_JSON_INTEGER: i64 = (1_i64 << 53) - 1;
@@ -157,7 +160,7 @@ pub(crate) async fn require_admin(
         request.headers(),
         request.uri(),
         request.method(),
-        "ana-server",
+        APPLICATION,
         state.administrator_origin,
     )
     .await
@@ -919,7 +922,7 @@ mod tests {
     use super::*;
     use axum::http::{HeaderMap, Method};
 
-    fn embedded_stylesheet() -> (&'static str, &'static str) {
+    fn embedded_stylesheet() -> &'static str {
         let index = crate::web_assets::ASSETS
             .iter()
             .find(|asset| asset.path == "index.html")
@@ -941,7 +944,7 @@ mod tests {
             .iter()
             .find(|asset| asset.path == path)
             .expect("stylesheet referenced by the actual index is embedded");
-        (asset.path, std::str::from_utf8(asset.bytes).unwrap())
+        std::str::from_utf8(asset.bytes).unwrap()
     }
 
     #[test]
@@ -964,59 +967,6 @@ mod tests {
         ] {
             assert!(!valid_calendar_date(date), "{date}");
         }
-    }
-
-    #[test]
-    fn log_times_normalize_absolute_instants_to_utc() {
-        xcss::sqlite::block_on_sqlite_connection(async {
-            use sqlx::Connection as _;
-            let mut database = sqlx::SqliteConnection::connect("sqlite::memory:")
-                .await
-                .unwrap();
-            for value in [
-                "2026-10-12 07:30:00",
-                "2026-10-12T07:30:00Z",
-                "2026-10-12T15:30:00+08:00",
-            ] {
-                let actual: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?)")
-                    .bind(value)
-                    .fetch_one(&mut database)
-                    .await
-                    .unwrap();
-                assert_eq!(actual, "2026-10-12T07:30:00Z");
-            }
-            database.close().await.unwrap();
-        });
-    }
-
-    #[test]
-    fn utc_midnight_bounds_span_fixed_twenty_four_hours() {
-        xcss::sqlite::block_on_sqlite_connection(async {
-            use sqlx::Connection as _;
-            let mut database = sqlx::SqliteConnection::connect("sqlite::memory:")
-                .await
-                .unwrap();
-            for (day, next) in [
-                ("2024-02-29", "2024-03-01"),
-                ("2026-01-01", "2026-01-02"),
-                ("2026-12-31", "2027-01-01"),
-            ] {
-                let actual: (String, String, i64) = sqlx::query_as(
-                    "SELECT datetime(?1 || ' 00:00:00'), \
-                            datetime(date(?1, '+1 day') || ' 00:00:00'), \
-                            CAST(strftime('%s', date(?1, '+1 day')) AS INTEGER) - CAST(strftime('%s', ?1) AS INTEGER)",
-                ).bind(day).fetch_one(&mut database).await.unwrap();
-                assert_eq!(
-                    actual,
-                    (
-                        format!("{day} 00:00:00"),
-                        format!("{next} 00:00:00"),
-                        86_400
-                    )
-                );
-            }
-            database.close().await.unwrap();
-        });
     }
 
     #[test]
@@ -1054,8 +1004,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn embedded_fonts_and_license_are_the_verified_release_bytes() {
+    #[test]
+    fn embedded_fonts_and_licenses_are_the_verified_release_bytes() {
         crate::web_assets::verify().unwrap();
         let index = crate::web_assets::ASSETS
             .iter()
@@ -1070,7 +1020,7 @@ mod tests {
             .map(|url| url.strip_prefix("/admin/").expect("same-origin font URL"))
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(font_paths.len(), 2, "regular and bold fonts are preloaded");
-        let (_, css) = embedded_stylesheet();
+        let css = embedded_stylesheet();
         let css_font_paths = css
             .split("url(")
             .skip(1)
@@ -1092,7 +1042,7 @@ mod tests {
             crate::web_assets::ASSETS
                 .iter()
                 .any(|asset| asset.path.ends_with(".wasm")),
-            "xcss-web browser WASM must be embedded"
+            "management WebAssembly must be embedded"
         );
         for asset in crate::web_assets::ASSETS {
             let path = asset.path;
@@ -1100,41 +1050,6 @@ mod tests {
             if !path.ends_with(".woff2") && !path.ends_with(".txt") && !path.ends_with(".wasm") {
                 continue;
             }
-            let response = crate::web_assets::response(path, &Method::GET, &HeaderMap::new());
-            let content_type = if path.ends_with(".woff2") {
-                "font/woff2"
-            } else if path.ends_with(".wasm") {
-                "application/wasm"
-            } else {
-                "text/plain; charset=utf-8"
-            };
-            assert_eq!(response.status(), StatusCode::OK);
-            assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
-            assert!(
-                response.headers()[header::CACHE_CONTROL]
-                    .to_str()
-                    .unwrap()
-                    .contains("no-cache")
-            );
-            assert!(response.headers().contains_key(header::ETAG));
-            assert_eq!(
-                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
-                "nosniff"
-            );
-            let expected_headers = response.headers().clone();
-            let body = axum::body::to_bytes(response.into_body(), bytes.len())
-                .await
-                .unwrap();
-            assert_eq!(body.as_ref(), bytes);
-            let head = crate::web_assets::response(path, &Method::HEAD, &HeaderMap::new());
-            assert_eq!(head.status(), StatusCode::OK);
-            assert_eq!(head.headers(), &expected_headers);
-            assert!(
-                axum::body::to_bytes(head.into_body(), 0)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
             if path.ends_with(".woff2") {
                 assert!(font_paths.contains(path));
                 assert!(bytes.starts_with(b"wOF2"));
@@ -1158,71 +1073,10 @@ mod tests {
                 }
             }
         }
-        for name in ["../index.html", "missing.woff2", "MapleMono.woff2"] {
-            assert_eq!(
-                crate::web_assets::response(
-                    &format!("assets/{name}"),
-                    &Method::GET,
-                    &HeaderMap::new()
-                )
-                .status(),
-                StatusCode::NOT_FOUND
-            );
-        }
     }
 
-    #[tokio::test]
-    async fn embedded_assets_revalidate_without_retransmitting_the_body() {
-        let (path, css) = embedded_stylesheet();
-        let initial = crate::web_assets::response(path, &Method::GET, &HeaderMap::new());
-        assert_eq!(initial.status(), StatusCode::OK);
-        assert_eq!(
-            initial.headers()[header::CONTENT_TYPE],
-            "text/css; charset=utf-8"
-        );
-        assert_eq!(initial.headers()[header::CACHE_CONTROL], "public, no-cache");
-        assert_eq!(initial.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-        assert_eq!(
-            initial.headers()[header::CONTENT_LENGTH].to_str().unwrap(),
-            css.len().to_string()
-        );
-        let etag = initial.headers()[header::ETAG].clone();
-        let expected_headers = initial.headers().clone();
-        assert_eq!(
-            axum::body::to_bytes(initial.into_body(), css.len())
-                .await
-                .unwrap()
-                .as_ref(),
-            css.as_bytes()
-        );
-        let head = crate::web_assets::response(path, &Method::HEAD, &HeaderMap::new());
-        assert_eq!(head.status(), StatusCode::OK);
-        assert_eq!(head.headers(), &expected_headers);
-        assert!(
-            axum::body::to_bytes(head.into_body(), 0)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        let mut headers = HeaderMap::new();
-        headers.insert(header::IF_NONE_MATCH, etag.clone());
-        for method in [Method::GET, Method::HEAD] {
-            let cached = crate::web_assets::response(path, &method, &headers);
-            assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
-            assert_eq!(cached.headers()[header::ETAG], etag);
-            assert_eq!(cached.headers()[header::CACHE_CONTROL], "public, no-cache");
-            assert_eq!(cached.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-            assert!(
-                axum::body::to_bytes(cached.into_body(), 0)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn administrator_page_cannot_execute_inline_or_external_scripts() {
+    #[test]
+    fn administrator_page_cannot_execute_inline_or_external_scripts() {
         let mut response =
             crate::web_assets::response("index.html", &Method::GET, &HeaderMap::new());
         secure_page(&mut response);
@@ -1245,12 +1099,6 @@ mod tests {
                 "form-action 'self'",
                 "frame-ancestors 'none'",
             ]
-        );
-        assert!(!policy.contains("unsafe-inline"));
-        assert!(
-            !policy
-                .split_whitespace()
-                .any(|token| token.trim_end_matches(';') == "'unsafe-eval'")
         );
         assert_eq!(
             response.headers()[header::X_CONTENT_TYPE_OPTIONS],

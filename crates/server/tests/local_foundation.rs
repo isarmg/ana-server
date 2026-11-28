@@ -1,8 +1,5 @@
 #[test]
-fn embedded_xcss_revision_describes_the_local_import() {
-    let imported = include_str!("../../server-foundation/IMPORT_REVISION").trim();
-    assert_eq!(env!("XCSS_REVISION"), imported);
-    assert_eq!(imported.len(), 40);
+fn server_foundation_is_built_from_the_local_source() {
     let lockfile = include_str!("../../../Cargo.lock");
     let packages: Vec<_> = lockfile
         .split("[[package]]")

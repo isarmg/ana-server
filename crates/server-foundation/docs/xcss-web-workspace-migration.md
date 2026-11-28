@@ -1,6 +1,6 @@
 # React 到 xcss-web 迁移维护说明
 
-迁移范围为 `xcos`、`xczs`、`xocs`、`xscs`、`xsos`、`xszs` 六个产品界面，以及公共 `xcss` 浏览器组件。产品后端继续使用 Axum，既有 API、数据库、认证和嵌入静态资源的发布方式保持兼容。
+这次迁移涵盖 `xcos`、`xczs`、`xocs`、`xscs`、`xsos` 和当时名为 `xszs` 的产品界面，以及公共 `xcss` 浏览器组件。迁移期间各后端继续使用 Axum，并保留当时的 API、数据库、认证和静态资源发布方式。`xszs` 的现名为 `ana-server`。
 
 2026-10-17，后续 Rust 原生改写已合并到八个相关仓库的 `main`：六个产品使用 xcss 统一分发的精简 xcss-web CSR、普通 Rust 函数式视图及 Rust 生产前端构建；xssi 主分支包含相应前端来源与发布校验支持。本次合并不包含正式发行或线上部署。当前实现与验收见[集成式 CSR 与 Rust 视图](rust-native-csr.md)及[验证记录](rust-native-validation.md)。
 
@@ -13,7 +13,7 @@
 | xocs | [Rust 原生 Web 构建与测试](https://github.com/isarmg/xocs/blob/main/docs/rust-native-web.md) |
 | xscs | [Rust 原生 Web 构建与测试](https://github.com/isarmg/xscs/blob/main/docs/rust-native-web.md) |
 | xsos | [Rust 原生 Web 构建与测试](https://github.com/isarmg/xsos/blob/main/docs/rust-native-web.md) |
-| xszs | [Rust 原生 Web 构建与测试](https://github.com/isarmg/xszs/blob/main/docs/rust-native-web.md) |
+| ana-server | [Rust 原生 Web 构建与测试](https://github.com/isarmg/ana-server/blob/main/docs/rust-native-web.md) |
 
 以下保留 2026-10-16 首次 xcss-web 迁移的流程、分支安排和验收数据；其中 Node/Vite 构建命令描述当时实现，当前生产前端使用上述 Rust 构建入口。
 
@@ -64,7 +64,7 @@ python3 xcss/scripts/vendor-xcss-web.py --check
 - [内容系统](https://github.com/isarmg/xocs/blob/main/docs/xcss-web-migration.md)
 - [RustDesk 管理](https://github.com/isarmg/xscs/blob/main/docs/xcss-web.md)
 - [主机监控](https://github.com/isarmg/xsos/blob/main/docs/xcss-web.md)
-- [用户与配额](https://github.com/isarmg/xszs/blob/main/docs/xcss-web.md)
+- [用户与配额](https://github.com/isarmg/ana-server/blob/main/docs/xcss-web.md)
 
 
 ## Axum 对 WASM 的适配

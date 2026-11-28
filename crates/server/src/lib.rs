@@ -15,7 +15,7 @@ mod metrics;
 mod rooted_fs;
 mod routes;
 mod runtime_lock;
-pub mod runtime_validation;
+mod runtime_validation;
 mod storage;
 mod upload_commit;
 mod upload_records;
@@ -26,6 +26,7 @@ mod database_tests;
 
 use anyhow::Result;
 use config::Config;
+use database_definition::APPLICATION;
 use routes::AppState;
 use std::sync::Arc;
 use storage::LocalStorage;
@@ -98,7 +99,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let reconcile_state = state.clone();
     let runtime =
         xcss::server_runtime::ServerRuntime::builder(xcss::server_runtime::ProductDescriptor {
-            id: "ana-server".into(),
+            id: APPLICATION.into(),
             version: env!("CARGO_PKG_VERSION").into(),
             common_revision: env!("XCSS_REVISION").into(),
             profile: "server-control-plane".into(),
@@ -164,7 +165,7 @@ pub async fn serve(config: Config) -> Result<()> {
     tracing::info!(event = "common.runtime.started");
     let app =
         routes::router(state, runtime_handle.clone())?.layer(axum::middleware::from_fn_with_state(
-            "ana-server".to_owned(),
+            APPLICATION.to_owned(),
             xcss::server_cli::service_identity_middleware,
         ));
     info!(address = %config.bind, "ana-server server listening");
@@ -175,7 +176,7 @@ pub async fn serve(config: Config) -> Result<()> {
 
 fn initialize_logging(log_level: &str) -> anyhow::Result<()> {
     use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
-    let layer = xcss::log::XcssStructuredLayer::new("ana-server")?;
+    let layer = xcss::log::XcssStructuredLayer::new(APPLICATION)?;
     tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::try_new(log_level)?)
         .with(layer)
@@ -185,7 +186,7 @@ fn initialize_logging(log_level: &str) -> anyhow::Result<()> {
 fn enable_runtime_logging(root: &std::path::Path) -> anyhow::Result<()> {
     let file = xcss::log::RotatingLogFile::open(
         root.join("logs"),
-        "ana-server",
+        APPLICATION,
         xcss::log::LogRetention::default(),
     )?;
     xcss::log::install_rotating_file(file)?;

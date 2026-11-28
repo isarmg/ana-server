@@ -26,17 +26,6 @@ pub(crate) fn open_runtime_inputs(
     Ok((state, database_path))
 }
 
-/// Validate the existing runtime paths without writing or opening SQLite.
-pub async fn validate_runtime_inputs(config: &Config) -> anyhow::Result<()> {
-    open_runtime_inputs(config).map(drop)
-}
-
-/// Validate an installed runtime against a private SQLite snapshot.
-pub async fn validate_state(config: &Config) -> anyhow::Result<()> {
-    let (_, path) = open_runtime_inputs(config)?;
-    validate_database(config, path).await
-}
-
 /// Validate a private SQLite snapshot while the caller holds both runtime locks.
 pub(crate) async fn validate_database(
     config: &Config,

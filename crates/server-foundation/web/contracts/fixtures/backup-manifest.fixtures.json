@@ -35,7 +35,7 @@
     {
       "manifest_version": 1,
       "tool_version": "0.3.0",
-      "product": "xszs",
+      "product": "ana-server",
       "application_version": "0.3.0",
       "schema_identity": null,
       "created_at_epoch_seconds": 0,

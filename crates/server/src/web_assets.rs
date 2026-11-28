@@ -18,13 +18,12 @@ pub(crate) fn response(
 }
 
 #[cfg(test)]
-mod xcss_web_response_tests {
+mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 
     #[tokio::test]
     async fn embedded_wasm_negotiates_verified_gzip_head_and_304() {
-        verify().unwrap();
         let raw = ASSETS
             .iter()
             .find(|asset| asset.path.ends_with(".wasm"))

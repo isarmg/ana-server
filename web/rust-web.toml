@@ -1,6 +1,6 @@
 [web]
 kind = "spa"
-entry = "src/main-xcss-web.js"
+entry = "src/main.js"
 dist = "web/dist"
 base = "/admin/"
 

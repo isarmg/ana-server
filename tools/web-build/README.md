@@ -47,7 +47,7 @@ licenses = [
 # "hls.js" = "vendor/hls/hls.mjs"
 ```
 
-未写 `entry` 时优先 `src/main-xcss-web.js`，其次 `src/main.js`。`base` 只接受同源 `/` 或 `/prefix/`。`--dist` 或 `XCSS_WEB_DIST` 覆盖输出；默认按产品根目录解释相对路径。输出不得覆盖源目录或源目录祖先，现有非空输出必须含 xcss-web 生成清单，否则拒绝替换。
+入口默认为 `src/main.js`。`base` 只接受同源 `/` 或 `/prefix/`。`--dist` 或 `XCSS_WEB_DIST` 覆盖输出路径，默认按产品根目录解释相对路径。源目录及其祖先不可用作输出目录。现有非空输出目录须包含 xcss-web 生成清单才能替换。
 
 `xczs` 保留服务器生成 HTML 和 `__ASSETS_PREFIX__`、`__INDEX_DATA__`、`__WASM_PRELOAD__` 模板。工具不把它转换成 SPA：
 

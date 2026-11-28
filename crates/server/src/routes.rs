@@ -29,6 +29,7 @@ use crate::{
     auth::{AuthContext, require_auth},
     config::Config,
     database,
+    database_definition::APPLICATION,
     error::AppError,
     library,
     login_admission::LoginAdmission,
@@ -252,7 +253,7 @@ pub fn router(
 
     let platform = xcss::server_runtime::platform_router(
         runtime,
-        "ana-server",
+        APPLICATION,
         state.administrator_origin,
         Arc::clone(&state.administrator),
     )

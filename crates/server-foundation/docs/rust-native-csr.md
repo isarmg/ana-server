@@ -1,6 +1,6 @@
 # 集成式 CSR 与 Rust 原生视图
 
-`main` 中的 `xcss-web` 统一向 xcos、xczs、xocs、xscs、xsos、xszs 提供浏览器框架与公共组件。六项目使用 Axum API 和静态资源后端，浏览器只构建 CSR。
+`xcss-web` 为 xcos、xczs、xocs、xscs、xsos 和 ana-server 提供浏览器框架与公共组件。六个项目使用 Axum API 和静态资源后端，浏览器构建采用 CSR。
 
 `xcss` 的 Linux 服务端 crate、`web/xcss-web` 的公开浏览器 crate、内部核心、主机过程宏以及 `tools/web-build` 构建程序保留独立的 Cargo 边界。来源和许可见[仓库 README](../README.md#xcss-web-来源)。
 

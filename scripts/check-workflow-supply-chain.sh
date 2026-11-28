@@ -17,8 +17,6 @@ mapfile -d '' -t workflow_files < <(
 total_uses=0
 checkout_uses=0
 checkout_persist_false=0
-setup_gradle_uses=0
-setup_gradle_basic_cache=0
 
 current_file=""
 current_job=""
@@ -34,15 +32,8 @@ inside_permissions=false
 finish_job() {
   [[ -n "$current_job" ]] || return 0
 
-  [[ -n "$job_runner" ]] ||
-    fail "$current_file: job '$current_job' has no fixed runs-on value"
-  if [[ "$current_job" == "ios" ]]; then
-    [[ "$job_runner" == "macos-15" ]] ||
-      fail "$current_file: iOS job must use macos-15, got '$job_runner'"
-  else
-    [[ "$job_runner" == "ubuntu-24.04" ]] ||
-      fail "$current_file: job '$current_job' must use ubuntu-24.04, got '$job_runner'"
-  fi
+  [[ "$job_runner" == "ubuntu-24.04" ]] ||
+    fail "$current_file: job '$current_job' must use ubuntu-24.04, got '$job_runner'"
 
   [[ "$job_timeout" =~ ^[0-9]+$ ]] ||
     fail "$current_file: job '$current_job' has no numeric timeout-minutes"
@@ -149,8 +140,6 @@ for current_file in "${workflow_files[@]}"; do
 
       if [[ "$action_ref" == actions/checkout@* ]]; then
         ((++checkout_uses))
-      elif [[ "$action_ref" == gradle/actions/setup-gradle@* ]]; then
-        ((++setup_gradle_uses))
       fi
     fi
 
@@ -160,11 +149,6 @@ for current_file in "${workflow_files[@]}"; do
       ((++checkout_persist_false))
     fi
 
-    if [[ "$line" =~ ^[[:space:]]*cache-provider:[[:space:]]*([^[:space:]#]+) ]]; then
-      [[ "${BASH_REMATCH[1]}" == "basic" ]] ||
-        fail "$current_file:$line_number setup-gradle must use the basic cache provider"
-      ((++setup_gradle_basic_cache))
-    fi
   done < "$current_file"
 
   finish_job
@@ -173,10 +157,8 @@ done
 ((total_uses > 0)) || fail "no action references found"
 ((checkout_uses == checkout_persist_false)) ||
   fail "each checkout action must set persist-credentials: false"
-((setup_gradle_uses == setup_gradle_basic_cache)) ||
-  fail "each setup-gradle action must set cache-provider: basic"
 
-if grep -n -E 'android-signing|secrets[.](ANDROID|IOS|MOBILE)|assembleRelease|assembleDebug|apksigner|clients/(android|ios)' "${workflow_files[@]}"; then
+if grep -n -E 'android-signing|secrets[.](ANDROID|IOS|MOBILE)|assembleRelease|assembleDebug|apksigner|gradle/actions/setup-gradle|clients/(android|ios)' "${workflow_files[@]}"; then
   fail "Server workflows must not build mobile clients or access mobile signing credentials"
 fi
 

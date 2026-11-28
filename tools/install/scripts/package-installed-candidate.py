@@ -154,12 +154,11 @@ def stage_notices(source, destination):
         shutil.copyfile(source / relative, destination / name)
 
 
-def build_candidate(product, source, binary, metadata, output, *, installer=ROOT):
-    if product != PRODUCT:
-        raise ValueError('unsupported candidate product')
+def build_candidate(source, binary, metadata, output, *, installer=ROOT):
+    product = PRODUCT
     for directory in (source, installer, binary.parent, metadata, output.parent):
         package.private_chain(directory)
-    if (not output.is_absolute() or output.exists() or output.is_symlink()
+    if (output.exists() or output.is_symlink()
             or any(output == root or root in output.parents for root in (source, installer, metadata))):
         raise ValueError('candidate output must be a fresh absolute directory outside its inputs')
     revision = git(source, 'rev-parse', 'HEAD')
@@ -220,11 +219,10 @@ def build_candidate(product, source, binary, metadata, output, *, installer=ROOT
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('product', choices=(PRODUCT,))
     for name in ('source', 'binary', 'metadata', 'output'):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
-    print(build_candidate(args.product, args.source, args.binary, args.metadata, args.output))
+    print(build_candidate(args.source, args.binary, args.metadata, args.output))
 
 
 if __name__ == '__main__':
