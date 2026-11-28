@@ -108,15 +108,15 @@ pub(crate) async fn publish_asset_metadata(
 ) -> Result<(), AppError> {
     // Related resources may finish out of order. The newest committed receipt
     // supplies shared asset metadata, including when an older resource arrives later.
+    // Search only receipts newer than this one, even for devices with large histories.
     sqlx::query(
         r#"
         UPDATE assets
         SET media_kind = ?1, source_created_at_ms = ?2, updated_at = datetime('now')
         WHERE id = ?3 AND NOT EXISTS (
-            SELECT 1 FROM uploads newer JOIN uploads current ON current.id = ?4
-            WHERE newer.account_id = current.account_id AND newer.device_id = current.device_id
-              AND newer.asset_id = current.asset_id AND newer.rowid > current.rowid
-              AND newer.commit_state = 'committed'
+            SELECT 1 FROM uploads AS newer NOT INDEXED
+            WHERE newer.rowid > (SELECT rowid FROM uploads WHERE id = ?4)
+              AND newer.asset_id = ?3 AND newer.commit_state = 'committed'
         )
         "#,
     )
