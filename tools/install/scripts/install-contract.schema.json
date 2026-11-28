@@ -120,7 +120,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:xssi:install-contract:1",
+  "$id": "urn:ana-server:install-contract:1",
   "description": "Generated current installation contract; every asset is bound to signed PackageManifest files. Unknown algorithms/rules reject related operations; no historical migrations.",
   "$defs": {
     "path": {

@@ -136,7 +136,7 @@ fn read(file: &Path, maximum: u64) -> Result<Vec<u8>> {
 
 fn private_receipt_directory() -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix("xssi-rust-web-build-");
+    builder.prefix("ana-server-web-build-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -220,7 +220,8 @@ pub fn verify(binary: &Path, dist: &Path, receipt_file: &Path) -> Result<()> {
     let encoded = read(receipt_file, 16 * 1024 * 1024)?;
     let receipt: Receipt = serde_json::from_slice(&encoded)?;
     ensure!(
-        serde_json::to_vec(&receipt)? == encoded && receipt.format == "xssi-web-build-receipt-v1",
+        serde_json::to_vec(&receipt)? == encoded
+            && receipt.format == "ana-server-web-build-receipt-v1",
         "Receipt is not canonical current-format JSON"
     );
     ensure!(
@@ -250,7 +251,7 @@ pub fn verify(binary: &Path, dist: &Path, receipt_file: &Path) -> Result<()> {
 
 fn validate_identity(identity: &Identity) -> Result<()> {
     ensure!(
-        identity.format == "xssi-build-v1"
+        identity.format == "ana-server-build-v1"
             && name(&identity.product)
             && identity.target == TARGET
             && sha(&identity.web_assets_sha256),
@@ -361,8 +362,8 @@ pub fn build(
         .current_dir(root)
         .env("XCSS_WEB_DIST", &dist)
         .env(variable, &source)
-        .env("XSSI_BUILD_RECEIPT_DIR", receipt_directory.path())
-        .env("XSSI_BUILD_SOURCE_REVISION", &source);
+        .env("ANA_SERVER_BUILD_RECEIPT_DIR", receipt_directory.path())
+        .env("ANA_SERVER_BUILD_SOURCE_REVISION", &source);
     if mode == "release" {
         command.arg("--release");
     }
@@ -447,7 +448,7 @@ pub fn build(
         );
     }
     let receipt = Receipt {
-        format: "xssi-web-build-receipt-v1".into(),
+        format: "ana-server-web-build-receipt-v1".into(),
         binary_sha256: digest(&binary_bytes),
         inventory_sha256: digest(&inventory_bytes),
         identity_sha256: digest(&identity_bytes),
@@ -455,7 +456,7 @@ pub fn build(
         identity,
     };
     let destination = binary.with_file_name(format!(
-        "{}.xssi-web-build.json",
+        "{}.web-build.json",
         binary
             .file_name()
             .context("Binary filename")?

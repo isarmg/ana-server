@@ -4,11 +4,11 @@
 
 | 输入 | 实际用途 | 来源与锁定位置 |
 |---|---|---|
-| `xcss` | Linux x86_64 GNU 原生服务端公共模块 | 根 `Cargo.toml` 的官方 Git URL、完整 revision 和精确版本；根 `Cargo.lock` |
+| `xcss` | Linux x86_64 GNU 原生服务端公共模块 | 根 `Cargo.toml` 引用 `crates/server-foundation`，导入来源见该目录的 `ORIGIN.md` |
 | `xcss-web` | `wasm32-unknown-unknown` 浏览器 CSR | `web/xcss-web/vendor/xcss-web/SOURCE.json` 绑定官方修订与逐文件摘要；前端 `Cargo.lock` |
-| `@xcss/web` | 当前使用的 CSS、字体与必要 DOM 适配 | `web/vendor/xcss/SOURCE.json` 的不可变发行 URL、原包完整性摘要及逐文件 SHA-256（生产构建不读取 npm 包） |
+| `@xcss/web` | 当前使用的 CSS、字体与必要 DOM 适配 | `web/vendor/xcss/SOURCE.json` 记录原始 Git 提交及逐文件 SHA-256 |
 
-`xcss-product.toml` 声明 Axum、`web-csr-admin` 和实际公共能力，其原生依赖身份与根 Cargo 声明一致。浏览器内部核心和过程宏由公共入口引入，产品不直接依赖它们。源码快照不能手改；更新时从公共来源同步并重新核验摘要与原始许可证。
+`xcss-product.toml` 声明 Axum、`web-csr-admin` 和实际公共能力。浏览器内部核心和过程宏由公共入口引入。本仓库维护这些源码，修改发布资源时一并更新文件清单和摘要。
 
 ## 构建与检查
 
@@ -26,6 +26,6 @@ cargo +1.99.0 run --locked --manifest-path tools/web-build/Cargo.toml -- build -
 
 Axum 使用经摘要校验的内嵌资源。构建工具记录实际 WASM、锁文件、来源和资源摘要；正式发行还需通过产品自己的离线初始化材料、依赖物料和资源清单校验。编译通过不等于发行或平台验收完成。
 
-更新公共依赖时同步清单、完整修订、锁文件、调用代码与相应测试；CSS/字体归档来源与浏览器 Rust 来源分别核验。公共库无需单独部署后台服务，安装维护由 xssi、升级恢复由 xssc 完成。
+ana-server 的初始化与离线检查由本仓库的 `tools/install` 提供。升级和恢复通过独立的 XSSC 工具执行。
 
-`crates/protocol` 是产品自己的业务类型与校验，不属于公共库；配套 Client 固定它的实际源码修订消费。
+`crates/protocol` 定义 ana-server 的业务类型与校验。ana 维护同一协议的客户端副本。

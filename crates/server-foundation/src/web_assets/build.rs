@@ -27,11 +27,11 @@ pub fn generate(root: impl AsRef<Path>) -> Result<()> {
 /// Generate a separately named source file, useful for independent Web entry points.
 /// Each included module exports the same three names. `filename` must be one safe name.
 pub fn generate_to(root: impl AsRef<Path>, filename: &str) -> Result<()> {
-    println!("cargo:rerun-if-env-changed=XSSI_BUILD_RECEIPT_DIR");
-    println!("cargo:rerun-if-env-changed=XSSI_BUILD_SOURCE_REVISION");
+    println!("cargo:rerun-if-env-changed=ANA_SERVER_BUILD_RECEIPT_DIR");
+    println!("cargo:rerun-if-env-changed=ANA_SERVER_BUILD_SOURCE_REVISION");
     let output = env::var_os("OUT_DIR").context("OUT_DIR is required in a Cargo build script")?;
     generate_at(root.as_ref(), Path::new(&output), filename)?;
-    if let Some(destination) = env::var_os("XSSI_BUILD_RECEIPT_DIR") {
+    if let Some(destination) = env::var_os("ANA_SERVER_BUILD_RECEIPT_DIR") {
         ensure!(
             filename == "xcss-web-assets.rs",
             "build receipt requires the primary Web inventory"
@@ -45,7 +45,7 @@ pub fn generate_to(root: impl AsRef<Path>, filename: &str) -> Result<()> {
         );
         let manifest = fs::read(Path::new(&output).join(format!("{filename}.manifest.json")))?;
         let digest = sha256(&manifest);
-        let source_revision = env::var("XSSI_BUILD_SOURCE_REVISION")
+        let source_revision = env::var("ANA_SERVER_BUILD_SOURCE_REVISION")
             .context("build receipt source identity is required")?;
         ensure!(
             (source_revision == "unbound" && env::var("PROFILE").as_deref() == Ok("debug"))
@@ -56,7 +56,7 @@ pub fn generate_to(root: impl AsRef<Path>, filename: &str) -> Result<()> {
             "build receipt source identity must match a bound release or unbound development build"
         );
         let identity = BuildIdentity {
-            format: "xssi-build-v1",
+            format: "ana-server-build-v1",
             product: product.clone(),
             version: env::var("CARGO_PKG_VERSION").context("Cargo version is required")?,
             source_revision,

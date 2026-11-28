@@ -102,7 +102,7 @@ def generate(receipt, source, stage, outputs, binary):
         env.pop(key, None)
     env['TZ'] = 'UTC'
     env['RUSTUP_TOOLCHAIN'] = receipt['toolchain']['rust']
-    with tempfile.TemporaryDirectory(prefix='xssi-wasm-inventory-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='ana-server-wasm-inventory-') as temporary:
         workspace = Path(temporary).resolve(strict=True) / 'source'
         workspace.mkdir(mode=0o700)
         for name, checksum in inputs.items():
@@ -115,8 +115,8 @@ def generate(receipt, source, stage, outputs, binary):
         bom = sbom.produce_runtime_cargo_bom(workspace, workspace / 'Cargo.toml', receipt['package'],
             stage, 'wasm', [(workspace, revision)], target=TARGET, features=receipt['features'],
             default_features=receipt['default_features'], environment=env)
-        metadata = authority.load(workspace / 'xssi-cargo-full-metadata.json')
-        selection = selection_from_tree(metadata, (workspace / 'xssi-cargo-tree.txt').read_text(), receipt['package'])
+        metadata = authority.load(workspace / 'ana-cargo-full-metadata.json')
+        selection = selection_from_tree(metadata, (workspace / 'ana-cargo-tree.txt').read_text(), receipt['package'])
         lock = tomllib.loads(bounded(workspace / 'Cargo.lock', 8 * 1024 * 1024).decode())
         if portable_graph(metadata, selection, workspace, lock) != receipt['graph']:
             raise ValueError('browser runtime Cargo graph differs from the actual compiled selection')

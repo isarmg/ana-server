@@ -33,7 +33,7 @@ pub async fn check(context: &ContextData, database: &Database) -> anyhow::Result
     let original = context.path(&database.path)?;
     use std::os::unix::fs::PermissionsExt;
     let temporary = tempfile::Builder::new()
-        .prefix("xssi-sqlite-check-")
+        .prefix("ana-server-installer-sqlite-check-")
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let target = temporary.path().join("check.db");

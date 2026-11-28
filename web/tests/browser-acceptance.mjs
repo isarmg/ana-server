@@ -134,8 +134,8 @@ try {
           const actualDate = date ?? startDate ?? serverDate;
           const cursorDate = endDate ? `${actualDate}/${endDate}` : actualDate;
           const allLogs = (actualDate === previousDate && endDate === null
-            ? [{ sequence: 1, action: "backup.instance.rotate", entity_id: instanceId, occurred_at: `${previousDate} 23:59:59 +08:00` }]
-            : Array.from({ length: 225 }, (_, index) => ({ sequence: 226 - index, action: `backup.instance.create.${224 - index}`, entity_id: index < 5 ? "018f1f4b-7a5d-7b5f-8d31-000000000001" : instanceId, occurred_at: `${serverDate} 00:00:00 +08:00` }))).filter(log => scope === "all" || log.entity_id === scope);
+            ? [{ sequence: 1, action: "account.password.set", entity_id: userId, occurred_at: `${previousDate} 23:59:59 +08:00` }]
+            : Array.from({ length: 225 }, (_, index) => ({ sequence: 226 - index, action: `fixture.audit.${224 - index}`, entity_id: index < 5 ? "018f1f4b-7a5d-7b5f-8d31-000000000001" : instanceId, occurred_at: `${serverDate} 00:00:00 +08:00` }))).filter(log => scope === "all" || log.entity_id === scope);
           let eligible = allLogs;
           if (cursor !== null) {
             const parts = cursor.split(":");
@@ -206,29 +206,27 @@ try {
       await page.goto(`http://127.0.0.1:${address.port}/admin/`);
       await wasmReady;
       await expect(page.locator("html")).toHaveAttribute("data-xcss-runtime", "xcss-web", { timeout: 30_000 });
-      await expect(page.getByRole("button", { name: "实例列表", exact: true })).toHaveAttribute("aria-pressed", "true");
-      const statistics = page.getByRole("table", { name: "实例统计" });
-      await expect(page.locator("h2").filter({ hasText: /^(实例|实例列表|统计)$/ })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "账号列表", exact: true })).toHaveAttribute("aria-pressed", "true");
+      const statistics = page.getByRole("table", { name: "账号统计" });
+      await expect(page.locator("h2").filter({ hasText: /^(账号|账号列表|统计)$/ })).toHaveCount(0);
       await page.setViewportSize({ width: 1838, height: 900 });
       const statisticPositions = await statistics.locator("tbody tr").evaluateAll(rows => rows.map(row => ({ label: row.querySelector("th").getBoundingClientRect().top, value: row.querySelector("td").getBoundingClientRect().top })));
       assert.equal(statisticPositions.length, 4);
       assert.ok(statisticPositions.every(row => Math.abs(row.label - statisticPositions[0].label) < 1 && Math.abs(row.value - row.label) < 1), JSON.stringify(statisticPositions));
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(statistics.getByRole("columnheader")).toHaveText(["统计项", "总数 / 在线"]);
-      await expect(statistics).not.toContainText("待配对实例");
-      await expect(statistics).not.toContainText("启用 / 全部实例");
       await expect(statistics.getByRole("row").nth(1).locator("th, td")).toHaveText(["总数", "1 / 0"]);
-      const instanceTable = page.getByRole("table", { name: "实例列表" });
-      await expect(instanceTable.getByRole("link", { name: "验收备份账户" })).toBeVisible();
+      const accountTable = page.getByRole("table", { name: "账号列表" });
+      await expect(accountTable.getByRole("link", { name: "验收备份账户" })).toBeVisible();
       await checkAccountPage(page);
-      const instanceNameStyle = await instanceTable.getByRole("link", { name: "验收备份账户" }).evaluate(element => ({ color: getComputedStyle(element).color, parentColor: getComputedStyle(element.parentElement).color, decoration: getComputedStyle(element).textDecorationLine }));
-      assert.equal(instanceNameStyle.color, instanceNameStyle.parentColor);
-      assert.equal(instanceNameStyle.decoration, "none");
-      await expect(instanceTable.getByRole("columnheader")).toHaveText(["实例", "设备状态", "在线状态", "操作系统/架构", "最后在线", "已用容量 / 配额", "操作"]);
-      await expect(instanceTable).not.toContainText(instanceId);
-      assert.ok((await instanceTable.locator("th, td").evaluateAll(elements => elements.map(element => getComputedStyle(element).textAlign))).every(value => value === "left"));
-      await assertColumnContentAlignment(instanceTable);
-      assert.ok((await instanceTable.locator(".xcss-actions").evaluateAll(elements => elements.map(element => getComputedStyle(element).justifyContent))).every(value => value === "flex-start"));
+      const accountNameStyle = await accountTable.getByRole("link", { name: "验收备份账户" }).evaluate(element => ({ color: getComputedStyle(element).color, parentColor: getComputedStyle(element.parentElement).color, decoration: getComputedStyle(element).textDecorationLine }));
+      assert.equal(accountNameStyle.color, accountNameStyle.parentColor);
+      assert.equal(accountNameStyle.decoration, "none");
+      await expect(accountTable.getByRole("columnheader")).toHaveText(["账号", "设备状态", "在线状态", "操作系统/架构", "最后在线", "已用容量 / 配额", "操作"]);
+      await expect(accountTable).not.toContainText(instanceId);
+      assert.ok((await accountTable.locator("th, td").evaluateAll(elements => elements.map(element => getComputedStyle(element).textAlign))).every(value => value === "left"));
+      await assertColumnContentAlignment(accountTable);
+      assert.ok((await accountTable.locator(".xcss-actions").evaluateAll(elements => elements.map(element => getComputedStyle(element).justifyContent))).every(value => value === "flex-start"));
       await expect(page.getByRole("complementary")).toHaveCount(0);
       assert.deepEqual((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations, []);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -249,26 +247,26 @@ try {
       const createdAccount = users.find(user => user.username === "new-backup");
       createdAccount.instances = [instance({ id: "018f1f4b-7a5d-7b5f-8d31-000000000001", name: "新设备", status: "active" })];
       createdAccount.device_count = 1;
-      await page.getByRole("button", { name: "实例列表", exact: true }).click();
+      await page.getByRole("button", { name: "账号列表", exact: true }).click();
       await expect(page.getByRole("link", { name: "新账号", exact: true })).toBeVisible();
-      const createdRow = instanceTable.locator("tbody tr").filter({ has: page.getByRole("link", { name: "新账号", exact: true }) });
+      const createdRow = accountTable.locator("tbody tr").filter({ has: page.getByRole("link", { name: "新账号", exact: true }) });
       await createdRow.getByRole("button", { name: "撤销", exact: true }).click();
       await createdRow.getByRole("button", { name: "取消", exact: true }).click();
       await expect(createdRow.getByRole("button", { name: "确认撤销", exact: true })).toHaveCount(0);
 
       await page.getByRole("link", { name: "验收备份账户", exact: true }).click();
       await expect(page.getByRole("button", { name: "详细信息", exact: true })).toHaveAttribute("aria-pressed", "true");
-      await expect(page.getByRole("link", { name: "返回实例列表", exact: true })).toHaveCount(0);
-      const pairingDetails = page.getByRole("region", { name: "备份账号信息" });
-      await expect(pairingDetails.getByRole("heading", { name: "验收备份账户", exact: true })).toBeVisible();
-      await expect(pairingDetails.getByText("实例名称", { exact: true })).toBeVisible();
-      await expect(pairingDetails.getByText("实例 ID", { exact: true })).toBeVisible();
-      await expect(pairingDetails).toContainText(instanceId);
-      await expect(page.getByRole("region", { name: "实例设置" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "返回账号列表", exact: true })).toHaveCount(0);
+      const accountDetails = page.getByRole("region", { name: "备份账号信息" });
+      await expect(accountDetails.getByRole("heading", { name: "验收备份账户", exact: true })).toBeVisible();
+      await expect(accountDetails.getByText("账号名称", { exact: true })).toBeVisible();
+      await expect(accountDetails.getByText("设备 ID", { exact: true })).toBeVisible();
+      await expect(accountDetails).toContainText(instanceId);
+      await expect(page.getByRole("region", { name: "账号设置" })).toBeVisible();
       await expect(page.getByRole("region", { name: "备份状态", exact: true })).toBeVisible();
-      await expect(page.getByRole("form", { name: "编辑备份实例 验收备份账户", exact: true }).getByLabel("密码")).toHaveCount(0);
+      await expect(page.getByRole("form", { name: "编辑备份账号 验收备份账户", exact: true }).getByLabel("密码")).toHaveCount(0);
       await expect(page.getByRole("complementary")).toHaveCount(0);
-      const editForm = page.getByRole("form", { name: "编辑备份实例 验收备份账户", exact: true });
+      const editForm = page.getByRole("form", { name: "编辑备份账号 验收备份账户", exact: true });
       const originalForm = await editForm.elementHandle();
       const detailRequestsBeforeSave = detailQueries.length;
       holdQuotaResponse = true;
@@ -298,8 +296,8 @@ try {
       assert.ok(users.some(user => user.id === userId), "a lost cancellation response must not delete the account");
       await expect(page.getByText("已撤销", { exact: true })).toBeVisible();
       failDelete = true;
-      await page.getByRole("button", { name: "实例列表", exact: true }).click();
-      const originalRow = instanceTable.locator("tbody tr").filter({ has: page.getByRole("link", { name: "验收备份账户", exact: true }) });
+      await page.getByRole("button", { name: "账号列表", exact: true }).click();
+      const originalRow = accountTable.locator("tbody tr").filter({ has: page.getByRole("link", { name: "验收备份账户", exact: true }) });
       await originalRow.getByRole("button", { name: "删除", exact: true }).click();
       await originalRow.getByRole("button", { name: "确认删除", exact: true }).click();
       await expect(page.getByRole("alert")).toContainText("delete-failure-123");
@@ -315,23 +313,23 @@ try {
       await assertLogControlsLayout(page);
       const logRows = page.getByRole("table").locator("tbody tr");
       await expect(logRows).toHaveCount(50);
-      await expect(page.getByText("backup.instance.create.224", { exact: true })).toBeVisible();
+      await expect(page.getByText("fixture.audit.224", { exact: true })).toBeVisible();
       assert.ok(logQueries.every(date => date === null), "initial date comes from the server response");
       const actions = [];
       for (let index = 0; index < 5; index++) {
         await expect(logRows).toHaveCount(index === 4 ? 25 : 50);
-        await expect(logRows.first()).toContainText(`backup.instance.create.${224 - index * 50}`);
+        await expect(logRows.first()).toContainText(`fixture.audit.${224 - index * 50}`);
         actions.push(...await logRows.locator("td:nth-child(2)").allTextContents());
         if (index < 4) await page.getByRole("button", {name: "下一页", exact: true}).click();
       }
       assert.equal(actions.length, 225); assert.equal(new Set(actions).size, 225, "same-time pages must have no duplicate or missing events");
-      await expect(page.getByText("backup.instance.create.0", {exact:true})).toBeVisible();
+      await expect(page.getByText("fixture.audit.0", {exact:true})).toBeVisible();
       await expect(page.getByRole("button", {name:"下一页", exact:true})).toBeDisabled();
       await page.getByRole("button", {name:"上一页", exact:true}).click();
-      await expect(logRows.first()).toContainText("backup.instance.create.74");
+      await expect(logRows.first()).toContainText("fixture.audit.74");
       await expect(logRows).toHaveCount(50);
       await page.getByRole("button", {name:"首页", exact:true}).click();
-      await expect(logRows.first()).toContainText("backup.instance.create.224");
+      await expect(logRows.first()).toContainText("fixture.audit.224");
       await expect(page.getByRole("button", {name:"上一页", exact:true})).toBeDisabled();
       oversizeNextLog = true;
       await page.getByRole("button", {name:"刷新日志", exact:true}).click();
@@ -342,7 +340,7 @@ try {
       await checkDateRangeValidation(logDate, () => logQueries.length, previousDate, serverDate);
       await expect(logRows).toHaveCount(50);
       await logDate.fill(previousDate);
-      await expect(page.getByText("backup.instance.rotate", { exact: true })).toBeVisible();
+      await expect(page.getByText("account.password.set", { exact: true })).toBeVisible();
       await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(1);
       assert.equal(logQueries.at(-1), previousDate);
       await page.getByRole("button", { name: "刷新日志", exact: true }).click();
@@ -356,17 +354,17 @@ try {
       await expect(page.getByRole("region", { name: "备份日志", exact: true }).getByRole("alert")).toHaveCount(1);
       await page.goto(`http://127.0.0.1:${address.port}/admin/#details/018f1f4b-7a5d-7b5f-8d31-123456789abe`);
       await expect(page.getByRole("button", { name: "详细信息", exact: true })).toHaveAttribute("aria-pressed", "true");
-      await expect(page.getByRole("form", { name: "编辑备份实例 新账号", exact: true })).toBeVisible();
+      await expect(page.getByRole("form", { name: "编辑备份账号 新账号", exact: true })).toBeVisible();
       await page.getByRole("button", {name: "日志", exact:true}).click();
-      await expect(page.getByText("实例：新设备", {exact:true})).toBeVisible();
+      await expect(page.getByText("设备：新设备", {exact:true})).toBeVisible();
       await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(5);
       await assertLogControlsLayout(page);
       await expect(page.getByRole("table")).not.toContainText(instanceId);
-      await page.getByRole("button", {name:"全部实例", exact:true}).click();
-      await expect(page.getByText("实例：全部实例", {exact:true})).toBeVisible();
+      await page.getByRole("button", {name:"全部设备", exact:true}).click();
+      await expect(page.getByText("设备：全部设备", {exact:true})).toBeVisible();
       await page.goto(`http://127.0.0.1:${address.port}/admin/#details/018f1f4b-7a5d-7b5f-8d31-123456789abe`);
       await expect(page.getByRole("button", {name:"详细信息", exact:true})).toBeEnabled();
-      await checkWebLanguage(page, { routes: [["details/018f1f4b-7a5d-7b5f-8d31-123456789abe", "Details"], ["instances", "Instance list"], ["logs", "Logs"]], names: ["新账号", "新设备", "验收备份账户"] });
+      await checkWebLanguage(page, { routes: [["details/018f1f4b-7a5d-7b5f-8d31-123456789abe", "Details"], ["accounts", "Account list"], ["logs", "Logs"]], names: ["新账号", "新设备", "验收备份账户"] });
       await page.goto(`http://127.0.0.1:${address.port}/admin/#details/018f1f4b-7a5d-7b5f-8d31-123456789abe`);
       await page.getByRole("button", { name: "撤销设备", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
@@ -374,18 +372,18 @@ try {
       failDelete = false;
       await page.getByRole("dialog", { name: "删除设备", exact: true }).getByRole("button", { name: "确认", exact: true }).click();
       await expect(page.getByRole("button", { name: "删除设备", exact: true })).toHaveCount(0);
-      await page.getByRole("button", { name: "实例列表", exact: true }).click();
+      await page.getByRole("button", { name: "账号列表", exact: true }).click();
       await expect(page.getByRole("link", { name: "新账号", exact: true })).toBeVisible();
       await expect(page.getByRole("alert")).toHaveCount(0);
       // More than two pages with identical names must retain stable UUID order.
       users = Array.from({length:125}, (_,index)=>backupUser({
         id:`018f1f4b-7a5d-7b5f-8d31-${String(index+100000000000).padStart(12,"0")}`,
-        username:`bulk-${index}`,display_name:"同名实例",used_bytes:1,pending_bytes:0,quota_bytes:1073741824,
-        instances:[instance({id:`018f1f4b-7a5d-7b5f-8d31-${String(index+200000000000).padStart(12,"0")}`,name:"同名实例",status:"active",online:index%2===0})],
+        username:`bulk-${index}`,display_name:"同名账号",used_bytes:1,pending_bytes:0,quota_bytes:1073741824,
+        instances:[instance({id:`018f1f4b-7a5d-7b5f-8d31-${String(index+200000000000).padStart(12,"0")}`,name:"同名设备",status:"active",online:index%2===0})],
       }));
       // Reload with a distinct set of accounts to exercise pagination.
       await page.reload();
-      const rows = instanceTable.locator("tbody tr"), navigation = page.getByRole("navigation",{name:"实例分页",exact:true});
+      const rows = accountTable.locator("tbody tr"), navigation = page.getByRole("navigation",{name:"账号分页",exact:true});
       const visited = [];
       for(let index=0;index<3;index++) {
         await expect(rows).toHaveCount(index===2?25:50);
@@ -401,10 +399,10 @@ try {
       await expect(rows.first().getByRole("link")).toHaveAttribute("href",`#details/${users[50].id}`);
       const overviewBeforeDetails = overviewQueries.length;
       await page.evaluate(id=>{window.location.hash=`details/${id}`},users[124].id);
-      await expect(page.getByRole("form",{name:"编辑备份实例 同名实例",exact:true})).toBeVisible();
+      await expect(page.getByRole("form",{name:"编辑备份账号 同名账号",exact:true})).toBeVisible();
       assert.equal(overviewQueries.length,overviewBeforeDetails,"details must query its ID without loading a list page");
       assert.equal(detailQueries.at(-1),users[124].id);
-      await page.getByRole("button",{name:"实例列表",exact:true}).click();
+      await page.getByRole("button",{name:"账号列表",exact:true}).click();
       await expect(rows).toHaveCount(50);
       await navigation.getByRole("button",{name:"下一页",exact:true}).click();
       const removed = users[50].id;
@@ -422,13 +420,13 @@ try {
       await openAccountForm(page);
       await page.getByRole("button", { name: "创建账号", exact: true }).click();
       await expect(page.getByRole("heading", { name: "重设账号密码", exact: true })).toBeVisible();
-      await page.getByRole("button", { name: "实例列表", exact: true }).click();
+      await page.getByRole("button", { name: "账号列表", exact: true }).click();
       await expect(statistics.getByRole("row").nth(1)).toContainText("126 / 62");
       await expect(navigation.getByRole("button",{name:"上一页",exact:true})).toBeDisabled();
       assert.equal(users.length,126);
       assert.ok(mutations.some(item => item.path.endsWith("/password")));
       assert.deepEqual(errors, []);
-      console.log(`${engine.name()}: 125 same-name instances and 225 same-time logs, bounded bidirectional pages, global statistics, independent details, lifecycle changes, response budget, language and WCAG passed`);
+      console.log(`${engine.name()}: 125 same-name accounts and 225 same-time logs, bounded bidirectional pages, global statistics, independent details, lifecycle changes, response budget, language and WCAG passed`);
       await context.close();
     } finally { await browser.close(); }
   }

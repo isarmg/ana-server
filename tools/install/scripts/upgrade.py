@@ -29,7 +29,7 @@ class SecureRedirect(urllib.request.HTTPRedirectHandler):
 
 def download(url, destination, maximum):
     if not url.startswith('https://'):raise ValueError('release download must use HTTPS')
-    request=urllib.request.Request(url,headers={'User-Agent':'xssi/1.0','Accept':'application/vnd.github+json'})
+    request=urllib.request.Request(url,headers={'User-Agent':'ana-server/1.0','Accept':'application/vnd.github+json'})
     total=0
     deadline=time.monotonic()+600
     opener=urllib.request.build_opener(SecureRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))

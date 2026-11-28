@@ -39,14 +39,14 @@ pub async fn prometheus(
     .await?;
     let body = format!(
         concat!(
-            "# HELP ana-server_accounts Backup accounts.\n",
-            "# TYPE ana-server_accounts gauge\nana-server_accounts {}\n",
-            "# TYPE ana-server_devices gauge\nana-server_devices {}\n",
-            "# TYPE ana-server_assets gauge\nana-server_assets {}\n",
-            "# TYPE ana-server_trashed_assets gauge\nana-server_trashed_assets {}\n",
-            "# TYPE ana-server_active_uploads gauge\nana-server_active_uploads {}\n",
-            "# TYPE ana-server_stored_bytes gauge\nana-server_stored_bytes {}\n",
-            "# TYPE ana-server_api_keys gauge\nana-server_api_keys {}\n"
+            "# HELP ana_server_accounts Backup accounts.\n",
+            "# TYPE ana_server_accounts gauge\nana_server_accounts {}\n",
+            "# TYPE ana_server_devices gauge\nana_server_devices {}\n",
+            "# TYPE ana_server_assets gauge\nana_server_assets {}\n",
+            "# TYPE ana_server_trashed_assets gauge\nana_server_trashed_assets {}\n",
+            "# TYPE ana_server_active_uploads gauge\nana_server_active_uploads {}\n",
+            "# TYPE ana_server_stored_bytes gauge\nana_server_stored_bytes {}\n",
+            "# TYPE ana_server_api_keys gauge\nana_server_api_keys {}\n"
         ),
         row.get::<i64, _>("accounts"),
         row.get::<i64, _>("devices"),

@@ -17,4 +17,4 @@ xcss 提供原生服务端 crate `xcss`、浏览器 crate `xcss-web` 及 Rust We
 
 `xcss-web` 提供管理布局、公共交互及无障碍展示原语。实例统计、授权码、CPU/GPU/SSD/RAM、摄像头和远程桌面控制等内容与行为由产品定义。CSS、字体和必要的 DOM 适配仍从可校验的公共来源使用，不能在产品中形成另一份手工维护来源。
 
-公共库通过编译依赖接入，无需单独安装后台服务。业务 Server 只负责运行；初始化与离线维护由 xssi、升级与恢复由 xssc 执行。当前浏览器源码快照和构建步骤见 [CSR 接入](xcss-web.md)。
+公共库通过编译依赖接入。ana-server 使用仓库内 `tools/install` 做初始化和离线维护，并使用独立 XSSC 工具做升级及恢复。当前浏览器源码快照和构建步骤见 [CSR 接入](xcss-web.md)。

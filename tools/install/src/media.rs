@@ -484,7 +484,7 @@ fn pair(certificate: &str, key: &str, maximum: u64) -> anyhow::Result<()> {
     );
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::Builder::new()
-        .prefix("xssi-media-check-")
+        .prefix("ana-server-installer-media-check-")
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let cert = directory.path().join("certificate.pem");
@@ -549,7 +549,7 @@ fn pem_case(input: &Value, maximum: u64) -> anyhow::Result<bool> {
     );
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::Builder::new()
-        .prefix("xssi-generated-pem-case-")
+        .prefix("ana-server-installer-generated-pem-case-")
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let generate = |name: &str| -> anyhow::Result<(String, String)> {
@@ -579,7 +579,7 @@ fn pem_case(input: &Value, maximum: u64) -> anyhow::Result<bool> {
                     .context("fixture path must be UTF8")?
                     .into(),
                 "-subj".into(),
-                "/CN=xssi-generated-contract-fixture".into(),
+                "/CN=ana-server-installer-generated-contract-fixture".into(),
                 "-days".into(),
                 "1".into(),
             ],

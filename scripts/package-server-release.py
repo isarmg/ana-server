@@ -21,13 +21,11 @@ def run(args:list[str],*,cwd:Path=SOURCE,env:dict[str,str]|None=None)->str:
     return result.stdout.strip()
 
 def build_environment()->dict[str,str]:
-    environment=os.environ.copy()
+    secret_markers = ("TOKEN", "PASSWORD", "SECRET", "SIGNING", "PRIVATE_KEY")
+    environment = {name: value for name, value in os.environ.items()
+                   if not any(marker in name.upper() for marker in secret_markers)}
     environment["GIT_NO_REPLACE_OBJECTS"]="1"
     environment["PYTHONDONTWRITEBYTECODE"]="1"
-    for variable in ("XSSI_REPOSITORY_TOKEN", "XSSI_SIGNING_KEY", "XSSI_SIGNING_KEY_PEM",
-                     "XSSI_PACKAGE_SIGNING_KEY", "PACKAGE_SIGNING_KEY",
-                     "RELEASE_SIGNING_KEY_PEM", "XSSC_SIGNING_KEY_PEM"):
-        environment.pop(variable,None)
     return environment
 
 def verify_source_checkout(source:Path,revision:str)->None:
@@ -89,9 +87,9 @@ def main()->None:
         env=build_environment()
         env.update({
             "CARGO_TARGET_DIR":str(target),
-            "XSSI_BUILD_METADATA_DIR":str(metadata),
-            "XSSI_BUILD_TOOLS_DIR":str(installer),
-            "XSSI_FRONTEND_METADATA_FILE":str(metadata/"frontend.json"),
+            "ANA_SERVER_BUILD_METADATA_DIR":str(metadata),
+            "ANA_SERVER_BUILD_TOOLS_DIR":str(installer),
+            "ANA_SERVER_FRONTEND_METADATA_FILE":str(metadata/"frontend.json"),
         })
         run(["cargo","+1.99.0","run","--quiet","--locked","--manifest-path",
              str(source/"tools/web-build/Cargo.toml"),"--","server","--product-root",str(source),

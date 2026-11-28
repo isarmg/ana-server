@@ -439,7 +439,7 @@ def materialize_payload(source, destination, manifest):
 
 PERMISSION_PROBE = r'''
 import ctypes,errno,json,os,pathlib,stat,sys,uuid
-spec=json.loads(sys.argv[1]);nonce='.xssi-permission-'+uuid.uuid4().hex
+spec=json.loads(sys.argv[1]);nonce='.ana-server-permission-'+uuid.uuid4().hex
 expected=spec['identity']
 if (os.getresuid()!=(expected['uid'],)*3 or os.getresgid()!=(expected['gid'],)*3
         or sorted(os.getgroups())!=sorted(expected['groups'])):
@@ -489,7 +489,7 @@ for value in spec['write_paths']:
             original=nonce;renamed=nonce+'-renamed'
             descriptor=open_safe(original,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
             before=os.fstat(descriptor)
-            try:os.write(descriptor,b'xssi permission verification');os.fsync(descriptor)
+            try:os.write(descriptor,b'ana-server permission verification');os.fsync(descriptor)
             finally:os.close(descriptor)
             os.rename(original,renamed,src_dir_fd=parent,dst_dir_fd=parent)
             after=os.stat(renamed,dir_fd=parent,follow_symlinks=False)
@@ -582,7 +582,7 @@ def verify_installation_permissions(root,manifest,report,identity,journal,fixtur
                 or properties.get('NoNewPrivileges') not in ('true','yes')
                 or properties.get('CapabilityBoundingSet')!='' or properties.get('AmbientCapabilities')!=''):
             raise ValueError('final service lacks its required identity or filesystem protection')
-        probe_unit='xssi-install-permissions-'+journal['operation_id']+'-'+service['role']
+        probe_unit='ana-server-install-permissions-'+journal['operation_id']+'-'+service['role']
         command=['/usr/bin/systemd-run','--quiet','--wait','--pipe','--collect','--unit',probe_unit,
                  '--property=Type=exec','--property=Restart=no']
         command.extend('--property='+name+'='+value for name,value in properties.items())

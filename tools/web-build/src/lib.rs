@@ -225,11 +225,11 @@ pub fn build(options: &Options) -> Result<Value> {
     let dist = distribution(options)?;
     validate_generated(&web.join("pkg"))?;
     validate_generated(&dist)?;
-    let inventory_path = env::var_os("XSSI_FRONTEND_METADATA_FILE").map(PathBuf::from);
-    let tools = env::var_os("XSSI_BUILD_TOOLS_DIR").map(PathBuf::from);
+    let inventory_path = env::var_os("ANA_SERVER_FRONTEND_METADATA_FILE").map(PathBuf::from);
+    let tools = env::var_os("ANA_SERVER_BUILD_TOOLS_DIR").map(PathBuf::from);
     ensure!(
         inventory_path.is_some() == tools.is_some(),
-        "Explicit runtime inventory requires both XSSI_BUILD_TOOLS_DIR and XSSI_FRONTEND_METADATA_FILE"
+        "Explicit runtime inventory requires both ANA_SERVER_BUILD_TOOLS_DIR and ANA_SERVER_FRONTEND_METADATA_FILE"
     );
     if let (Some(path), Some(tools)) = (&inventory_path, &tools) {
         ensure!(
@@ -239,7 +239,7 @@ pub fn build(options: &Options) -> Result<Value> {
         inventory::physical(path.parent().context("Runtime inventory parent")?)?;
         ensure!(
             dist.starts_with(&runtime_root),
-            "XSSI runtime receipt requires distribution inside its configured source root"
+            "ana-server runtime receipt requires distribution inside its configured source root"
         );
     }
     let csr_graph = graph::resolve(options)?;

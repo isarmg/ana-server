@@ -2,7 +2,7 @@
 
 本文描述 ana-server 当前工作树的服务端、xcss-web 管理 Web、协议、存储和交付边界。
 服务端源码、`schema/generated/current_schema.sql` 和发行 manifest 是实现依据。
-移动队列、FFI、Android/iOS 权限与交互由 [Client 文档](https://github.com/isarmg/ana/blob/main/docs/README.md)维护。
+移动队列、FFI、Android/iOS 权限与交互由 [ana 文档](https://github.com/isarmg/ana/blob/main/docs/README.md)维护。
 
 ## 1. 阅读规则
 
@@ -10,7 +10,7 @@
 
 | 分类 | 含义 |
 |---|---|
-| 核心 | 直接构成“移动设备把照片/视频可靠备份到自托管 Server 并可查询恢复”的主目标 |
+| 核心 | 直接构成“移动设备把照片/视频可靠备份到自托管 ana-server 并可查询恢复”的主目标 |
 | 保障 | 保护认证、账户隔离、完整性、崩溃一致性、资源上限或失败关闭 |
 | 可选 | 只服务特定平台、部署或使用习惯，可在接受明确损失后删除 |
 | 建议保留 | 不改变核心协议，但显著改善后台可靠性、管理或用户体验 |
@@ -34,7 +34,7 @@ xcss wire 常量；其身份键是 `_common_administrators.username`。`accounts
 
 ### 1.4 删除闭包
 
-删除功能需同时检查：Rust crates、Server route/DTO、两个 SQLite Schema、Kotlin/Swift 宿主、C/JNI FFI、
+删除功能需同时检查：Rust crates、ana-server route/DTO、两个 SQLite Schema、Kotlin/Swift 宿主、C/JNI FFI、
 Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正反测试和中文文档。只隐藏按钮、只
 停止调用或只删一个平台实现，都不能视为功能已从项目边界移除。
 
@@ -42,21 +42,21 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
-| MED-P-001 | Android/iOS 把授权范围内的照片、视频和设备生成缩略图备份到自托管 Server | Client 仓库、`crates/server` | 核心 | 高 | 项目不再是完整移动媒体备份系统 | 两平台至少一条原始媒体+缩略图端到端 |
-| MED-P-002 | Server 唯一支持 `x86_64-unknown-linux-gnu`，正式主机唯一为 Linux AMD64 | `xcss::server_target`、server `build.rs`、release/systemd/scripts | 保障 | 高 | 会产生未经验证的 Server 平台制品 | 非目标编译、错误 ELF、错误 uname、systemd architecture |
-| MED-P-004 | Server 软件为 `1.0.1`、数据库合同为 `v1`/revision 1；Client 发行与移动状态另有独立身份 | metadata、Client mobile epoch、release identity | 保障 | 高 | 混用版本维度会误拒绝兼容状态或误收旧状态 | 各边界按自己的 product/version/revision 精确拒绝 |
-| MED-P-005 | 数据库只接受当前精确结构 | Server CLI、Client open path | 保障 | 高 | 在线转换会把未知状态带入服务进程 | CLI 清单；Schema mismatch 只读失败 |
-| MED-P-006 | Server 配置位于 `config/`，部署材料由固定 xssi 修订及产品安装定义生成；移动客户端只存在于独立 Client 仓库 | 仓库目录 | 开发运维 | 低 | 跨仓库路径和构建命令易被混用 | README、CI 和脚本只引用实际存在的目录 |
-| MED-P-007 | Rust/xcss-web 管理 Web 位于 `web/`，由仓库内 Rust 工具构建并随 Server 交付 | 目录结构、workspace scripts | 开发运维 | 低 | 客户端代码位置不一致，维护人员难以识别边界 | README、CI、构建脚本使用统一路径 |
-| MED-P-008 | 原始媒体在 Server 使用 `plain-v1` 明文字节，传输机密性依赖 HTTPS | `StorageEncoding::PlainV1`、Client `crates/crypto` | 核心 | 高 | 改成端到端密文会重写缩略图、恢复、去重和密钥生命周期 | byte-for-byte round trip；HTTP 明文直连不得公网暴露 |
-| MED-P-009 | Server Rust 直接编译仓库内的 XCSS，Web 快照固定已发布来源、包 integrity 与逐文件 SHA-256，无相邻工作区来源 | Cargo、`web/vendor/xcss/SOURCE.json`、Rust 构建器 | 保障 | 高 | 平台行为随未固定依赖漂移 | locked 独立构建、XCSS 本地来源校验与 Web 门禁 |
+| MED-P-001 | Android/iOS 把授权范围内的照片、视频和设备生成缩略图备份到自托管 ana-server | ana 仓库、`crates/server` | 核心 | 高 | 项目不再是完整移动媒体备份系统 | 两平台至少一条原始媒体+缩略图端到端 |
+| MED-P-002 | ana-server 唯一支持 `x86_64-unknown-linux-gnu`，正式主机唯一为 Linux AMD64 | `xcss::server_target`、server `build.rs`、release/systemd/scripts | 保障 | 高 | 会产生未经验证的 ana-server 平台制品 | 非目标编译、错误 ELF、错误 uname、systemd architecture |
+| MED-P-004 | ana-server 软件为 `1.0.1`、数据库合同为 `v1`/revision 1；ana 发行与移动状态另有独立身份 | metadata、ana 移动端状态版本、release identity | 保障 | 高 | 混用版本维度会误拒绝兼容状态或误收旧状态 | 各边界按自己的 product/version/revision 精确拒绝 |
+| MED-P-005 | 数据库只接受当前精确结构 | ana-server CLI、ana 本地数据库打开流程 | 保障 | 高 | 在线转换会把未知状态带入服务进程 | CLI 清单；Schema mismatch 只读失败 |
+| MED-P-006 | ana-server 配置位于 `config/`，部署材料由仓库内的安装工具及产品安装定义生成；移动客户端只存在于独立 ana 仓库 | 仓库目录 | 开发运维 | 低 | 跨仓库路径和构建命令易被混用 | README、CI 和脚本只引用实际存在的目录 |
+| MED-P-007 | Rust/xcss-web 管理 Web 位于 `web/`，由仓库内 Rust 工具构建并随 ana-server 交付 | 目录结构、workspace scripts | 开发运维 | 低 | 客户端代码位置不一致，维护人员难以识别边界 | README、CI、构建脚本使用统一路径 |
+| MED-P-008 | 原始媒体在 ana-server 使用 `plain-v1` 明文字节，传输机密性依赖 HTTPS | `StorageEncoding::PlainV1`、ana `crates/crypto` | 核心 | 高 | 改成端到端密文会重写缩略图、恢复、去重和密钥生命周期 | byte-for-byte round trip；HTTP 明文直连不得公网暴露 |
+| MED-P-009 | ana-server Rust 直接编译仓库内的 XCSS，Web 快照固定已发布来源、包 integrity 与逐文件 SHA-256，无相邻工作区来源 | Cargo、`web/vendor/xcss/SOURCE.json`、Rust 构建器 | 保障 | 高 | 平台行为随未固定依赖漂移 | locked 独立构建、XCSS 本地来源校验与 Web 门禁 |
 
 ## 3. 身份、认证与请求边界
 
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
 | MED-A-001 | 控制面只有 Administrator，平台表由 xcss Composer 生成 | `_common_administrators`、Admin Core | 核心 | 高 | 删除认证会公开备份实例与路径 | Session 固定 admin；无产品管理员表 |
-| MED-A-002 | 仅独立 xssi 安装流程从 stdin 读取初始密码并初始化当前状态；已有身份不会被覆盖 | 安装材料、xssi setup、Admin Core | 保障 | 高 | 避免秘密写入配置或环境，避免隐式重置账户 | 空库初始化、已有管理员保持不变 |
+| MED-A-002 | 仅ana-server 安装流程从 stdin 读取初始密码并初始化当前状态；已有身份不会被覆盖 | 安装材料、包内 `setup`、Admin Core | 保障 | 高 | 避免秘密写入配置或环境，避免隐式重置账户 | 空库初始化、已有管理员保持不变 |
 | MED-A-003 | Administrator username 使用 xcss 唯一 canonical 规则：登录 candidate 1..64 printable ASCII，经 trim ASCII + lowercase 后必须为 3..64 bytes、首尾字母数字、字符仅 `[a-z0-9._-]` | `normalize_administrator_username`、`require_canonical_administrator_username`、Schema CHECK | 保障 | 中 | 同一身份可用大小写/空白变体绕过限流或唯一约束，跨项目身份语义会漂移 | 大小写/首尾空白正例；`@`、Unicode、内部空白、控制字符、首尾分隔符和超长负例 |
 | MED-A-004 | 管理员密码只接受 xcss 当前 Argon2id 策略 | Admin Core、Admin Auth | 保障 | 高 | 产品不能另设 hash 分支 | PHC 参数与口令策略负例 |
 | MED-A-005 | 三个浏览器认证入口精确为 `/api/v1/auth/login`、`/api/v1/auth/session`、`/api/v1/auth/logout` | xcss path constants、`routes.rs` | 保障 | 中 | 路径漂移破坏共享客户端；别名扩大攻击面 | method/path 矩阵，合同外路径拒绝 |
@@ -82,11 +82,11 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
 | MED-U-001 | 唯一移动 HTTP base 为 `/v1`，上传 DTO 使用 `deny_unknown_fields` | `crates/protocol`、`routes.rs` | 核心 | 高 | 三端 wire 漂移或歧义 JSON 被接受 | 全 DTO 正反 fixture、合同外 route |
-| MED-U-002 | create upload 明确声明 source IDs、media kind、资源 role、文件名、MIME、时间、encoding、总 Hash/size、metadata 和 parts | `CreateUploadRequest` | 核心 | 高 | Server 无法重建资产/资源或校验完整性 | 每字段缺失/类型/unknown、完整 round trip |
+| MED-U-002 | create upload 明确声明 source IDs、media kind、资源 role、文件名、MIME、时间、encoding、总 Hash/size、metadata 和 parts | `CreateUploadRequest` | 核心 | 高 | ana-server 无法重建资产/资源或校验完整性 | 每字段缺失/类型/unknown、完整 round trip |
 | MED-U-003 | 只接受 `plain-v1` storage encoding | `StorageEncoding`、Schema CHECK | 保障 | 高 | 多 encoding 会要求下载、离线检查和恢复分支 | 非当前枚举拒绝；DB CHECK |
 | MED-U-004 | manifest body 最大 1 MiB（最多 4096 块），普通 JSON 最大 256 KiB，metadata 最大 64 KiB | `routes::router`、`validate_upload_request` | 保障 | 中 | 超大 manifest/metadata 可耗尽内存和 DB | 边界、超限、非法 JSON、连接恢复 |
 | MED-U-005 | parts 必须从 0 连续编号、非空、每块不超过 `MAX_PART_BYTES`，sizes 总和等于 content size | `validate_upload_request` | 保障 | 高 | 缺块、重叠或溢出会导致错误拼装 | 空文件、零块、gap、overflow、超大 part |
-| MED-U-006 | 每块和完整对象使用 64 hex BLAKE3 | Client `crates/crypto`、Server storage/commit | 保障 | 高 | 传输损坏、错序和去重碰撞无法被当前流程识别 | 大小写 hex、错误 part、错误 full hash、篡改 |
+| MED-U-006 | 每块和完整对象使用 64 hex BLAKE3 | ana `crates/crypto`、ana-server storage/commit | 保障 | 高 | 传输损坏、错序和去重碰撞无法被当前流程识别 | 大小写 hex、错误 part、错误 full hash、篡改 |
 | MED-U-007 | create upload 对相同账户内容先检查已有 blob，文件与 size/full hash 均匹配才去重 | `create_upload`、`inspect_object` | 核心 | 高 | 相同媒体重复占空间；只信 DB 会复用损坏文件 | 同账户正例、跨账户隔离、DB/file mismatch |
 | MED-U-008 | create 必须携带稳定 UUID `X-Upload-Operation`；同账户/实例、同 operation、相同完整 manifest 重试返回原缺块/提交结果，已有后续提交则 `upload_superseded`；新 generation 不按内容 Hash 合并 | `replay_upload_operation` | 保障 | 高 | 移动网络重试会创建重复暂存和配额预留 | 同请求、不同 hash、已 commit、并发 create |
 | MED-U-009 | quota 在创建时计入已用 blob、活跃上传预留和本次总 bytes；0 表示不限 | `ensure_quota` | 保障 | 高 | 单账户可占满共享盘，或并发 upload 越过额度 | 边界、并发预留、overflow、unlimited |
@@ -127,7 +127,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 服务端不编译或发布移动端队列、加密核心、FFI、Android/iOS 应用或移动签名材料。
 
 服务端的设备/API key 鉴权、账户隔离、上传续传、图库查询和同步事件形成移动端接口合同。
-两端原生交互、权限、后台调度、队列和恢复校验见 Client 仓库；本仓库只验证服务端协议与数据行为。
+两端原生交互、权限、后台调度、队列和恢复校验见 ana 仓库；本仓库只验证服务端协议与数据行为。
 接口消费者与管理员身份边界见[接口与消费者边界](https://github.com/isarmg/ana-server/blob/main/docs/interface-consumers.md)。
 
 ## 7. 基于 Rust/xcss-web 的管理员 Web
@@ -144,27 +144,27 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 | MED-W-008 | 业务 CSS 仅保留 `.media-*` 布局，导航/表单/弹窗/通知来自共享 UI，字体使用 Maple 同源资产 | `web/src/styles.css`、xcss CSS imports | 建议保留 | 中 | 重复平台样式重新分叉 | 禁止私有字体/token、窄屏、长文本、progress |
 | MED-W-009 | 生产 Web 使用 Rust 1.99.0、独立 Cargo.lock 和 wasm-bindgen 0.2.129；Node 26.7.0 与锁定开发依赖用于浏览器验证 | `rust-toolchain.toml`、`web/xcss-web/Cargo.lock`、`.node-version`、Web package/lock | 开发运维 | 中 | 开发、CI 与发行 bundle 不可复现 | engine、`npm ci`、typecheck、版本断言 |
 | MED-W-010 | Rust build 执行来源、许可证和资源预算门禁，普通资产上限 512 KiB、WASM 上限 4 MiB；完整 dist 包含字体与许可 | `tools/web-build`、`web/rust-web.toml` | 开发运维 | 高 | 二进制、字体和发行 manifest 混代 | 构建门禁、实际 dist 浏览器测试 |
-| MED-W-011 | xcss 自动生成内嵌清单绑定 HTML/JS/CSS/WOFF2/许可证；发行只附清单，HTTP 与校验共用 binary 字节，保留 CSP 和 nosniff | `web_assets.rs`、`admin.rs`、XSSI `package.py` | 保障 | 高 | 字体 404、缺少许可证或发布内容漂移 | 全清单实际 HTTP 字节/类型、HEAD/ETag、篡改/重写清单拒绝 |
+| MED-W-011 | xcss 自动生成内嵌清单绑定 HTML/JS/CSS/WOFF2/许可证；发行只附清单，HTTP 与校验共用 binary 字节，保留 CSP 和 nosniff | `web_assets.rs`、`admin.rs`、安装工具的 `package.py` | 保障 | 高 | 字体 404、缺少许可证或发布内容漂移 | 全清单实际 HTTP 字节/类型、HEAD/ETag、篡改/重写清单拒绝 |
 
 ## 8. SQLite、运行锁、离线检查、发布与供应链
 
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
-| MED-R-001 | Server 软件为 1.0.1，数据库 Schema identity 为 ana-server v1、revision 1、SHA `0e37f8a3992b1904215d5f4c9ac428448752718506611f818482d890322d300d`；管理员和平台 DDL 由 xcss 组合 | `database.rs`、`schema/generated/current_schema.sql` | 保障 | 高 | 错库或 DDL drift 必须拒绝 | metadata、现场 fingerprint、当前身份精确校验 |
-| MED-R-003 | Server 持完整运行锁后仅复制一次 main/WAL/journal 私有 generation，源未变化确认后在同一快照上完成 schema、integrity、FK、管理员和业务授权检查 | `crates/server/src/database.rs` | 保障 | 高 | 启动验证可能读取跨时刻混合状态或写源库 | WAL、并发变化、symlink、cleanup |
-| MED-R-004 | Server open 使用 WAL、foreign keys、busy timeout，离线 setup 做 integrity/FK 校验 | `database.rs`、生成材料和 XSSI 独立辅助程序 | 保障 | 高 | 并发/损坏行为不可预测 | PRAGMA、corruption、FK violation |
-| MED-R-005 | runtime lock 同时绑定数据库与 DATA_DIR，防止两个 Server 管同一状态 | `runtime_lock.rs` | 保障 | 高 | 双实例可同时提交、清理和改账户路径 | 同 DB/不同 data、同 data/不同 DB、symlink/hardlink |
+| MED-R-001 | ana-server 软件为 1.0.1，数据库 Schema identity 为 ana-server v1、revision 1、SHA `0e37f8a3992b1904215d5f4c9ac428448752718506611f818482d890322d300d`；管理员和平台 DDL 由 xcss 组合 | `database.rs`、`schema/generated/current_schema.sql` | 保障 | 高 | 错库或 DDL drift 必须拒绝 | metadata、现场 fingerprint、当前身份精确校验 |
+| MED-R-003 | ana-server 持完整运行锁后仅复制一次 main/WAL/journal 私有 generation，源未变化确认后在同一快照上完成 schema、integrity、FK、管理员和业务授权检查 | `crates/server/src/database.rs` | 保障 | 高 | 启动验证可能读取跨时刻混合状态或写源库 | WAL、并发变化、symlink、cleanup |
+| MED-R-004 | ana-server open 使用 WAL、foreign keys、busy timeout，离线 setup 做 integrity/FK 校验 | `database.rs`、生成材料和 包内安装辅助程序 | 保障 | 高 | 并发/损坏行为不可预测 | PRAGMA、corruption、FK violation |
+| MED-R-005 | runtime lock 同时绑定数据库与 DATA_DIR，防止两个 ana-server 管同一状态 | `runtime_lock.rs` | 保障 | 高 | 双实例可同时提交、清理和改账户路径 | 同 DB/不同 data、同 data/不同 DB、symlink/hardlink |
 | MED-R-006 | 包内 setup 只读核对当前结构、完整性和管理员状态。HTTP 上传与读取验证实际内容 | 生成契约、安装工具、`storage.rs` | 开发运维 | 高 | 数据损坏可能遗漏 | 源字节及 mtime 不变、结构漂移、文件完整性 |
 | MED-R-007 | `/healthz` 为最小存活检查；`/readyz` 检查 DB/storage；详细诊断要求管理员 | xcss Runtime | 开发运维 | 中 | 负载均衡需区分可响应与可写服务 | 匿名无内部信息、诊断认证、任务监督 |
 | MED-R-008 | Prometheus 文本只暴露聚合 user/device/resource/bytes/upload 指标 | `metrics.rs` | 开发运维 | 中 | 容量不可监控；若加 labels 不慎会泄漏用户名/路径 | content type、token、无高基数/Secret |
-| MED-R-009 | 同次构建导出 source revision、target、现行 Schema 与 Web 清单，XSSI 包身份与 SHA-256 校验元数据 | `build.rs`、XSSI | 保障 | 高 | 不同代制品可混用 | 校验摘要与身份一致、精确pin |
-| MED-R-010 | XSSI SHA-256 校验清单约束文件、mode、size、SHA，拒绝额外/缺失/链接 | XSSI `package.py` | 保障 | 高 | 安装树内容无法证明 | missing/extra/tamper/symlink/hardlink/mode |
-| MED-R-011 | 正式 binary 只接受 `--root ROOT` 运行，包验证在执行任何候选 ELF 前完成 | `main.rs`、XSSI | 保障 | 中 | 下载校验与运行职责不清 | 移除命令拒绝、只读check、摘要核验先于辅助程序执行 |
-| MED-R-012 | product build 与独立 setup 限 Linux AMD64；包实际 ELF 与校验 metadata 一致 | target gate、XSSI | 开发运维 | 中 | 文件名与真实运行平台不一致 | wrong target、ELF检查 |
-| MED-R-013 | 发行包包含 binary、配置样例、XSSI 统一模板生成的 systemd、脚本、Web 和必要文档 | build script | 开发运维 | 高 | 操作者拿到不完整或跨代部署单元 | expected exact layout、校验元数据与逐文件完整性校验 |
-| MED-R-014 | XSSI 统一 systemd 模板，以 isarmg-ana-server 运行，配置/logs/run都由ROOT派生，业务状态允许显式外置 | XSSI templates/install | 保障 | 高 | 错账户或权限扩大主机范围 | unit escaping、service identity、writable_paths |
-| MED-R-015 | 安装脚本初始化；升级先下载并核验 SHA-256，再停服、XSSC备份/当前结构只读检查/替换、启动和就绪检查，失败恢复 | XSSI、XSSC | 保障 | 高 | 误初始化或换密钥破坏实例 | 初装、并发、升级/回滚、密钥与账号保持 |
-| MED-R-016 | 本仓库 CI 覆盖 Rust、管理 Web、协议与 Server 发行；移动端 CI 属于 Client 仓库 | `.github/workflows`、`scripts/` | 开发运维 | 高 | 任一平台可在 wire/FFI 漂移时独立发布 | clean checkout jobs、平台矩阵、lock mode |
+| MED-R-009 | 同次构建导出 source revision、target、现行 Schema 与 Web 清单，发行包身份与 SHA-256 校验元数据 | `build.rs`、安装工具 | 保障 | 高 | 不同代制品可混用 | 校验摘要与身份一致、精确pin |
+| MED-R-010 | 发行包的 SHA-256 校验清单约束文件、mode、size、SHA，拒绝额外/缺失/链接 | 安装工具的 `package.py` | 保障 | 高 | 安装树内容无法证明 | missing/extra/tamper/symlink/hardlink/mode |
+| MED-R-011 | 正式 binary 只接受 `--root ROOT` 运行，包验证在执行任何候选 ELF 前完成 | `main.rs`、安装工具 | 保障 | 中 | 下载校验与运行职责不清 | 移除命令拒绝、只读check、摘要核验先于辅助程序执行 |
+| MED-R-012 | product build 与独立 setup 限 Linux AMD64；包实际 ELF 与校验 metadata 一致 | target gate、安装工具 | 开发运维 | 中 | 文件名与真实运行平台不一致 | wrong target、ELF检查 |
+| MED-R-013 | 发行包包含 binary、配置样例、仓库内的安装工具模板生成的 systemd、脚本、Web 和必要文档 | build script | 开发运维 | 高 | 操作者拿到不完整或跨代部署单元 | expected exact layout、校验元数据与逐文件完整性校验 |
+| MED-R-014 | 仓库内的安装工具 systemd 模板，以 isarmg-ana-server 运行，配置/logs/run都由ROOT派生，业务状态允许显式外置 | `tools/install/templates` | 保障 | 高 | 错账户或权限扩大主机范围 | unit escaping、service identity、writable_paths |
+| MED-R-015 | 安装脚本初始化；升级先下载并核验 SHA-256，再停服、XSSC备份/当前结构只读检查/替换、启动和就绪检查，失败恢复 | 安装工具、XSSC | 保障 | 高 | 误初始化或换密钥破坏实例 | 初装、并发、升级/回滚、密钥与账号保持 |
+| MED-R-016 | 本仓库 CI 覆盖 Rust、管理 Web、协议与 ana-server 发行；移动端 CI 属于 ana 仓库 | `.github/workflows`、`scripts/` | 开发运维 | 高 | 任一平台可在 wire/FFI 漂移时独立发布 | clean checkout jobs、平台矩阵、lock mode |
 | MED-R-017 | Rust 固定 1.99.0；Web Node/toolchain 与 Cargo/npm locks 均固定 | toolchain/version/lock files | 开发运维 | 中 | 解析随时间变化，制品难复现 | `--locked`、`npm ci`、version output |
 | MED-R-018 | 中文 README、学习、流程、功能取舍和运维文档是发行/维护闭包 | `README.md`、`docs/` | 开发运维 | 低 | 跨五种语言/平台的知识只能口头传递 | 链接、命令、代码锚点和 schema hash 抽查 |
 
@@ -172,9 +172,9 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 
 | ID | 当前决定 | 实现/边界锚点 | 分类 | 复杂度 | 若改变会发生什么 | 实施前最低证据 |
 |---|---|---|---|---|---|---|
-| MED-X-001 | 不提供 Server ARM/musl/Windows/macOS；移动客户端仍支持各自正式 ABI | compile/release/runtime gates | 核心 | 高 | Server 扩平台需重做文件系统、systemd、脚本和发行证明 | 新平台完整 CI、真实部署、等价安全测试 |
+| MED-X-001 | 不提供 ana-server ARM/musl/Windows/macOS；移动客户端仍支持各自正式 ABI | compile/release/runtime gates | 核心 | 高 | ana-server 扩平台需重做文件系统、systemd、脚本和发行证明 | 新平台完整 CI、真实部署、等价安全测试 |
 | MED-X-002 | 不提供桌面同步客户端或双向文件夹镜像 | 无 desktop client/conflict Schema | 核心 | 高 | 会引入文件名、冲突、删除传播和任意文件类型模型 | 独立产品 RFC、冲突状态机、多平台矩阵 |
-| MED-X-003 | 不提供端到端加密；Server 管理员可读取媒体 | `plain-v1` | 核心 | 高 | E2EE 会改变 key recovery、缩略图、去重、离线检查和恢复 | 双端密钥生命周期、灾备、不可恢复风险设计 |
+| MED-X-003 | 不提供端到端加密；ana-server 管理员可读取媒体 | `plain-v1` | 核心 | 高 | E2EE 会改变 key recovery、缩略图、去重、离线检查和恢复 | 双端密钥生命周期、灾备、不可恢复风险设计 |
 | MED-X-004 | 服务端支持受限图片解码和 JPEG 派生预览；不提供视频转码或 RAW 派生 | `media_delivery.rs`、`image` | 核心 | 高 | 扩大支持范围需要额外解码预算、格式验证与派生资源生命周期管理 | sandbox、资源预算、job recovery、供应链 |
 | MED-X-005 | 不提供人脸识别、语义搜索、地图或视觉相似去重 | 无 model/index Schema | 可选 | 高 | 增加生物特征隐私、模型版本和索引删除责任 | 明示同意、模型 SBOM、删除/重建、算力预算 |
 | MED-X-006 | 不提供公开分享链接或跨账户协作 | 所有资源 route 绑定 account auth | 核心 | 高 | 需要公开 token、撤销、滥用控制和新的授权关系 | threat model、限流、审计、有效期 |
@@ -187,11 +187,11 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 
 ## 10. 关键取舍说明
 
-### 10.1 为什么 Server 只支持 AMD64，而移动端不是
+### 10.1 为什么 ana-server 只支持 AMD64，而移动端不是
 
-Server 的 target gate、x86_64 ELF、systemd 和 Linux 文件系统安全形成一套部署证明；Android/iOS Rust
-库只是设备内 Client，需要各自 ARM/模拟器 ABI。把两者一概写成“全项目 AMD64”会直接破坏真机客户端，
-因此平台矩阵必须按 Server 与 client 分栏维护。
+ana-server 的 target gate、x86_64 ELF、systemd 和 Linux 文件系统安全形成一套部署证明；Android/iOS Rust
+库只是设备内 ana，需要各自 ARM/模拟器 ABI。把两者一概写成“全项目 AMD64”会直接破坏真机客户端，
+因此平台矩阵必须按 ana-server 与 client 分栏维护。
 
 ### 10.2 为什么有 Administrator、备份账户和资源 role
 
@@ -200,20 +200,20 @@ Administrator 管理部署；备份账户拥有媒体命名空间、配额和设
 
 ### 10.3 为什么按块上传但最终保存原始字节
 
-分块服务于移动网络续传和有界请求，并不改变存储格式。Server 只有在全部 part 和完整 BLAKE3 都成立后
+分块服务于移动网络续传和有界请求，并不改变存储格式。ana-server 只有在全部 part 和完整 BLAKE3 都成立后
 才发布一个 `plain-v1` blob。这样恢复简单，但服务器管理员能读取内容，必须用 TLS、磁盘加密、最小权限
 和加密备份补足机密性。
 
 ### 10.4 当前状态校验
 
-Server 在打开状态前验证唯一当前 Schema 和身份。非当前状态明确失败，原始业务状态保持不变。
+ana-server 在打开状态前验证唯一当前 Schema 和身份。非当前状态明确失败，原始业务状态保持不变。
 
 ## 11. 功能删除检查表
 
-变更某项能力时，按其 ID 核对 Server、Web、Client 协议、状态、配置和发行材料，记录用户与数据影响，并执行对应的开发和平台验证。
+变更某项能力时，按其 ID 核对 ana-server、Web、ana 协议、状态、配置和发行材料，记录用户与数据影响，并执行对应的开发和平台验证。
 
 ## 图库接口与派生预览
 
 图库提供类型/日期/设备筛选、UUID 快照水位、资产/资源/标签批量 SQL、1600 像素派生预览，
 以及鉴权 Range/HEAD/ETag 内容读取；具体协议与验证见 [图库 API](https://github.com/isarmg/ana-server/blob/main/docs/gallery-api.md)。
-移动端实现和原生平台验证由 Client 仓库维护。
+移动端实现和原生平台验证由 ana 仓库维护。

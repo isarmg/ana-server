@@ -168,7 +168,7 @@ pub async fn serve(config: Config) -> Result<()> {
             APPLICATION.to_owned(),
             xcss::server_cli::service_identity_middleware,
         ));
-    info!(address = %config.bind, "ana-server server listening");
+    info!(address = %config.bind, "ana-server listening");
     runtime.serve(transport, app).await?;
     tracing::info!(event = "common.runtime.stopped");
     Ok(())

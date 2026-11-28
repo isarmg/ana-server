@@ -36,8 +36,8 @@ def environment():
     value = {key: item for key, item in os.environ.items()
              if not any(part in key.upper() for part in ('TOKEN', 'PASSWORD', 'SECRET', 'SIGNING', 'PRIVATE_KEY'))}
     value.update(GIT_NO_REPLACE_OBJECTS='1', PYTHONDONTWRITEBYTECODE='1')
-    for key in ('XSSI_BUILD_METADATA_DIR', 'XSSI_BUILD_RECEIPT_DIR', 'XSSI_BUILD_SOURCE_REVISION',
-                'XSSI_IDENTITY_FILE', 'XSSI_SCHEMA_FILE', 'XSSI_FRONTEND_METADATA_FILE', 'XSSI_MEDIA_ARCHIVE'):
+    for key in ('ANA_SERVER_BUILD_METADATA_DIR', 'ANA_SERVER_BUILD_RECEIPT_DIR', 'ANA_SERVER_BUILD_SOURCE_REVISION',
+                'ANA_SERVER_IDENTITY_FILE', 'ANA_SERVER_SCHEMA_FILE', 'ANA_SERVER_FRONTEND_METADATA_FILE', 'ANA_SERVER_MEDIA_ARCHIVE'):
         value.pop(key, None)
     return value
 
@@ -85,10 +85,10 @@ def validate_build(binary, materials, product, version, revision):
                  f'{product}-web-assets.json', 'contracts/install.json', 'frontend.json'):
         if name not in materials:
             raise ValueError('candidate is missing exact build metadata: ' + name)
-    receipt = package.loads(package.bytes_regular(Path(str(binary) + '.xssi-web-build.json'), 16 * 1024 * 1024))
+    receipt = package.loads(package.bytes_regular(Path(str(binary) + '.web-build.json'), 16 * 1024 * 1024))
     identity = package.loads(materials[f'{product}-identity.json'])
     expected = {'product': product, 'version': version, 'source_revision': revision, 'target': TARGET}
-    if (not isinstance(receipt, dict) or receipt.get('format') != 'xssi-web-build-receipt-v1'
+    if (not isinstance(receipt, dict) or receipt.get('format') != 'ana-server-web-build-receipt-v1'
             or not isinstance(receipt.get('identity'), dict) or not isinstance(identity, dict)
             or any(receipt['identity'].get(key) != value or identity.get(key) != value for key, value in expected.items())):
         raise ValueError('candidate build and package identities differ from the source product/version/revision/target')
@@ -188,9 +188,9 @@ def build_candidate(source, binary, metadata, output, *, installer=ROOT):
         write(stage / 'config/config.json.example', package.bytes_regular(source / 'config/ana-server.json.example'))
         write(stage / 'share/README.md', package.bytes_regular(source / 'docs/server-release-readme.md'))
         env = environment()
-        env.update({'XSSI_IDENTITY_FILE': str(inputs / f'{product}-identity.json'),
-                    'XSSI_SCHEMA_FILE': str(inputs / f'{product}-schema.json'),
-                    'XSSI_FRONTEND_METADATA_FILE': str(inputs / 'frontend.json')})
+        env.update({'ANA_SERVER_IDENTITY_FILE': str(inputs / f'{product}-identity.json'),
+                    'ANA_SERVER_SCHEMA_FILE': str(inputs / f'{product}-schema.json'),
+                    'ANA_SERVER_FRONTEND_METADATA_FILE': str(inputs / 'frontend.json')})
         subprocess.run(['bash', str(installer / 'scripts/build-package.sh'), product, str(source), str(stage)],
                        cwd=installer, env=env, stdin=subprocess.DEVNULL, check=True)
         verified = package.verify(stage)

@@ -7,7 +7,7 @@ mod installation_definition;
 use std::{env, path::PathBuf};
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=XSSI_BUILD_METADATA_DIR");
+    println!("cargo:rerun-if-env-changed=ANA_SERVER_BUILD_METADATA_DIR");
     println!("cargo:rerun-if-env-changed=XCSS_WEB_DIST");
     println!("cargo:rerun-if-env-changed=ANA_SERVER_SOURCE_REVISION");
     let target = env::var("TARGET").expect("Cargo provides TARGET to build scripts");
@@ -51,7 +51,7 @@ fn main() {
 fn emit_installation_metadata() {
     use sha2::{Digest, Sha256};
     use xcss::contracts::{StateContract, StateResource, StateResourceKind, StateSchemaIdentity};
-    let Some(destination) = std::env::var_os("XSSI_BUILD_METADATA_DIR") else {
+    let Some(destination) = std::env::var_os("ANA_SERVER_BUILD_METADATA_DIR") else {
         return;
     };
     let destination = std::path::PathBuf::from(destination);

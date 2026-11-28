@@ -13,5 +13,5 @@
 .media-overview-table td:last-child { overflow-wrap: anywhere; min-width: 12rem; }
 .media-overview-table progress { display: block; width: 100%; margin-top: .25rem; }
 .media-business .xcss-table .xcss-actions > .xcss-button { display: inline-flex; align-items: center; justify-content: flex-start; min-width: 44px; padding-inline: 0; text-align: left; }
-.xcss-instance-link, .xcss-instance-link:visited { color: inherit; text-decoration: none; }
-.xcss-instance-link:hover, .xcss-instance-link:focus-visible { text-decoration: underline; }
+.ana-account-link, .ana-account-link:visited { color: inherit; text-decoration: none; }
+.ana-account-link:hover, .ana-account-link:focus-visible { text-decoration: underline; }

@@ -1,10 +1,10 @@
 # 开始接入 xcss
 
-xcss 的原生服务端、浏览器 CSR 和构建工具分别接入。服务端继续使用 Axum；Web 使用 `xcss-web` 的纯 Rust 函数式视图，只构建 CSR。准备 Linux x86_64 GNU、Rust `1.99.0`、`wasm32-unknown-unknown` target 和 wasm-bindgen CLI `0.2.129`。生产前端构建不要求 Node；浏览器验收按所用 Playwright 工具准备 Node。
+xcss 的原生服务端、浏览器 CSR 和构建工具分别接入。服务端继续使用 Axum，Web 使用 `xcss-web` 的纯 Rust 函数式视图，只构建 CSR。准备 Linux x86_64 GNU、Rust `1.99.0`、`wasm32-unknown-unknown` target 和 wasm-bindgen CLI `0.2.129`。生产前端构建不要求 Node，浏览器验收按所用 Playwright 工具准备 Node。
 
 ## 原生服务端
 
-在产品 `Cargo.toml` 固定 `xcss` 的官方 Git 来源、精确版本和完整 40 位修订，并提交生成的 `Cargo.lock`。选定修订必须实际包含产品使用的 API 和 profile；当前 main 的契约不能套用到旧发行修订。原生依赖的格式见[根 README](../README.md)，历史发行说明只适用于对应不可变发行物。
+`ana-server` 在 [Cargo.toml](../../../Cargo.toml) 通过 `crates/server-foundation` 路径接入 `xcss`，并提交生成的 `Cargo.lock`。基础库的原始修订记录于 [IMPORT_REVISION](../IMPORT_REVISION)。当前的构建步骤见 [ana-server 文档](../../../README.md)。
 
 可用实际公开 API 验证接入：
 
@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 声明产品形态
 
-产品根目录的 `xcss-product.toml` 中，`foundation.version` 和 `foundation.git_rev` 与原生 Cargo 依赖一致。管理面选择以下组件；文件服务按 [profiles](../profiles/) 选择文件根能力：
+产品根目录的 [xcss-product.toml](../../../xcss-product.toml) 记录本地 `foundation.path` 和 `foundation.version`。`ana-server` 使用以下组件：
 
 ```toml
 [[components]]
@@ -57,10 +57,11 @@ CSS、字体及必要 JavaScript 适配使用固定的公共来源；资源来�
 
 ## 验证接入
 
-在所选 xcss 修订的源码根目录执行：
+生成上述 Web 资源后，在 `ana-server` 仓库根目录编译检查：
 
 ```sh
-python3 scripts/xcss-conformance.py report --product-root /absolute/path/to/product --json
+cargo +1.99.0 check --workspace --locked
+cargo +1.99.0 check --manifest-path web/xcss-web/Cargo.toml --target wasm32-unknown-unknown --locked
 ```
 
-来源、Schema、Web 和发行声明分别校验；`release_verified` 只在实际发行清单通过验证时为 true。随后运行产品自身的 Rust 与真实 WASM 浏览器测试，公共库单测不能替代产品验收。
+项目 CI 负责运行 Rust、浏览器和安装生命周期验收。

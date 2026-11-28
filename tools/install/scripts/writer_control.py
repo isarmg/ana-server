@@ -12,7 +12,7 @@ import time
 import uuid
 import package
 
-CONTROL_NAME='90-xssi-startup-control.conf'
+CONTROL_NAME='90-ana-server-startup-control.conf'
 _CGROUP_ROOT=Path('/sys/fs/cgroup')
 
 

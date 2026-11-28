@@ -20,12 +20,12 @@ export async function checkAccountPage(page) {
   await expect(account.locator('.xcss-form-field > span')).toHaveText(['用户名', '当前密码', '新密码', '确认新密码']);
   await expect(account.getByRole('button')).toHaveText(['保存']);
   await account.getByLabel('当前密码', { exact: true }).fill('discarded-account-draft');
-  await page.getByRole('button', { name: '实例列表', exact: true }).click();
+  await page.getByRole('button', { name: '账号列表', exact: true }).click();
   await expect(account).toHaveCount(0);
   await trigger.click();
   await expect(account.getByLabel('当前密码', { exact: true })).toHaveValue('');
-  await page.getByRole('button', { name: '实例列表', exact: true }).click();
-  await expect(page.getByRole('table', { name: '实例统计', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '账号列表', exact: true }).click();
+  await expect(page.getByRole('table', { name: '账号统计', exact: true })).toBeVisible();
   assert.equal(fonts.length, 0, 'Account navigation must not reload any font');
   page.off('request', requested);
 }

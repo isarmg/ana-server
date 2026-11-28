@@ -1,6 +1,6 @@
 #![deny(unsafe_code)]
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
-compile_error!("xssi supports only x86_64-unknown-linux-gnu");
+compile_error!("ana-server-installer supports only x86_64-unknown-linux-gnu");
 #[cfg(test)]
 mod contract_tests;
 mod contracts;

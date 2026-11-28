@@ -663,7 +663,7 @@ pub(crate) async fn revoke_instance(
             .fetch_optional(&mut *transaction)
             .await?;
     let Some((account_id, status)) = row else {
-        return Err(AppError::not_found("instance not found"));
+        return Err(AppError::not_found("device not found"));
     };
     if status == "revoked" {
         return Ok(StatusCode::NO_CONTENT);
@@ -691,7 +691,7 @@ pub(crate) async fn remove_instance(
             .fetch_optional(&mut *transaction)
             .await?;
     let Some((account_id, status)) = row else {
-        return Err(AppError::not_found("instance not found"));
+        return Err(AppError::not_found("device not found"));
     };
     if status != "revoked" {
         return Err(AppError::conflict("revoke the device before deleting it"));
@@ -699,7 +699,7 @@ pub(crate) async fn remove_instance(
     let references: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM assets WHERE device_id=?) + (SELECT COUNT(*) FROM uploads WHERE device_id=?) + (SELECT COUNT(*) FROM albums WHERE device_id=?) + (SELECT COUNT(*) FROM api_keys WHERE device_id=? AND revoked_at IS NULL)")
         .bind(id).bind(id).bind(id).bind(id).fetch_one(&mut *transaction).await?;
     if references != 0 {
-        return Err(AppError::conflict("instance still owns backup records"));
+        return Err(AppError::conflict("device still owns backup records"));
     }
     write_instance_audit(&mut transaction, account_id, id, "device.instance.delete").await?;
     sqlx::query("DELETE FROM devices WHERE id=?")

@@ -114,12 +114,12 @@ class PackageBoundaryTests(unittest.TestCase):
             self.assertFalse((parent/"private").exists())
 
     def test_build_children_do_not_receive_signing_authority(self):
-        secrets={"XSSI_SIGNING_KEY":"/private/fixture-signing.pem",
-                 "XSSI_SIGNING_KEY_PEM":"fixture-private-pem",
-                 "XSSI_PACKAGE_SIGNING_KEY":"fixture-package-pem",
+        secrets={"ANA_SERVER_SIGNING_KEY":"/private/fixture-signing.pem",
+                 "UPGRADE_PRIVATE_KEY":"fixture-private-pem",
+                 "SOURCE_REPOSITORY_TOKEN":"fixture-source-token",
                  "PACKAGE_SIGNING_KEY":"fixture-step-pem",
-                 "RELEASE_SIGNING_KEY_PEM":"fixture-release-pem",
-                 "XSSC_SIGNING_KEY_PEM":"fixture-upgrader-pem"}
+                 "RELEASE_PASSWORD":"fixture-password",
+                 "CI_SECRET":"fixture-secret"}
         trust={"HTTPS_PROXY":"http://fixture-proxy.invalid",
                "SSL_CERT_FILE":"/fixture/trust.pem",
                "REQUESTS_CA_BUNDLE":"/fixture/requests.pem",
@@ -142,10 +142,10 @@ class PackageBoundaryTests(unittest.TestCase):
             binary.write_bytes(reviewed)
             product, version, revision = candidate.PRODUCT, "1.0.1", "a" * 40
             identity = {"product": product, "version": version, "source_revision": revision, "target": candidate.TARGET}
-            receipt = {"format": "xssi-web-build-receipt-v1",
+            receipt = {"format": "ana-server-web-build-receipt-v1",
                        "binary_sha256": hashlib.sha256(reviewed).hexdigest(),
                        "identity": identity.copy()}
-            path = Path(str(binary) + ".xssi-web-build.json")
+            path = Path(str(binary) + ".web-build.json")
             path.write_text(json.dumps(receipt))
             materials = {name: b"{}" for name in (
                 f"{product}-schema.json", f"{product}-state-contract.json",

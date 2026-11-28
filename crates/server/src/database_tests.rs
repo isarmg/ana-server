@@ -695,7 +695,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
             json_request(
                 Method::POST,
                 "/api/v1/admin/users",
-                json!({"username": "disposable", "password": PASSWORD, "display_name": "Disposable Instance"}),
+                json!({"username": "disposable", "password": PASSWORD, "display_name": "Disposable Account"}),
                 None,
                 Some((&admin_cookie, &admin_csrf)),
             ),
@@ -722,7 +722,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
             format!("/api/v1/admin/users/{disposable_account_id}"),
             json!({
                 "username": disposable_username,
-                "display_name": "Disposable Instance",
+                "display_name": "Disposable Account",
                 "storage_path": format!("{storage_path}/nested"),
                 "quota_bytes": 1
             }),
@@ -753,7 +753,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounts")
                 .fetch_one(&pool)
                 .await
-                .expect("instance lifecycle account count"),
+                .expect("account count after device changes"),
             expected_accounts
         );
     }
@@ -768,7 +768,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         ),
         StatusCode::UNAUTHORIZED,
     ).await;
-    let bootstrap = json_body(
+    let login = json_body(
         send(
             &app,
             json_request(
@@ -788,10 +788,10 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         .await,
     )
     .await;
-    assert_eq!(bootstrap["account_id"], account_id.to_string());
-    let bearer = bootstrap["bearer_token"]
+    assert_eq!(login["account_id"], account_id.to_string());
+    let bearer = login["bearer_token"]
         .as_str()
-        .expect("bootstrap bearer token")
+        .expect("login bearer token")
         .to_owned();
     sqlx::query("UPDATE devices SET last_seen_at = '2000-01-01 00:00:00'")
         .execute(&pool)
@@ -1382,7 +1382,7 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
             .unwrap();
     assert!(revoked_at.is_some());
 
-    let bootstrap = json_body(
+    let login = json_body(
         send(
             &app,
             json_request(
@@ -1397,7 +1397,7 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
         .await,
     )
     .await;
-    let new_token = bootstrap["bearer_token"].as_str().unwrap();
+    let new_token = login["bearer_token"].as_str().unwrap();
     get_json(&app, "/v1/devices", new_token).await;
     send(
         &app,

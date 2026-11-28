@@ -341,7 +341,7 @@ pub fn Pagination<T: PageCursors + Clone + Send + Sync + 'static>(
     data: RwSignal<Option<T>>,
     cursor: RwSignal<String>,
     revision: RwSignal<u64>,
-    #[prop(default=t("实例分页","Instance pages"))] label: String,
+    #[prop(default=t("账号分页","Account pages"))] label: String,
 ) -> impl IntoView {
     View::new(
         xcss_web::html::nav()
@@ -524,10 +524,10 @@ pub fn PageNav(selected: Signal<String>, #[prop(default = true)] logs: bool) -> 
                         .child(
                             #[allow(unused_braces)]
                             {
-                                IntoRender::into_render({ move || t("实例", "Instances") })
+                                IntoRender::into_render({ move || t("账号", "Accounts") })
                             },
                         )
-                        .href("#instances"),
+                        .href("#accounts"),
                     xcss_web::html::a()
                         .child(
                             #[allow(unused_braces)]
@@ -544,7 +544,7 @@ pub fn PageNav(selected: Signal<String>, #[prop(default = true)] logs: bool) -> 
                 .class("xcss-actions")
                 .aria_label(
                     ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move || {
-                        t("实例导航", "Instance navigation")
+                        t("账号导航", "Account navigation")
                     }),
                 ),
         )
@@ -567,7 +567,7 @@ pub fn PageNav(selected: Signal<String>, #[prop(default = true)] logs: bool) -> 
                                         #[allow(unused_braces)]
                                         {
                                             IntoRender::into_render({
-                                                move || t("实例列表", "Instance list")
+                                                move || t("账号列表", "Account list")
                                             })
                                         },
                                     )
@@ -582,7 +582,7 @@ pub fn PageNav(selected: Signal<String>, #[prop(default = true)] logs: bool) -> 
                                             },
                                         ),
                                     )
-                                    .on(xcss_web::ev::click, move |_| navigate("instances")),
+                                    .on(xcss_web::ev::click, move |_| navigate("accounts")),
                                 xcss_web::html::button()
                                     .child(
                                         #[allow(unused_braces)]

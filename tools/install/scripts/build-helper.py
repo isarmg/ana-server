@@ -47,8 +47,8 @@ def packages(lock):
 def build_environment():
     environment={key:value for key,value in os.environ.items()
                  if not any(part in key.upper() for part in ('TOKEN','PASSWORD','SECRET','SIGNING','PRIVATE_KEY'))}
-    for variable in ('XSSI_BUILD_METADATA_DIR','XSSI_BUILD_RECEIPT_DIR','XSSI_BUILD_SOURCE_REVISION',
-                     'XSSI_IDENTITY_FILE','XSSI_SCHEMA_FILE',
+    for variable in ('ANA_SERVER_BUILD_METADATA_DIR','ANA_SERVER_BUILD_RECEIPT_DIR','ANA_SERVER_BUILD_SOURCE_REVISION',
+                     'ANA_SERVER_IDENTITY_FILE','ANA_SERVER_SCHEMA_FILE',
                      'SQLITE3_LIB_DIR','SQLITE3_INCLUDE_DIR','LIBSQLITE3_SYS_USE_PKG_CONFIG',
                      'SQLCIPHER_LIB_DIR','SQLCIPHER_INCLUDE_DIR'):
         environment.pop(variable,None)
@@ -159,7 +159,7 @@ def build(args):
     contract=package.loads(package.bytes_regular(args.stage/'share/contracts/install.json'))
     if contract.get('contract_version')!=1 or contract.get('identity')!=identity:
         raise ValueError('generated current definitions differ from product release identity')
-    with tempfile.TemporaryDirectory(prefix='xssi-helper-build-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='ana-server-installer-build-') as temporary:
         private=Path(temporary);snapshot=private/'product';snapshot.mkdir()
         archive=private/'source.tar'
         with archive.open('wb') as output:
@@ -194,7 +194,7 @@ def build(args):
         (args.stage/'share').mkdir(parents=True,exist_ok=True)
         shutil.copyfile(helper/'Cargo.lock',args.stage/'share/setup-Cargo.lock')
         local_sources=[(helper,revision)]
-        sbom.inventory(helper,helper/'Cargo.toml','xssi',None,environment,args.stage,'setup',local_sources)
+        sbom.inventory(helper,helper/'Cargo.toml','ana-server-installer',None,environment,args.stage,'setup',local_sources)
         product_environment=build_environment()
         sbom.vendor(snapshot,product_environment)
         product_environment['CARGO_HOME']=str(isolated_cargo)
@@ -206,7 +206,7 @@ def build(args):
         native=[sqlite_receipt.record(helper,args.stage,'setup','libexec/setup'),sqlite_receipt.record(snapshot,args.stage,'server',f'bin/{args.product}')]
         sqlite_receipt.merge(args.stage,native,[(args.stage/'share/setup-sbom.cdx.json','libexec/setup'),(args.stage/'share/server-sbom.cdx.json',f'bin/{args.product}')])
         licenses=args.stage/'share/licenses';licenses.mkdir(exist_ok=True)
-        shutil.copyfile(ROOT/'LICENSE-APACHE',licenses/'XSSI-LICENSE-APACHE')
+        shutil.copyfile(ROOT/'LICENSE-APACHE',licenses/'ANA-SERVER-INSTALLER-LICENSE-APACHE')
         if (git(source,'rev-parse','HEAD')!=revision or git(source,'status','--porcelain','--untracked-files=all')
             or source_digest(ROOT)!=tool_digest):
             raise ValueError('tool source changed during the source-bound release build')

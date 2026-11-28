@@ -19,7 +19,6 @@ export async function checkWebLanguage(page, { routes, names = [] }) {
     const text = await page.locator("body").innerText();
     const authored = names.reduce((value, name) => value.replaceAll(name, ""), text);
     assert.doesNotMatch(authored, /\p{Script=Han}/u, "English page must not contain untranslated Chinese UI text");
-    assert.doesNotMatch(authored, /authorization code|pairing code/i, "Instance credentials must be called passwords");
     const attributes = await page.locator("[aria-label], [title], [placeholder]").evaluateAll(nodes => nodes.flatMap(node => ["aria-label", "title", "placeholder"].map(name => node.getAttribute(name) || "")).join("\n"));
     assert.doesNotMatch(names.reduce((value, name) => value.replaceAll(name, ""), attributes), /\p{Script=Han}/u);
     const fits = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);

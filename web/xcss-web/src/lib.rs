@@ -29,7 +29,7 @@ pub fn start() {
                         .landing(
                             #[allow(unused_braces)]
                             {
-                                "#instances"
+                                "#accounts"
                             },
                         )
                         .children({
@@ -291,7 +291,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
             .child(
                 #[allow(unused_braces)]
                 {
-                    IntoRender::into_render({ t("备份实例列表", "Backup instance list") })
+                    IntoRender::into_render({ t("备份账号列表", "Backup account list") })
                 },
             )
             .class("xcss-visually-hidden"),
@@ -340,8 +340,8 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                         #[allow(unused_braces)]
                         {
                             t(
-                                "操作未能确认，请刷新实例列表核对。",
-                                "The operation could not be confirmed. Refresh and check the instance list.",
+                                "操作未能确认，请刷新账号列表核对。",
+                                "The operation could not be confirmed. Refresh and check the account list.",
                             )
                         },
                     )
@@ -489,7 +489,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                                         .class("xcss-table xcss-statistics-table")
                                         .aria_label(
                                             ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
-                                                t("实例统计", "Instance statistics"),
+                                                t("账号统计", "Account statistics"),
                                             ),
                                         )
                                 },
@@ -518,7 +518,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                                                                 {
                                                                     IntoRender::into_render({
                                                                         [
-                                                                            t("实例", "Instance"),
+                                                                            t("账号", "Account"),
                                                                             t("设备状态", "Device status"),
                                                                             t("在线状态", "Online status"),
                                                                             t("操作系统/架构", "Operating system / architecture"),
@@ -575,7 +575,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                                     })
                                 },
                             )
-                            .class("xcss-instance-link")
+                            .class("ana-account-link")
                             .href(
                                 ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
                                     format!("#details/{}", enc(& u.id.clone())),
@@ -752,7 +752,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                                         .class("xcss-table")
                                         .aria_label(
                                             ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
-                                                t("实例列表", "Instance list"),
+                                                t("账号列表", "Account list"),
                                             ),
                                         )
                                 },
@@ -763,7 +763,7 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                 .class("xcss-content-stack")
                 .aria_label(
                     ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
-                        t("实例", "Instances"),
+                        t("账号", "Accounts"),
                     ),
                 ),
         ))
@@ -980,7 +980,7 @@ fn UserDetails(
                                     #[allow(unused_braces)]
                                     {
                                         IntoRender::into_render({
-                                            t("实例名称", "Instance name")
+                                            t("账号名称", "Account name")
                                         })
                                     },
                                 ),
@@ -998,7 +998,7 @@ fn UserDetails(
                                     #[allow(unused_braces)]
                                     {
                                         IntoRender::into_render({
-                                            t("实例 ID", "Instance ID")
+                                            t("设备 ID", "Device ID")
                                         })
                                     },
                                 ),
@@ -1156,7 +1156,7 @@ fn UserDetails(
                             #[allow(unused_braces)]
                             {
                                 IntoRender::into_render({
-                                    t("实例设置", "Instance settings")
+                                    t("账号设置", "Account settings")
                                 })
                             },
                         ),
@@ -1177,8 +1177,8 @@ fn UserDetails(
                                                 #[allow(unused_braces)]
                                                 {
                                                     t(
-                                                        "未能保存备份实例，请检查名称、路径和配额后重试。",
-                                                        "Unable to save the backup instance. Check the name, path, and quota, then retry.",
+                                                        "未能保存备份账号，请检查名称、路径和配额后重试。",
+                                                        "Unable to save the backup account. Check the name, path, and quota, then retry.",
                                                     )
                                                 },
                                             )
@@ -1190,7 +1190,7 @@ fn UserDetails(
                             xcss_web::html::label()
                                 .child((
                                     IntoRender::into_render({
-                                        t("实例名称", "Instance name")
+                                        t("账号名称", "Account name")
                                     }),
                                     xcss_web::html::input()
                                         .class("xcss-input")
@@ -1289,7 +1289,7 @@ fn UserDetails(
                             ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move ||
                             {
                                 format!(
-                                    "{}{}", t("编辑备份实例 ", "Edit backup instance "),
+                                    "{}{}", t("编辑备份账号 ", "Edit backup account "),
                                     user.with(| u | u.display_name.clone())
                                 )
                             }),
@@ -1335,7 +1335,7 @@ fn UserDetails(
                                             saved_quota.set((raw, v.quota_bytes));
                                             data.set(Some(v));
                                             xcss_web::components::notify(
-                                                t("实例设置已保存", "Instance settings saved"),
+                                                t("账号设置已保存", "Account settings saved"),
                                             );
                                         },
                                     );
@@ -1346,7 +1346,7 @@ fn UserDetails(
                 .class("media-card xcss-content-panel")
                 .aria_label(
                     ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
-                        t("实例设置", "Instance settings"),
+                        t("账号设置", "Account settings"),
                     ),
                 ),
             IntoRender::into_render({
@@ -1380,8 +1380,8 @@ fn UserDetails(
                     {
                         if permanent {
                             t(
-                                "永久删除这条终态且没有备份数据的实例信息。",
-                                "Permanently delete this terminal instance entry when it owns no backup data.",
+                                "永久删除这台已撤销且没有备份数据的设备记录。",
+                                "Permanently delete the record for this revoked device if it has no backup data.",
                             )
                         } else {
                             t(
@@ -1396,12 +1396,12 @@ fn UserDetails(
                     {
                         if permanent {
                             t(
-                                "删除未能确认，请刷新核对实例状态。",
-                                "Deletion could not be confirmed. Refresh and check the instance state.",
+                                "删除未能确认，请刷新核对设备状态。",
+                                "Deletion could not be confirmed. Refresh and check the device status.",
                             )
                         } else {
                             t(
-                                "撤销未能确认，可重试同一操作或刷新核对状态；重试不会永久删除实例。",
+                                "撤销未能确认，可重试同一操作或刷新核对状态；重试不会永久删除设备。",
                                 "Revocation could not be confirmed. Retry this action or refresh and check the device status.",
                             )
                         }
@@ -1522,9 +1522,9 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                                 IntoRender::into_render({
                                     move || {
                                         format!(
-                                            "{}{}", t("实例：", "Instance: "), instance.get().map(| i
-                                            | text(& i, "name")).unwrap_or(t("全部实例",
-                                            "All instances"))
+                                            "{}{}", t("设备：", "Device: "), instance.get().map(| i
+                                            | text(& i, "name")).unwrap_or(t("全部设备",
+                                            "All devices"))
                                         )
                                     }
                                 })
@@ -1553,7 +1553,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
             #[allow(unused_braces)]
             {
                 IntoRender::into_render({
-                    t("全部实例", "All instances")
+                    t("全部设备", "All devices")
                 })
             },
         )
@@ -1825,8 +1825,8 @@ fn action_label(v: &str) -> String {
         "account.create" => t("创建账号", "Create account"),
         "account.password.set" => t("重设密码", "Reset password"),
         "account.login" => t("设备登录", "Device sign-in"),
-        "device.instance.delete" => t("删除实例", "Delete instance"),
-        "device.instance.revoke" => t("撤销实例", "Revoke instance"),
+        "device.instance.delete" => t("删除设备", "Delete device"),
+        "device.instance.revoke" => t("撤销设备", "Revoke device"),
         "upload.commit" => t("完成上传", "Complete upload"),
         "upload.superseded" => t("上传已被替代", "Upload superseded"),
         "asset.update" => t("更新媒体", "Update media"),

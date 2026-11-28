@@ -1,6 +1,6 @@
 # React 到 xcss-web 迁移维护说明
 
-这次迁移涵盖 `xcos`、`xczs`、`xocs`、`xscs`、`xsos` 和当时名为 `xszs` 的产品界面，以及公共 `xcss` 浏览器组件。迁移期间各后端继续使用 Axum，并保留当时的 API、数据库、认证和静态资源发布方式。`xszs` 的现名为 `ana-server`。
+这次迁移涵盖 `xcos`、`xczs`、`xocs`、`xscs`、`xsos` 和 `ana-server` 的产品界面，以及公共 `xcss` 浏览器组件。迁移期间各后端继续使用 Axum，并保留当时的 API、数据库、认证和静态资源发布方式。项目名称按现名展示。
 
 2026-10-17，后续 Rust 原生改写已合并到八个相关仓库的 `main`：六个产品使用 xcss 统一分发的精简 xcss-web CSR、普通 Rust 函数式视图及 Rust 生产前端构建；xssi 主分支包含相应前端来源与发布校验支持。本次合并不包含正式发行或线上部署。当前实现与验收见[集成式 CSR 与 Rust 视图](rust-native-csr.md)及[验证记录](rust-native-validation.md)。
 
@@ -96,7 +96,7 @@ Rust 原生契约、wasm32 严格 Clippy、后端格式与严格 Clippy，以及
 | `xocs` | 3,023,038 | 903,172 |
 | `xscs` | 712,553 | 221,700 |
 | `xsos` | 1,036,557 | 319,304 |
-| `xszs` | 800,972 | 257,162 |
+| `ana-server` | 800,972 | 257,162 |
 
 ## 构建产物清理
 
