@@ -12,7 +12,7 @@ use crate::{
     storage::{CommitKeys, ObjectState},
     upload_records::{
         BlobCandidate, SUPERSEDED_REASON, ensure_quota, is_superseded, load_blob_candidate,
-        quota_exceeded, upsert_resource,
+        publish_asset_metadata, quota_exceeded, upsert_resource,
     },
 };
 
@@ -561,6 +561,13 @@ async fn commit_metadata(
     if updated.rows_affected() != 1 {
         return Err(AppError::conflict("upload commit changed concurrently"));
     }
+    publish_asset_metadata(
+        &mut transaction,
+        ready.upload_id,
+        ready.asset_id,
+        ready.request,
+    )
+    .await?;
     transaction.commit().await?;
     Ok(MetadataResult::Committed(CommitOutcome {
         resource_id,

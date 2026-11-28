@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Build the runtime and assemble a checksummed package with the repository-owned installer."""
 from __future__ import annotations
+import hashlib
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,6 +62,37 @@ def private_source_checkout(destination:Path,revision:str)->Path:
     verify_source_checkout(destination,revision)
     return destination
 
+def publish_package(delivery: Path, archive: Path, checksum: Path) -> None:
+    checksum_contents = (delivery / "SHA256SUMS").read_text(encoding="ascii")
+    expected = re.fullmatch(r"([0-9a-f]{64})  " + re.escape(archive.name) + r"\n", checksum_contents)
+    if expected is None:
+        raise ValueError("package checksum does not describe the staged release")
+
+    digest = hashlib.sha256()
+    created_archive = False
+    created_checksum = False
+    try:
+        with (delivery / archive.name).open("rb") as source, archive.open("xb") as destination:
+            created_archive = True
+            while chunk := source.read(1024 * 1024):
+                digest.update(chunk)
+                destination.write(chunk)
+            if digest.hexdigest() != expected[1]:
+                raise ValueError("staged release bytes do not match the package checksum")
+            destination.flush()
+            os.fsync(destination.fileno())
+        with checksum.open("x") as destination:
+            created_checksum = True
+            destination.write(checksum_contents)
+            destination.flush()
+            os.fsync(destination.fileno())
+    except BaseException:
+        if created_archive:
+            archive.unlink(missing_ok=True)
+        if created_checksum:
+            checksum.unlink(missing_ok=True)
+        raise
+
 def main()->None:
     if len(sys.argv) not in (2, 3):
         raise SystemExit(f"usage: {Path(__file__).name} /absolute/output-directory [RELEASE_TAG]")
@@ -99,24 +130,7 @@ def main()->None:
         run([sys.executable,"-I","-B",str(installer/"scripts/package-installed-candidate.py"),str(source),
              str(target/TARGET/"release"/PRODUCT),str(metadata),str(delivery)],cwd=source,env=env)
         verify_source_checkout(SOURCE,revision)
-        staged_archive=delivery/archive.name
-        checksum_contents=(delivery/"SHA256SUMS").read_text(encoding="ascii")
-        if re.fullmatch(r"[0-9a-f]{64}  "+re.escape(archive.name)+r"\n",checksum_contents) is None:
-            raise ValueError("package checksum does not describe the staged release")
-        # Exclusive output avoids silently replacing already published bytes.
-        created_archive=False
-        created_checksum=False
-        try:
-            with archive.open("xb") as destination,staged_archive.open("rb") as source:
-                created_archive=True
-                shutil.copyfileobj(source,destination);destination.flush();os.fsync(destination.fileno())
-            with checksum.open("x") as destination:
-                created_checksum=True
-                destination.write(checksum_contents);destination.flush();os.fsync(destination.fileno())
-        except BaseException:
-            if created_archive:archive.unlink(missing_ok=True)
-            if created_checksum:checksum.unlink(missing_ok=True)
-            raise
+        publish_package(delivery, archive, checksum)
     print(archive)
     print(checksum)
 

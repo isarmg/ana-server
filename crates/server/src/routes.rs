@@ -38,7 +38,7 @@ use crate::{
     upload_commit,
     upload_records::{
         BlobCandidate, SUPERSEDED_REASON, ensure_quota, is_superseded, load_blob_candidate,
-        missing_parts, upsert_resource,
+        missing_parts, publish_asset_metadata, upsert_resource,
     },
 };
 
@@ -347,7 +347,7 @@ async fn create_upload(
                 "deduplicated blob changed during verification",
             ));
         }
-        let asset_id = upsert_asset(&mut transaction, &auth, &request).await?;
+        let asset_id = reserve_asset(&mut transaction, &auth, &request).await?;
         let resource_id = upsert_resource(&mut transaction, asset_id, blob_id, &request).await?;
         // Deduplication is a completed backup too. Record it in the same ordered
         // receipt ledger as uploaded resources so an older in-flight upload
@@ -377,6 +377,7 @@ async fn create_upload(
         .bind(resource_id)
         .execute(&mut *transaction)
         .await?;
+        publish_asset_metadata(&mut transaction, receipt_id, asset_id, &request).await?;
         audit::record_change(
             &mut transaction,
             auth.account_id,
@@ -402,7 +403,7 @@ async fn create_upload(
         }));
     }
 
-    let asset_id = upsert_asset(&mut transaction, &auth, &request).await?;
+    let asset_id = reserve_asset(&mut transaction, &auth, &request).await?;
 
     ensure_quota(
         &mut *transaction,
@@ -531,11 +532,24 @@ async fn replay_upload_operation(
     }
 }
 
-async fn upsert_asset(
+async fn reserve_asset(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     auth: &AuthContext,
     request: &CreateUploadRequest,
 ) -> Result<Uuid, AppError> {
+    // A pending upload needs an asset ID for its receipt, but it must not
+    // modify a visible asset before its resource and sync event commit.
+    if let Some(id) = sqlx::query_scalar(
+        "SELECT id FROM assets WHERE account_id = ? AND device_id = ? AND source_asset_id = ?",
+    )
+    .bind(auth.account_id)
+    .bind(auth.device_id)
+    .bind(&request.source_asset_id)
+    .fetch_optional(&mut **transaction)
+    .await?
+    {
+        return Ok(id);
+    }
     Ok(sqlx::query_scalar(
         r#"
         INSERT INTO assets(
@@ -543,10 +557,6 @@ async fn upsert_asset(
             created_at, updated_at
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-        ON CONFLICT(account_id, device_id, source_asset_id) DO UPDATE SET
-            media_kind = excluded.media_kind,
-            source_created_at_ms = excluded.source_created_at_ms,
-            updated_at = datetime('now')
         RETURNING id
         "#,
     )

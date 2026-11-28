@@ -193,6 +193,7 @@ pub struct LogPage {
     pub date: String,
     #[serde(default, deserialize_with = "present_string")]
     pub end_date: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     instance_id: Option<String>,
     #[serde(deserialize_with = "object_list::<_, LogEntry, 50>")]
     pub logs: Vec<LogEntry>,
@@ -270,6 +271,9 @@ mod tests {
         let mut invalid_date = value.clone();
         invalid_date["date"] = json!("2023-02-30");
         assert!(decode::<LogPage>(invalid_date, "/api/v1/admin/logs").is_err());
+        let mut missing_scope = value.clone();
+        missing_scope.as_object_mut().unwrap().remove("instance_id");
+        assert!(decode::<LogPage>(missing_scope, "/api/v1/admin/logs").is_err());
         let mut missing_cursor = value;
         missing_cursor
             .as_object_mut()

@@ -1947,6 +1947,20 @@ async fn pending_uploads_are_hidden_and_identical_resources_on_distinct_assets_d
         StatusCode::NOT_FOUND,
     )
     .await;
+    let sync_head = get_json(&app, "/v1/sync/head", token).await;
+    send(
+        &app,
+        json_request(
+            Method::PATCH,
+            format!("/v1/assets/{pending_asset}"),
+            json!({"favorite": true}),
+            Some(token),
+            None,
+        ),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(get_json(&app, "/v1/sync/head", token).await, sync_head);
     let album = json_body(
         send(
             &app,
@@ -1954,7 +1968,7 @@ async fn pending_uploads_are_hidden_and_identical_resources_on_distinct_assets_d
                 Method::POST,
                 "/v1/albums",
                 json!({"source_album_id":"camera","name":"Camera",
-                    "source_asset_ids":["first","second"],"replace_members":true}),
+                    "source_asset_ids":["first","second","second","missing"],"replace_members":true}),
                 Some(token),
                 None,
             ),
@@ -1994,6 +2008,7 @@ async fn pending_uploads_are_hidden_and_identical_resources_on_distinct_assets_d
         completed_assets.push(completed["asset_id"].as_str().unwrap().to_owned());
         let timeline = get_json(&app, "/v1/timeline", token).await;
         assert_eq!(timeline["items"].as_array().unwrap().len(), index + 1);
+        assert_eq!(timeline["items"][0]["favorite"], false);
         assert_eq!(
             get_json(&app, "/v1/albums", token).await[0]["asset_count"],
             index + 1
@@ -3241,17 +3256,28 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
             .as_ref(),
         bytes
     );
+    sqlx::query("UPDATE devices SET last_seen_at=NULL WHERE id=?")
+        .bind(device)
+        .execute(&pool)
+        .await
+        .unwrap();
     let mut request = authorized_request(Method::HEAD, &path, "token-gallery", Body::empty());
     request
         .headers_mut()
         .insert(header::IF_NONE_MATCH, etag.clone());
     send(&app, request, StatusCode::NOT_MODIFIED).await;
-    let head_response = send(
-        &app,
-        authorized_request(Method::HEAD, &path, "token-gallery", Body::empty()),
-        StatusCode::OK,
-    )
-    .await;
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT last_seen_at IS NOT NULL FROM devices WHERE id=?")
+            .bind(device)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
+    let mut head = authorized_request(Method::HEAD, &path, "token-gallery", Body::empty());
+    head.headers_mut()
+        .insert(header::RANGE, "bytes=2-5".parse().unwrap());
+    let head_response = send(&app, head, StatusCode::OK).await;
+    assert!(!head_response.headers().contains_key(header::CONTENT_RANGE));
     assert_eq!(
         head_response.headers()[header::CONTENT_LENGTH]
             .to_str()
@@ -3325,6 +3351,10 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
     )
     .await;
     let derived_etag = response.headers()[header::ETAG].clone();
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, max-age=0, must-revalidate"
+    );
     let preview = image::load_from_memory(
         &to_bytes(response.into_body(), 8 * 1024 * 1024)
             .await
@@ -3336,7 +3366,13 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
         authorized_request(Method::GET, &preview_path, "token-gallery", Body::empty());
     conditional
         .headers_mut()
-        .insert(header::IF_NONE_MATCH, derived_etag);
+        .insert(header::IF_NONE_MATCH, "\"stale\"".parse().unwrap());
+    conditional.headers_mut().append(
+        header::IF_NONE_MATCH,
+        format!("W/{}", derived_etag.to_str().unwrap())
+            .parse()
+            .unwrap(),
+    );
     send(&app, conditional, StatusCode::NOT_MODIFIED).await;
     send(
         &app,

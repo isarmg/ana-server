@@ -1,6 +1,6 @@
 use axum::{
     extract::{Request, State},
-    http::header::AUTHORIZATION,
+    http::{StatusCode, header::AUTHORIZATION},
     middleware::Next,
     response::Response,
 };
@@ -35,10 +35,10 @@ pub async fn require_auth(
         .ok_or_else(AppError::unauthorized)?;
     let token_hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     let observed_at = Instant::now();
-    let credential: Option<(Uuid, Uuid, Uuid, bool, Option<i64>)> = sqlx::query_as(
+    let credential: Option<(Uuid, Uuid, Uuid, bool, i64)> = sqlx::query_as(
         r#"
         SELECT d.account_id, d.id, d.id, 0 AS is_api_key,
-               MAX(0, unixepoch(d.last_seen_at) + 300 - unixepoch('now'))
+               COALESCE(MAX(0, unixepoch(d.last_seen_at) + 300 - unixepoch('now')), 0)
         FROM devices d
         WHERE d.token_hash = ?1 AND d.status = 'active'
         UNION ALL
@@ -73,11 +73,11 @@ pub async fn require_auth(
         duration_ms = started.elapsed().as_millis() as u64);
     // Skip the SQLite writer for fresh usage. The one-second margin covers the
     // subsecond portion of the whole-second timestamp returned by SQLite.
-    let usage_is_due = usage_delay.is_some_and(|seconds| {
-        u64::try_from(seconds)
-            .is_ok_and(|seconds| observed_at.elapsed().as_secs().saturating_add(1) >= seconds)
-    });
-    if response.status().is_success() && usage_is_due {
+    let usage_is_due = u64::try_from(usage_delay)
+        .is_ok_and(|seconds| observed_at.elapsed().as_secs().saturating_add(1) >= seconds);
+    let request_succeeded =
+        response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED;
+    if request_succeeded && usage_is_due {
         let update = if is_api_key {
             sqlx::query(
                 "UPDATE api_keys SET last_used_at = datetime('now') \
@@ -88,7 +88,7 @@ pub async fn require_auth(
             sqlx::query(
                 "UPDATE devices SET last_seen_at = datetime('now') \
                  WHERE id = ? AND token_hash = ? AND status = 'active' \
-                   AND last_seen_at <= datetime('now', '-300 seconds')",
+                   AND (last_seen_at IS NULL OR last_seen_at <= datetime('now', '-300 seconds'))",
             )
         };
         if let Err(error) = update

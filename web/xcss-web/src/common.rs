@@ -83,7 +83,10 @@ pub(crate) fn resource<T: AdminReply + Clone + Send + Sync + 'static>(
             if !signal.aborted() {
                 match result {
                     Ok(reply) => data.set(Some(reply)),
-                    Err(failure) => error.set(Some(failure)),
+                    Err(failure) => {
+                        data.set(None);
+                        error.set(Some(failure));
+                    }
                 }
             }
         });
@@ -258,11 +261,44 @@ pub fn Failure(
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct PageCursor {
+    token: RwSignal<Option<(u64, String)>>,
+    revision: RwSignal<u64>,
+}
+
+impl PageCursor {
+    pub fn new(revision: RwSignal<u64>) -> Self {
+        Self {
+            token: RwSignal::new(None),
+            revision,
+        }
+    }
+
+    pub fn current(self) -> Option<String> {
+        let revision = self.revision.get();
+        self.token.with(|token| {
+            token
+                .as_ref()
+                .filter(|(selected_at, _)| *selected_at == revision)
+                .map(|(_, cursor)| cursor.clone())
+        })
+    }
+
+    pub fn reset(self) {
+        self.token.set(None);
+    }
+
+    fn select(self, cursor: String) {
+        self.token
+            .set(Some((self.revision.get_untracked(), cursor)));
+    }
+}
+
 #[component]
 pub fn Pagination<T: Paged + Clone + Send + Sync + 'static>(
     data: RwSignal<Option<T>>,
-    cursor: RwSignal<String>,
-    revision: RwSignal<u64>,
+    cursor: PageCursor,
     #[prop(default=t("账号分页","Account pages"))] label: String,
 ) -> impl IntoView {
     View::new(
@@ -278,13 +314,10 @@ pub fn Pagination<T: Paged + Clone + Send + Sync + 'static>(
                     .class("xcss-button")
                     .disabled(
                         ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move || {
-                            cursor.get().is_empty()
+                            cursor.current().is_none()
                         }),
                     )
-                    .on(xcss_web::ev::click, move |_| {
-                        cursor.set(String::new());
-                        revision.update(|v| *v += 1);
-                    }),
+                    .on(xcss_web::ev::click, move |_| cursor.reset()),
                 xcss_web::html::button()
                     .child(
                         #[allow(unused_braces)]
@@ -306,7 +339,7 @@ pub fn Pagination<T: Paged + Clone + Send + Sync + 'static>(
                             v.as_ref()
                                 .and_then(|page| page.cursors().previous_cursor.clone())
                         }) {
-                            cursor.set(c)
+                            cursor.select(c);
                         }
                     }),
                 xcss_web::html::button()
@@ -330,7 +363,7 @@ pub fn Pagination<T: Paged + Clone + Send + Sync + 'static>(
                             v.as_ref()
                                 .and_then(|page| page.cursors().next_cursor.clone())
                         }) {
-                            cursor.set(c)
+                            cursor.select(c);
                         }
                     }),
             ))
@@ -442,42 +475,16 @@ pub fn HeaderActions(
     })
 }
 #[component]
-pub fn PageNav(selected: Signal<String>, #[prop(default = true)] logs: bool) -> impl IntoView {
-    let location = route();
-    if !logs {
-        return View::new(
-            xcss_web::html::nav()
-                .child((
-                    xcss_web::html::a()
-                        .child(
-                            #[allow(unused_braces)]
-                            {
-                                IntoRender::into_render({ move || t("账号", "Accounts") })
-                            },
-                        )
-                        .href("#accounts"),
-                    xcss_web::html::a()
-                        .child(
-                            #[allow(unused_braces)]
-                            {
-                                IntoRender::into_render({ move || t("详细信息", "Details") })
-                            },
-                        )
-                        .href(
-                            ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
-                                move || format!("#details/{}", enc(&selected.get())),
-                            ),
-                        ),
-                ))
-                .class("xcss-actions")
-                .aria_label(
-                    ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(move || {
-                        t("账号导航", "Account navigation")
-                    }),
-                ),
-        )
-        .into_any();
-    }
+pub fn PageNav(location: RwSignal<String>, selected: Signal<String>) -> impl IntoView {
+    let section = move || {
+        location.with(|path| match path.split('/').next().unwrap_or_default() {
+            "details" if path.contains('/') => "details",
+            "logs" => "logs",
+            "account" if path == "account" => "account",
+            "new-account" if path == "new-account" => "new-account",
+            _ => "accounts",
+        })
+    };
     View::new({
         #[allow(unreachable_code)]
         #[allow(unused_mut)]
@@ -502,12 +509,7 @@ pub fn PageNav(selected: Signal<String>, #[prop(default = true)] logs: bool) -> 
                                     .class("xcss-button")
                                     .aria_pressed(
                                         ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
-                                            move || {
-                                                (!location.get().starts_with("details")
-                                                    && !location.get().starts_with("logs")
-                                                    && !matches!(location.get().as_str(), "account" | "new-account"))
-                                                    .to_string()
-                                            },
+                                            move || (section() == "accounts").to_string(),
                                         ),
                                     )
                                     .on(xcss_web::ev::click, move |_| navigate("accounts")),
@@ -523,9 +525,7 @@ pub fn PageNav(selected: Signal<String>, #[prop(default = true)] logs: bool) -> 
                                     .class("xcss-button")
                                     .aria_pressed(
                                         ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
-                                            move || {
-                                                location.get().starts_with("details").to_string()
-                                            },
+                                            move || (section() == "details").to_string(),
                                         ),
                                     )
                                     .disabled(
@@ -549,10 +549,15 @@ pub fn PageNav(selected: Signal<String>, #[prop(default = true)] logs: bool) -> 
                                     .class("xcss-button")
                                     .aria_pressed(
                                         ::xcss_web::prelude::IntoAttributeValue::into_attribute_value(
-                                            move || location.get().starts_with("logs").to_string(),
+                                            move || (section() == "logs").to_string(),
                                         ),
                                     )
                                     .on(xcss_web::ev::click, move |_| {
+                                        if location.with_untracked(|path| {
+                                            path == "logs" || path.starts_with("logs/")
+                                        }) {
+                                            return;
+                                        }
                                         navigate(&if selected.get_untracked().is_empty() {
                                             "logs".into()
                                         } else {
@@ -688,76 +693,45 @@ pub fn Confirm(
     })
 }
 pub fn date_parts(date: &str) -> [String; 3] {
-    let p: Vec<_> = date.split('-').collect();
+    let mut parts = date.split('-');
+    let unpad = |part: Option<&str>| {
+        part.and_then(|value| value.parse::<u32>().ok())
+            .map(|value| value.to_string())
+            .unwrap_or_default()
+    };
     [
-        p.first().unwrap_or(&"").to_string(),
-        p.get(1)
-            .and_then(|v| v.parse::<u32>().ok())
-            .map(|v| v.to_string())
-            .unwrap_or_default(),
-        p.get(2)
-            .and_then(|v| v.parse::<u32>().ok())
-            .map(|v| v.to_string())
-            .unwrap_or_default(),
+        parts.next().unwrap_or_default().to_owned(),
+        unpad(parts.next()),
+        unpad(parts.next()),
     ]
 }
-pub fn date_validate(p: &[String; 3]) -> Result<String, usize> {
-    for (i, part) in p.iter().enumerate() {
-        if part.is_empty()
-            || part.len() > (if i == 0 { 4 } else { 2 })
-            || !part.bytes().all(|b| b.is_ascii_digit())
+pub fn date_validate(parts: &[String]) -> Result<String, [bool; 3]> {
+    let number = |part: &str, width, max| {
+        if part.len() > width || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        part.parse::<u32>()
+            .ok()
+            .filter(|value| (1..=max).contains(value))
+    };
+    let year = number(&parts[0], 4, 9999);
+    let month = number(&parts[1], 2, 12);
+    let max_day = match (year, month) {
+        (Some(year), Some(2))
+            if year.is_multiple_of(4)
+                && (!year.is_multiple_of(100) || year.is_multiple_of(400)) =>
         {
-            return Err(i);
+            29
         }
-    }
-    let year = p[0]
-        .parse::<u32>()
-        .ok()
-        .filter(|v| *v >= 1 && *v <= 9999)
-        .ok_or(0usize)?;
-    let month = p[1]
-        .parse::<u32>()
-        .ok()
-        .filter(|v| *v >= 1 && *v <= 12)
-        .ok_or(1usize)?;
-    let max = match month {
-        2 => {
-            if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
-                29
-            } else {
-                28
-            }
-        }
-        4 | 6 | 9 | 11 => 30,
+        (Some(_), Some(2)) => 28,
+        (Some(_), Some(4 | 6 | 9 | 11)) => 30,
         _ => 31,
     };
-    let day = p[2]
-        .parse::<u32>()
-        .ok()
-        .filter(|v| *v >= 1 && *v <= max)
-        .ok_or(2usize)?;
-    Ok(format!("{year:04}-{month:02}-{day:02}"))
-}
-pub fn date_errors(p: &[String; 3]) -> [bool; 3] {
-    let digits = |i: usize, max| {
-        !p[i].is_empty() && p[i].len() <= max && p[i].bytes().all(|b| b.is_ascii_digit())
-    };
-    let year = p[0].parse::<u32>().unwrap_or(0);
-    let month = p[1].parse::<u32>().unwrap_or(0);
-    let day = p[2].parse::<u32>().unwrap_or(0);
-    let year_bad = !digits(0, 4) || !(1..=9999).contains(&year);
-    let month_bad = !digits(1, 2) || !(1..=12).contains(&month);
-    let max = if year_bad || month_bad {
-        31
-    } else {
-        match month {
-            2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-            2 => 28,
-            4 | 6 | 9 | 11 => 30,
-            _ => 31,
-        }
-    };
-    [year_bad, month_bad, !digits(2, 2) || day < 1 || day > max]
+    let day = number(&parts[2], 2, max_day);
+    match (year, month, day) {
+        (Some(year), Some(month), Some(day)) => Ok(format!("{year:04}-{month:02}-{day:02}")),
+        _ => Err([year.is_none(), month.is_none(), day.is_none()]),
+    }
 }
 #[component]
 pub fn DateRange(
@@ -770,32 +744,41 @@ pub fn DateRange(
     let editing = RwSignal::new(false);
     Effect::new(move |_| {
         let (start, end) = value.get();
-        let s = date_parts(&start);
-        let e = date_parts(&end);
+        let [start_year, start_month, start_day] = date_parts(&start);
+        let [end_year, end_month, end_day] = date_parts(&end);
         draft.set([
-            s[0].clone(),
-            s[1].clone(),
-            s[2].clone(),
-            e[0].clone(),
-            e[1].clone(),
-            e[2].clone(),
+            start_year,
+            start_month,
+            start_day,
+            end_year,
+            end_month,
+            end_day,
         ]);
         editing.set(false);
     });
     let validation = move || {
-        let d = draft.get();
-        let start = [d[0].clone(), d[1].clone(), d[2].clone()];
-        let end = [d[3].clone(), d[4].clone(), d[5].clone()];
-        let s = date_validate(&start);
-        let e = date_validate(&end);
-        let a = date_errors(&start);
-        let b = date_errors(&end);
-        let mut bad = [a[0], a[1], a[2], b[0], b[1], b[2]];
-        let reversed = matches!((&s, &e), (Ok(s), Ok(e)) if s > e);
-        if reversed {
-            bad = [true; 6];
-        }
-        (s, e, bad, reversed)
+        draft.with(|parts| {
+            let (start, end) = parts.split_at(3);
+            let start = date_validate(start);
+            let end = date_validate(end);
+            let [start_year, start_month, start_day] =
+                start.as_ref().err().copied().unwrap_or_default();
+            let [end_year, end_month, end_day] = end.as_ref().err().copied().unwrap_or_default();
+            let reversed = matches!((&start, &end), (Ok(start), Ok(end)) if start > end);
+            let bad = if reversed {
+                [true; 6]
+            } else {
+                [
+                    start_year,
+                    start_month,
+                    start_day,
+                    end_year,
+                    end_month,
+                    end_day,
+                ]
+            };
+            (start, end, bad, reversed)
+        })
     };
     Effect::new(move |_| valid.set(!validation().2.into_iter().any(|bad| bad)));
     View::new(
@@ -911,9 +894,8 @@ pub fn DateRange(
                         if ev.key() == "Enter" && !ev.is_composing() {
                             ev.prevent_default();
                             editing.set(true);
-                            let (s, e, bad, _) = validation();
-                            if !bad.into_iter().any(|b| b) {
-                                apply.run((s.unwrap(), e.unwrap()));
+                            if let (Ok(start), Ok(end), _, false) = validation() {
+                                apply.run((start, end));
                             }
                         }
                     },

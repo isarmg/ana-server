@@ -10,7 +10,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor};
 use std::collections::HashMap;
 use uuid::Uuid;
 use xcss::server_cli::{ContractJson, ContractPath, ContractQuery};
@@ -264,10 +264,9 @@ pub async fn update_asset(
         Some(asset_id),
     )
     .await?;
+    let asset = load_asset_summary(&mut transaction, auth.account_id, asset_id).await?;
     transaction.commit().await?;
-    Ok(Json(
-        load_asset_summary(&state.pool, auth.account_id, asset_id).await?,
-    ))
+    Ok(Json(asset))
 }
 
 pub async fn get_asset(
@@ -275,9 +274,10 @@ pub async fn get_asset(
     Extension(auth): Extension<AuthContext>,
     ContractPath(asset_id): ContractPath<Uuid>,
 ) -> Result<Json<AssetSummary>, AppError> {
-    Ok(Json(
-        load_asset_summary(&state.pool, auth.account_id, asset_id).await?,
-    ))
+    let mut transaction = state.pool.begin().await?;
+    let asset = load_asset_summary(&mut transaction, auth.account_id, asset_id).await?;
+    transaction.commit().await?;
+    Ok(Json(asset))
 }
 
 pub async fn trash_asset(
@@ -510,6 +510,14 @@ pub async fn list_albums(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<Vec<AlbumRecord>>, AppError> {
+    Ok(Json(load_albums(&state.pool, auth.account_id, None).await?))
+}
+
+async fn load_albums<'e>(
+    executor: impl SqliteExecutor<'e>,
+    account_id: Uuid,
+    album_id: Option<Uuid>,
+) -> Result<Vec<AlbumRecord>, AppError> {
     let rows = sqlx::query(
         r#"
         SELECT a.id, a.source_album_id, a.name,
@@ -519,14 +527,15 @@ pub async fn list_albums(
         LEFT JOIN assets visible ON visible.id = aa.asset_id
           AND visible.deleted_at IS NULL
           AND EXISTS (SELECT 1 FROM resources r WHERE r.asset_id = visible.id)
-        WHERE a.account_id = ?
-        GROUP BY a.id ORDER BY a.updated_at DESC
+        WHERE a.account_id = ?1 AND (?2 IS NULL OR a.id = ?2)
+        GROUP BY a.id ORDER BY a.updated_at DESC, a.id
         "#,
     )
-    .bind(auth.account_id)
-    .fetch_all(&state.pool)
+    .bind(account_id)
+    .bind(album_id)
+    .fetch_all(executor)
     .await?;
-    Ok(Json(rows.into_iter().map(album_from_row).collect()))
+    Ok(rows.into_iter().map(album_from_row).collect())
 }
 
 pub async fn sync_album(
@@ -566,27 +575,23 @@ pub async fn sync_album(
             .execute(&mut *transaction)
             .await?;
     }
-    for source_asset_id in &request.source_asset_ids {
-        let asset_id: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM assets \
-             WHERE account_id = ? AND device_id = ? AND source_asset_id = ?",
+    if !request.source_asset_ids.is_empty() {
+        sqlx::query(
+            r#"
+            INSERT INTO album_assets(album_id, asset_id, added_at)
+            SELECT ?, a.id, datetime('now')
+            FROM json_each(?) AS member
+            CROSS JOIN assets a
+            WHERE a.account_id = ? AND a.device_id = ? AND a.source_asset_id = member.value
+            ON CONFLICT(album_id, asset_id) DO NOTHING
+            "#,
         )
+        .bind(album_id)
+        .bind(serde_json::to_string(&request.source_asset_ids)?)
         .bind(auth.account_id)
         .bind(auth.device_id)
-        .bind(source_asset_id)
-        .fetch_optional(&mut *transaction)
+        .execute(&mut *transaction)
         .await?;
-        if let Some(asset_id) = asset_id {
-            sqlx::query(
-                "INSERT INTO album_assets(album_id, asset_id, added_at) \
-                 VALUES(?, ?, datetime('now')) \
-                 ON CONFLICT(album_id, asset_id) DO NOTHING",
-            )
-            .bind(album_id)
-            .bind(asset_id)
-            .execute(&mut *transaction)
-            .await?;
-        }
     }
     audit::record_change(
         &mut transaction,
@@ -604,24 +609,12 @@ pub async fn sync_album(
         Some(album_id),
     )
     .await?;
+    let album = load_albums(&mut *transaction, auth.account_id, Some(album_id))
+        .await?
+        .pop()
+        .ok_or_else(|| AppError::not_found("album not found"))?;
     transaction.commit().await?;
-    let row = sqlx::query(
-        r#"
-        SELECT a.id, a.source_album_id, a.name,
-               COUNT(visible.id) AS asset_count,
-               (CAST(strftime('%s', a.updated_at) AS INTEGER) * 1000) AS updated_at_ms
-        FROM albums a LEFT JOIN album_assets aa ON aa.album_id = a.id
-        LEFT JOIN assets visible ON visible.id = aa.asset_id
-          AND visible.deleted_at IS NULL
-          AND EXISTS (SELECT 1 FROM resources r WHERE r.asset_id = visible.id)
-        WHERE a.id = ? AND a.account_id = ? GROUP BY a.id
-        "#,
-    )
-    .bind(album_id)
-    .bind(auth.account_id)
-    .fetch_one(&state.pool)
-    .await?;
-    Ok(Json(album_from_row(row)))
+    Ok(Json(album))
 }
 
 pub async fn list_tags(
@@ -948,18 +941,15 @@ pub async fn duplicate_groups(
     Ok(Json(groups))
 }
 
-pub(crate) async fn load_asset_summary(
-    pool: &SqlitePool,
+async fn load_asset_summary(
+    connection: &mut SqliteConnection,
     account_id: Uuid,
     asset_id: Uuid,
 ) -> Result<AssetSummary, AppError> {
-    let mut tx = pool.begin().await?;
-    let value = load_asset_summaries(&mut tx, account_id, &[asset_id])
+    load_asset_summaries(connection, account_id, &[asset_id])
         .await?
         .pop()
-        .ok_or_else(|| AppError::not_found("asset not found"))?;
-    tx.commit().await?;
-    Ok(value)
+        .ok_or_else(|| AppError::not_found("asset not found"))
 }
 
 /// A page always needs three bulk reads, regardless of asset count; callers hold a read snapshot.

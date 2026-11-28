@@ -125,6 +125,78 @@ fn operation_manifest(bytes: &[u8]) -> Value {
                  {"index":1,"size":bytes.len()-midpoint,"blake3":blake3::hash(&bytes[midpoint..]).to_hex().to_string()}]})
 }
 
+#[tokio::test]
+async fn upload_metadata_becomes_visible_with_its_commit() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (_, device) = seed_account(&pool, "blobs/metadata-order", "metadata-order").await;
+    let token = "metadata-order-token";
+    operation_token(&pool, device, token).await;
+    let app = test_router(state.clone()).await;
+
+    operation_upload(&app, Uuid::new_v4(), b"original bytes", token).await;
+    let before = get_json(&app, "/v1/timeline", token).await;
+    let sync_head = get_json(&app, "/v1/sync/head", token).await;
+    let replacement = Uuid::new_v4();
+    let bytes = b"replacement bytes";
+    let mut manifest = operation_manifest(bytes);
+    manifest["media_kind"] = json!("video");
+    manifest["source_created_at_ms"] = json!(2);
+    send(
+        &app,
+        operation_request(replacement, manifest.clone(), token),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(get_json(&app, "/v1/timeline", token).await, before);
+    assert_eq!(get_json(&app, "/v1/sync/head", token).await, sync_head);
+
+    let midpoint = bytes.len() / 2;
+    operation_part(&app, replacement, 0, &bytes[..midpoint], token).await;
+    operation_part(&app, replacement, 1, &bytes[midpoint..], token).await;
+    operation_complete(&app, replacement, token).await;
+    let after = get_json(&app, "/v1/timeline", token).await;
+    assert_eq!(after["items"][0]["media_kind"], "video");
+    assert_eq!(after["items"][0]["source_created_at_ms"], 2);
+    assert_ne!(get_json(&app, "/v1/sync/head", token).await, sync_head);
+
+    let older_pending = Uuid::new_v4();
+    let older_bytes = b"older pending bytes";
+    let mut older_manifest = operation_manifest(older_bytes);
+    older_manifest["source_resource_id"] = json!("older");
+    send(
+        &app,
+        operation_request(older_pending, older_manifest, token),
+        StatusCode::OK,
+    )
+    .await;
+
+    // A newer deduplicated resource publishes metadata before the older upload finishes.
+    manifest["source_resource_id"] = json!("secondary");
+    manifest["source_created_at_ms"] = json!(3);
+    let deduplicated = json_body(
+        send(
+            &app,
+            operation_request(Uuid::new_v4(), manifest, token),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(deduplicated["disposition"], "complete");
+    let midpoint = older_bytes.len() / 2;
+    operation_part(&app, older_pending, 0, &older_bytes[..midpoint], token).await;
+    operation_part(&app, older_pending, 1, &older_bytes[midpoint..], token).await;
+    operation_complete(&app, older_pending, token).await;
+    let after = get_json(&app, "/v1/timeline", token).await;
+    assert_eq!(after["items"][0]["media_kind"], "video");
+    assert_eq!(after["items"][0]["source_created_at_ms"], 3);
+    assert_eq!(after["items"][0]["resources"].as_array().unwrap().len(), 3);
+
+    drop(app);
+    close_test_state(state, pool).await;
+}
+
 async fn operation_token(pool: &SqlitePool, device: Uuid, token: &str) {
     sqlx::query("UPDATE devices SET token_hash=? WHERE id=?")
         .bind(sha2::Sha256::digest(token.as_bytes()).to_vec())

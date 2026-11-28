@@ -100,6 +100,35 @@ pub(crate) fn quota_exceeded() -> AppError {
     )
 }
 
+pub(crate) async fn publish_asset_metadata(
+    transaction: &mut Transaction<'_, Sqlite>,
+    upload_id: Uuid,
+    asset_id: Uuid,
+    request: &CreateUploadRequest,
+) -> Result<(), AppError> {
+    // Related resources may finish out of order. The newest committed receipt
+    // supplies shared asset metadata, including when an older resource arrives later.
+    sqlx::query(
+        r#"
+        UPDATE assets
+        SET media_kind = ?1, source_created_at_ms = ?2, updated_at = datetime('now')
+        WHERE id = ?3 AND NOT EXISTS (
+            SELECT 1 FROM uploads newer JOIN uploads current ON current.id = ?4
+            WHERE newer.account_id = current.account_id AND newer.device_id = current.device_id
+              AND newer.asset_id = current.asset_id AND newer.rowid > current.rowid
+              AND newer.commit_state = 'committed'
+        )
+        "#,
+    )
+    .bind(request.media_kind.as_str())
+    .bind(request.source_created_at_ms)
+    .bind(asset_id)
+    .bind(upload_id)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn upsert_resource(
     transaction: &mut Transaction<'_, Sqlite>,
     asset_id: Uuid,

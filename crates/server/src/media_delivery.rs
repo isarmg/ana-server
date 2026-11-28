@@ -1,15 +1,71 @@
 use crate::{auth::AuthContext, error::AppError, routes::AppState};
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::{Extension, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use sqlx::Row;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use xcss::server_cli::ContractPath;
+
+#[derive(sqlx::FromRow)]
+struct MediaObject {
+    account_path: String,
+    storage_path: String,
+    stored_size: i64,
+    content_blake3: String,
+    mime_type: String,
+}
+
+async fn load_object(
+    state: &AppState,
+    account_id: Uuid,
+    resource_id: Uuid,
+) -> Result<MediaObject, AppError> {
+    sqlx::query_as(
+        r#"
+        SELECT ac.storage_path AS account_path, b.storage_path, b.stored_size,
+               b.content_blake3, r.mime_type
+        FROM resources r
+        JOIN assets a ON a.id = r.asset_id
+        JOIN accounts ac ON ac.id = a.account_id
+        JOIN blobs b ON b.id = r.blob_id
+        WHERE r.id = ? AND a.account_id = ?
+        "#,
+    )
+    .bind(resource_id)
+    .bind(account_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("resource not found"))
+}
+
+fn matches_if_none_match(headers: &HeaderMap, etag: &str) -> bool {
+    headers.get_all(header::IF_NONE_MATCH).iter().any(|value| {
+        value.to_str().is_ok_and(|value| {
+            value.split(',').any(|candidate| {
+                let candidate = candidate.trim();
+                candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
+            })
+        })
+    })
+}
+
+fn set_cache_headers(response: &mut Response, etag: &str) -> Result<(), AppError> {
+    let headers = response.headers_mut();
+    headers.insert(
+        header::ETAG,
+        HeaderValue::from_str(etag).map_err(|_| AppError::conflict("invalid media hash"))?,
+    );
+    // A resource ID and its preview URL survive replacement of the original.
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=0, must-revalidate"),
+    );
+    Ok(())
+}
 
 fn range(value: &str, size: u64) -> Result<(u64, u64), ()> {
     let value = value.strip_prefix("bytes=").ok_or(())?;
@@ -41,36 +97,34 @@ pub async fn content(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     ContractPath(id): ContractPath<Uuid>,
+    method: Method,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let row=sqlx::query("SELECT ac.storage_path AS account_path,b.storage_path,b.stored_size,b.content_blake3,r.mime_type
-        FROM resources r JOIN assets a ON a.id=r.asset_id JOIN accounts ac ON ac.id=a.account_id JOIN blobs b ON b.id=r.blob_id
-        WHERE r.id=? AND a.account_id=?").bind(id).bind(auth.account_id).fetch_optional(&state.pool).await?
-        .ok_or_else(||AppError::not_found("resource not found"))?;
+    let object = load_object(&state, auth.account_id, id).await?;
     let mut file = state
         .storage
-        .open_blob(row.get("account_path"), row.get("storage_path"))
+        .open_blob(&object.account_path, &object.storage_path)
         .await?;
     let size = file.metadata().await?.len();
-    if size != row.get::<i64, _>("stored_size") as u64 {
+    if u64::try_from(object.stored_size).ok() != Some(size) {
         return Err(AppError::conflict("stored resource size mismatch"));
     }
-    let etag = format!("\"{}\"", row.get::<String, _>("content_blake3"));
-    let mut response = if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(',')
-                .any(|part| part.trim() == "*" || part.trim().trim_start_matches("W/") == etag)
-        }) {
+    let etag = format!("\"{}\"", object.content_blake3);
+    let mut response = if matches_if_none_match(&headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let requested = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-        let honor = headers
-            .get(header::IF_RANGE)
-            .is_none_or(|v| v.to_str().ok() == Some(etag.as_str()));
+        let honor = method == Method::GET
+            && headers
+                .get(header::IF_RANGE)
+                .is_none_or(|v| v.to_str().ok() == Some(etag.as_str()));
         let selected = if honor {
-            requested.map(|v| range(v, size))
+            let mut requested = headers.get_all(header::RANGE).iter();
+            requested.next().map(|value| {
+                if requested.next().is_some() {
+                    return Err(());
+                }
+                range(value.to_str().map_err(|_| ())?, size)
+            })
         } else {
             None
         };
@@ -106,20 +160,13 @@ pub async fn content(
             }
         }
     };
-    response.headers_mut().insert(
-        header::ETAG,
-        HeaderValue::from_str(&etag).map_err(|_| AppError::conflict("invalid content hash"))?,
-    );
+    set_cache_headers(&mut response, &etag)?;
     response
         .headers_mut()
         .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=0, must-revalidate"),
-    );
-    response.headers_mut().insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_str(&row.get::<String, _>("mime_type"))
+        HeaderValue::from_str(&object.mime_type)
             .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
     );
     response.headers_mut().insert(
@@ -133,7 +180,7 @@ static PREVIEW_WORK: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>>
     std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
 struct CachedPreview {
     key: String,
-    bytes: Vec<u8>,
+    bytes: Bytes,
 }
 static PREVIEWS: std::sync::Mutex<Vec<CachedPreview>> = std::sync::Mutex::new(Vec::new());
 
@@ -167,11 +214,8 @@ pub async fn preview(
     ContractPath(id): ContractPath<Uuid>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let row=sqlx::query("SELECT ac.storage_path AS account_path,b.storage_path,b.content_blake3,r.mime_type
-        FROM resources r JOIN assets a ON a.id=r.asset_id JOIN accounts ac ON ac.id=a.account_id JOIN blobs b ON b.id=r.blob_id
-        WHERE r.id=? AND a.account_id=?").bind(id).bind(auth.account_id).fetch_optional(&state.pool).await?
-        .ok_or_else(||AppError::not_found("resource not found"))?;
-    if !row.get::<String, _>("mime_type").starts_with("image/") {
+    let object = load_object(&state, auth.account_id, id).await?;
+    if !object.mime_type.starts_with("image/") {
         return Err(AppError::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "preview requires an image",
@@ -179,15 +223,10 @@ pub async fn preview(
     }
     let key = format!(
         "{}:{}:preview1600-v1",
-        auth.account_id,
-        row.get::<String, _>("content_blake3")
+        auth.account_id, object.content_blake3
     );
     let etag = format!("\"{key}\"");
-    let mut response = if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        == Some(&etag)
-    {
+    let mut response = if matches_if_none_match(&headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let permit = PREVIEW_WORK
@@ -204,11 +243,11 @@ pub async fn preview(
         } else {
             let file = state
                 .storage
-                .open_blob(row.get("account_path"), row.get("storage_path"))
+                .open_blob(&object.account_path, &object.storage_path)
                 .await?
                 .into_std()
                 .await;
-            let bytes = run_preview_worker(permit, move || -> Result<Vec<u8>, String> {
+            let bytes = run_preview_worker(permit, move || -> Result<Bytes, String> {
                 use image::ImageDecoder;
                 let mut reader = image::ImageReader::new(std::io::BufReader::new(file))
                     .with_guessed_format()
@@ -228,7 +267,7 @@ pub async fn preview(
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
                     .encode_image(&small)
                     .map_err(|e| e.to_string())?;
-                Ok(bytes)
+                Ok(Bytes::from(bytes))
             })
             .await?;
             let mut cache = PREVIEWS.lock().unwrap_or_else(|p| p.into_inner());
@@ -243,14 +282,7 @@ pub async fn preview(
         };
         ([(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response()
     };
-    response.headers_mut().insert(
-        header::ETAG,
-        HeaderValue::from_str(&etag).map_err(|_| AppError::conflict("invalid preview hash"))?,
-    );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=86400"),
-    );
+    set_cache_headers(&mut response, &etag)?;
     Ok(response)
 }
 

@@ -81,6 +81,7 @@ try {
       const page = await context.newPage(), errors = [], mutations = [];
       const logQueries = [], overviewQueries = [], detailQueries = [];
       let users = [backupUser()], failCreate = true, failDelete = true, oversizeNextLog = false;
+      let failOverview = false;
       const expectedQuotaUpdates = [123456789, 107374182];
       let holdQuotaResponse = false, releaseQuotaResponse;
       let loseRevokeResponse = false;
@@ -94,6 +95,13 @@ try {
         }
         if (path === "/api/v1/admin/overview") {
           const cursor = new URL(request.url()).searchParams.get("cursor"); overviewQueries.push(cursor);
+          if (failOverview) {
+            failOverview = false;
+            return route.fulfill({
+              status: 503,
+              json: {code:"platform.unavailable", message:"Unavailable", retryable:true},
+            });
+          }
           const fold = value => value.replace(/[A-Z]/g, letter => letter.toLowerCase());
           const compare = (left, right) => {
             for (const [a,b] of [[fold(left.display_name),fold(right.display_name)], [left.display_name,right.display_name], [left.id,right.id]]) {
@@ -129,6 +137,12 @@ try {
           const scope = params.get("instance_id") ?? "all";
           const cursor = params.get("cursor");
           logQueries.push(date);
+          if (cursor !== null && date === null && startDate === null) {
+            return route.fulfill({
+              status: 400,
+              json: {code:"platform.bad_request", message:"cursor requires an explicit date range", retryable:false},
+            });
+          }
           assert.ok(date === null || date === serverDate || date === previousDate);
           assert.ok(scope === "all" || scope === instanceId || users.some(user => user.instances.some(instance => instance.id === scope)));
           const actualDate = date ?? startDate ?? serverDate;
@@ -230,6 +244,13 @@ try {
       await expect(page.getByRole("complementary")).toHaveCount(0);
       assert.deepEqual((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations, []);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const globalRefresh = page.getByRole("group", { name: "全局操作" }).getByRole("button", { name: "刷新", exact: true });
+      failOverview = true;
+      await globalRefresh.click();
+      await expect(page.getByText("备份数据暂不可用，请重试。")).toBeVisible();
+      await expect(accountTable.getByRole("link", { name: "验收备份账户" })).toHaveCount(0);
+      await globalRefresh.click();
+      await expect(accountTable.getByRole("link", { name: "验收备份账户" })).toBeVisible();
 
       await openAccountForm(page);
       await page.getByRole("button", { name: "创建账号", exact: true }).click();
@@ -320,7 +341,10 @@ try {
         await expect(logRows).toHaveCount(index === 4 ? 25 : 50);
         await expect(logRows.first()).toContainText(`fixture.audit.${224 - index * 50}`);
         actions.push(...await logRows.locator("td:nth-child(2)").allTextContents());
-        if (index < 4) await page.getByRole("button", {name: "下一页", exact: true}).click();
+        if (index < 4) {
+          await page.getByRole("button", {name: "下一页", exact: true}).click();
+          await expect.poll(() => logQueries.at(-1)).toBe(serverDate);
+        }
       }
       assert.equal(actions.length, 225); assert.equal(new Set(actions).size, 225, "same-time pages must have no duplicate or missing events");
       await expect(page.getByText("fixture.audit.0", {exact:true})).toBeVisible();
@@ -328,6 +352,11 @@ try {
       await page.getByRole("button", {name:"上一页", exact:true}).click();
       await expect(logRows.first()).toContainText("fixture.audit.74");
       await expect(logRows).toHaveCount(50);
+      await globalRefresh.click();
+      await expect(logRows.first()).toContainText("fixture.audit.224");
+      assert.equal(logQueries.at(-1), null, "refresh resets the cursor and resolves the current UTC date");
+      await page.getByRole("button", {name:"下一页", exact:true}).click();
+      await expect(logRows.first()).toContainText("fixture.audit.174");
       await page.getByRole("button", {name:"首页", exact:true}).click();
       await expect(logRows.first()).toContainText("fixture.audit.224");
       await expect(page.getByRole("button", {name:"上一页", exact:true})).toBeDisabled();
@@ -352,6 +381,17 @@ try {
       await expect(page.getByRole("region", { name: "备份日志", exact: true })).toContainText("请输入有效的年月日。");
       await expect(page.getByRole("button", { name: "刷新日志", exact: true })).toBeDisabled();
       await expect(page.getByRole("region", { name: "备份日志", exact: true }).getByRole("alert")).toHaveCount(1);
+      const secondInstance = instance({id:"018f1f4b-7a5d-7b5f-8d31-000000000002", name:"备用设备"});
+      createdAccount.instances.push(secondInstance);
+      createdAccount.device_count = 2;
+      await page.goto(`http://127.0.0.1:${address.port}/admin/#details/${createdAccount.id}`);
+      await page.getByRole("link", { name: "设备日志: 备用设备", exact: true }).click();
+      await expect(page.getByText("设备：备用设备", {exact:true})).toBeVisible();
+      await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(0);
+      await page.getByRole("button", {name:"日志", exact:true}).click();
+      assert.equal(new URL(page.url()).hash, `#logs/${createdAccount.id}/${secondInstance.id}`);
+      createdAccount.instances.pop();
+      createdAccount.device_count = 1;
       await page.goto(`http://127.0.0.1:${address.port}/admin/#details/018f1f4b-7a5d-7b5f-8d31-123456789abe`);
       await expect(page.getByRole("button", { name: "详细信息", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(page.getByRole("form", { name: "编辑备份账号 新账号", exact: true })).toBeVisible();

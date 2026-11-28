@@ -102,6 +102,32 @@ class PackageBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Cargo version"):
                 module.release_version(source, revision, "v1.2.4")
 
+    def test_release_output_matches_the_staged_digest_and_survives_a_retry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            delivery = output / "delivery"
+            delivery.mkdir()
+            archive = output / "ana-server.tar.gz"
+            checksum = output / "ana-server.tar.gz.sha256"
+            content = b"staged package"
+            checksum_text = f"{hashlib.sha256(content).hexdigest()}  {archive.name}\n"
+            (delivery / "SHA256SUMS").write_text(checksum_text)
+            with self.assertRaises(FileNotFoundError):
+                module.publish_package(delivery, archive, checksum)
+            self.assertFalse(archive.exists())
+
+            staged = delivery / archive.name
+            staged.write_bytes(b"incomplete package")
+            with self.assertRaisesRegex(ValueError, "bytes do not match"):
+                module.publish_package(delivery, archive, checksum)
+            self.assertFalse(archive.exists())
+            self.assertFalse(checksum.exists())
+
+            staged.write_bytes(content)
+            module.publish_package(delivery, archive, checksum)
+            self.assertEqual(archive.read_bytes(), content)
+            self.assertEqual(checksum.read_text(), checksum_text)
+
     def test_private_build_rejects_committed_links_before_checkout(self):
         with tempfile.TemporaryDirectory() as temporary:
             parent=Path(temporary);source,_=self.create_source(parent)

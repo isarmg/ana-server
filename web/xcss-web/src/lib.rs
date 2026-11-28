@@ -64,6 +64,16 @@ fn device_status(v: &str) -> String {
         _ => t("未知", "Unknown"),
     }
 }
+
+fn route_id(path: &str, index: usize) -> Option<String> {
+    path.split('/').nth(index).map(|id| {
+        js_sys::decode_uri_component(id)
+            .ok()
+            .and_then(|id| id.as_string())
+            .unwrap_or_default()
+    })
+}
+
 #[component]
 fn Application() -> impl IntoView {
     let location = route();
@@ -75,13 +85,7 @@ fn Application() -> impl IntoView {
         if current == "account" {
             return;
         }
-        let selected = current
-            .split('/')
-            .nth(1)
-            .and_then(|v| js_sys::decode_uri_component(v).ok())
-            .and_then(|v| v.as_string())
-            .unwrap_or_default();
-        selected_state.set(selected);
+        selected_state.set(route_id(&current, 1).unwrap_or_default());
     });
     let selected = Signal::derive(move || selected_state.get());
     let create = Callback::new(move |()| navigate("new-account"));
@@ -129,6 +133,7 @@ fn Application() -> impl IntoView {
                         &PageNav,
                         {
                             let mut props = component_props_builder(&PageNav)
+                                .location(location)
                                 .selected(
                                     #[allow(unused_braces)]
                                     {
@@ -165,7 +170,7 @@ fn Application() -> impl IntoView {
                             .into_any()
                         } else if p == "new-account" {
                             account_settings::create_account(revision).into_any()
-                        } else if p.starts_with("logs") {
+                        } else if p == "logs" || p.starts_with("logs/") {
                             View::new({
                                 #[allow(unreachable_code)]
                                 #[allow(unused_mut)]
@@ -182,9 +187,10 @@ fn Application() -> impl IntoView {
                                             .user_id(
                                                 #[allow(unused_braces)]
                                                 {
-                                                    selected.get()
+                                                    route_id(&p, 1)
                                                 },
                                             )
+                                            .device_id(route_id(&p, 2))
                                             .revision(
                                                 #[allow(unused_braces)]
                                                 {
@@ -214,7 +220,7 @@ fn Application() -> impl IntoView {
                                             .id(
                                                 #[allow(unused_braces)]
                                                 {
-                                                    selected.get()
+                                                    route_id(&p, 1).unwrap_or_default()
                                                 },
                                             )
                                             .revision(
@@ -264,26 +270,15 @@ fn Application() -> impl IntoView {
 }
 #[component]
 fn Overview(revision: RwSignal<u64>) -> impl IntoView {
-    let cursor = RwSignal::new(String::new());
-    let path = Signal::derive(move || {
-        let c = cursor.get();
-        format!(
-            "/api/v1/admin/overview{}",
-            if c.is_empty() {
-                String::new()
-            } else {
-                format!("?cursor={}", enc(&c))
-            }
-        )
+    let cursor = PageCursor::new(revision);
+    let path = Signal::derive(move || match cursor.current() {
+        Some(token) => format!("/api/v1/admin/overview?cursor={}", enc(&token)),
+        None => "/api/v1/admin/overview".into(),
     });
     let (data, error) = resource::<models::Overview>(path, revision);
     let candidate = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let action_error = RwSignal::new(None);
-    Effect::new(move |_| {
-        revision.get();
-        cursor.set(String::new());
-    });
     View::new((
         xcss_web::html::h1()
             .child(
@@ -791,12 +786,6 @@ fn Overview(revision: RwSignal<u64>) -> impl IntoView {
                                 cursor
                             },
                         )
-                        .revision(
-                            #[allow(unused_braces)]
-                            {
-                                revision
-                            },
-                        )
                         .build();
                     props
                 },
@@ -939,7 +928,7 @@ fn UserDetails(
     let initial = user.get_untracked();
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None);
-    let dialog = RwSignal::new(String::new());
+    let dialog = RwSignal::new(None::<(String, bool)>);
     let name = RwSignal::new(initial.display_name.clone());
     let storage = RwSignal::new(initial.storage_path.clone());
     let quota = RwSignal::new((initial.quota_bytes as f64 / 1_073_741_824.).to_string());
@@ -1043,6 +1032,8 @@ fn UserDetails(
                                 .map(move |i| {
                                     let device_id = i.id.clone();
                                     let terminal = i.status == "revoked";
+                                    let logs = format!("#logs/{}/{}", enc(&id.get_value()), enc(&device_id));
+                                    let logs_label = format!("{}: {}", t("设备日志", "Device logs"), i.name);
                                     View::new((
     xcss_web::html::dl()
         .child((
@@ -1126,15 +1117,24 @@ fn UserDetails(
                 ),
         ))
         .class("media-detail-list"),
-        xcss_web::html::button()
+        xcss_web::html::div()
+            .class("xcss-actions")
+            .child((
+                xcss_web::html::a()
+                    .class("xcss-button")
+                    .href(logs)
+                    .aria_label(logs_label)
+                    .child(t("设备日志", "Device logs")),
+                xcss_web::html::button()
                 .child(if terminal { t("删除设备", "Delete device") } else { t("撤销设备", "Revoke device") })
                 .class("xcss-button")
                 .disabled(move || busy.get())
                 .on(xcss_web::ev::click, move |_| {
                     selected_device.set(Some(device_id.clone()));
                     error.set(None);
-                    dialog.set(if terminal { "delete" } else { "revoke" }.into());
+                    dialog.set(Some((device_id.clone(), terminal)));
                 }),
+            )),
 ))
                                 })
                                 .collect_view()
@@ -1347,13 +1347,8 @@ fn UserDetails(
                 ),
             IntoRender::into_render({
                 move || {
-                    (!dialog.get().is_empty())
-                        .then(|| {
-                            let permanent = dialog.get() == "delete";
-                            let target = instance
-                                .get_untracked()
-                                .map(|i| i.id)
-                                .unwrap_or_default();
+                    dialog.get()
+                        .map(|(target, permanent)| {
                             View::new({
     #[allow(unreachable_code)] #[allow(unused_mut)] #[allow(clippy::let_and_return, clippy::let_unit_value, clippy::unit_arg)]
     component_view(
@@ -1407,14 +1402,14 @@ fn UserDetails(
                 .busy(#[allow(unused_braces)] { busy })
                 .close(
                     #[allow(unused_braces)]
-                    { Callback::new(move |()| dialog.set(String::new())) },
+                    { Callback::new(move |()| dialog.set(None)) },
                 )
                 .confirm(
                     #[allow(unused_braces)]
                     {
                         Callback::new(move |()| {
                             let path = format!(
-                                "/api/v1/admin/instances/{target}{}", if permanent { "" } else { "/revoke" }
+                                "/api/v1/admin/instances/{}{}", enc(&target), if permanent { "" } else { "/revoke" }
                             );
                             mutation::<()>(
                                 path,
@@ -1423,7 +1418,7 @@ fn UserDetails(
                                 busy,
                                 error,
                                 move |_| {
-                                    dialog.set(String::new());
+                                    dialog.set(None);
                                     selected_device.set(None);
                                     revision.update(|v| *v += 1);
                                 },
@@ -1445,30 +1440,41 @@ fn UserDetails(
 }
 
 #[component]
-fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
-    let scoped = !user_id.is_empty();
-    let p = if user_id.is_empty() {
-        String::new()
-    } else {
-        format!("/api/v1/admin/users/{}", enc(&user_id))
-    };
+fn Logs(
+    user_id: Option<String>,
+    device_id: Option<String>,
+    revision: RwSignal<u64>,
+) -> impl IntoView {
+    let scoped = user_id.is_some();
+    let p = user_id
+        .map(|id| format!("/api/v1/admin/users/{}", enc(&id)))
+        .unwrap_or_default();
     let (user, user_error) = resource::<User>(Signal::derive(move || p.clone()), revision);
     let range = RwSignal::new((String::new(), String::new()));
     let range_valid = RwSignal::new(false);
     let applied = RwSignal::new((String::new(), String::new()));
-    let cursor = RwSignal::new(String::new());
+    let cursor = PageCursor::new(revision);
     let local = RwSignal::new(0);
     let instance = Signal::derive(move || {
         user.with(|user| {
             user.as_ref()
-                .and_then(|user| user.instances.first())
+                .and_then(|user| match device_id.as_ref() {
+                    Some(id) => user.instances.iter().find(|device| &device.id == id),
+                    None => user.instances.first(),
+                })
                 .cloned()
         })
     });
     let path = Signal::derive(move || {
-        revision.get();
         let mut q = Vec::new();
-        let (s, e) = applied.get();
+        let token = cursor.current();
+        let mut dates = applied.get();
+        if token.is_some() && dates.0.is_empty() {
+            // The initial page can use the server's UTC date. Every cursor is
+            // bound to the date range returned with that page.
+            dates = range.get();
+        }
+        let (s, e) = dates;
         if !s.is_empty() {
             if s == e {
                 q.push(format!("date={}", enc(&s)))
@@ -1476,9 +1482,8 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                 q.push(format!("start_date={}&end_date={}", enc(&s), enc(&e)))
             }
         }
-        let c = cursor.get();
-        if !c.is_empty() {
-            q.push(format!("cursor={}", enc(&c)))
+        if let Some(token) = token {
+            q.push(format!("cursor={}", enc(&token)))
         }
         if scoped {
             let Some(i) = instance.get() else {
@@ -1507,10 +1512,15 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
         });
         if let Some(initial) = initial
             && applied.get_untracked().0.is_empty()
+            && range.get_untracked() != initial
         {
             range.set(initial);
         }
     });
+    let refresh_logs = move || {
+        cursor.reset();
+        local.update(|v| *v += 1);
+    };
     View::new(
     xcss_web::html::section()
         .child((
@@ -1523,8 +1533,13 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                                 IntoRender::into_render({
                                     move || {
                                         format!(
-                                            "{}{}", t("设备：", "Device: "), instance.get().map(|device| device.name).unwrap_or(t("全部设备",
-                                            "All devices"))
+                                            "{}{}", t("设备：", "Device: "), instance.get().map_or_else(|| {
+                                                if scoped {
+                                                    t("未选择设备", "No device selected")
+                                                } else {
+                                                    t("全部设备", "All devices")
+                                                }
+                                            }, |device| device.name)
                                         )
                                     }
                                 })
@@ -1545,7 +1560,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                             xcss_web::html::div()
                                 .child((
                                     IntoRender::into_render({
-                                        (!user_id.is_empty())
+                                        scoped
                                             .then(|| {
                                                 View::new(
     xcss_web::html::button()
@@ -1578,10 +1593,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                                         )
                                         .on(
                                             xcss_web::ev::click,
-                                            move |_| {
-                                                cursor.set(String::new());
-                                                local.update(|v| *v += 1)
-                                            },
+                                            move |_| refresh_logs(),
                                         ),
                                 ))
                                 .class("xcss-actions"),
@@ -1604,8 +1616,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                                                     Callback::new(move |r: (String, String)| {
                                                         range.set(r.clone());
                                                         applied.set(r);
-                                                        cursor.set(String::new());
-                                                        local.update(|v| *v += 1);
+                                                        refresh_logs();
                                                     })
                                                 },
                                             )
@@ -1648,10 +1659,7 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                             .retry(
                                 #[allow(unused_braces)]
                                 {
-                                    Callback::new(move |()| {
-                                        cursor.set(String::new());
-                                        local.update(|v| *v += 1);
-                                    })
+                                    Callback::new(move |()| refresh_logs())
                                 },
                             )
                             .message(
@@ -1801,7 +1809,6 @@ fn Logs(user_id: String, revision: RwSignal<u64>) -> impl IntoView {
                             )
                             .data(#[allow(unused_braces)] { data })
                             .cursor(#[allow(unused_braces)] { cursor })
-                            .revision(#[allow(unused_braces)] { local })
                             .label(
                                 #[allow(unused_braces)]
                                 { t("日志分页", "Log pages") },
@@ -1859,7 +1866,7 @@ mod tests {
         assert!(date_validate(&["2024".into(), "2".into(), "29".into()]).is_ok());
         assert_eq!(
             date_validate(&["2023".into(), "2".into(), "29".into()]),
-            Err(2)
+            Err([false, false, true])
         );
     }
     #[test]
