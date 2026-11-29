@@ -461,6 +461,42 @@ class PackageBoundaryTests(unittest.TestCase):
                                                       username="admin", password=b"fixture credential\n")
                 phase.assert_called_once_with("initialize-intent")
 
+    def test_installation_accepts_disjoint_writable_paths_and_freezes_configuration(self):
+        install = load_script("install", ROOT / "tools/install/scripts/install.py")
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            root = workspace / "installed"
+            config = root / "config"
+            state = root / "state"
+            media = workspace / "external-media"
+            media_lock = workspace / ".external-media.ana-server.lock"
+            main_config = config / "config.json"
+            report = {"state_paths": [str(state), str(config), str(media)],
+                      "writable_paths": [str(state), str(media), str(media_lock)], "readonly_paths": [str(main_config)],
+                      "business_paths": [str(media)], "private_directories": [str(state)],
+                      "private_files": [str(state / "ana-server.sqlite3")],
+                      "shared_paths": [], "config_write_paths": []}
+            self.assertEqual(install.validate_resource_paths(report, config), {state, media, media_lock})
+
+            for field, value, message in (
+                ("shared_paths", [str(media)], "no shared paths"),
+                ("config_write_paths", [str(main_config)], "no configuration writes"),
+                ("writable_paths", [str(config)], "cannot include configuration"),
+                ("writable_paths", [str(main_config)], "cannot include configuration"),
+                ("writable_paths", [str(media), str(root)], "cannot include configuration"),
+            ):
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, message):
+                    install.validate_resource_paths({**report, field: value}, config)
+
+            config.mkdir(parents=True, mode=0o700)
+            main_config.write_bytes(b"{}")
+            main_config.chmod(0o600)
+            install.freeze_configuration_permissions(root, os.getegid())
+            for path, mode in ((config, 0o750), (main_config, 0o640)):
+                info = path.lstat()
+                self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)),
+                                 (os.geteuid(), os.getegid(), mode))
+
     def test_current_upgrade_archive_extracts_verified_modes_under_private_umask(self):
         upgrade = load_script("upgrade", ROOT / "tools/install/scripts/upgrade.py")
         with tempfile.TemporaryDirectory() as temporary:

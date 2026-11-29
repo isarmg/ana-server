@@ -367,13 +367,9 @@ def verify_empty_private_tree(data, business):
             visit(entry,depth+1)
     if data.exists() or data.is_symlink():visit(data,0)
 
-def declared_config_permissions(root, report, identity):
-    """Freeze generated configuration; runtime writes need an exact declaration."""
+def freeze_configuration_permissions(root, service_gid):
+    """Give the service group read access to administrator-owned configuration."""
     config=root/'config'
-    mutable={Path(value) for value in report['config_write_paths']}
-    for path in mutable:
-        if not path.is_relative_to(config) or path==config:
-            raise ValueError('configuration writes must use a minimum path below config')
     paths=[config]
     for parent,directories,files in os.walk(config,followlinks=False):
         for name in directories+files:
@@ -383,10 +379,9 @@ def declared_config_permissions(root, report, identity):
                 raise ValueError('configuration contains an unsupported resource')
             paths.append(path)
     for path in sorted(paths,key=lambda value:len(value.parts),reverse=True):
-        writable=any(path==selected or path.is_relative_to(selected) for selected in mutable)
         information=path.lstat()
-        os.chown(path,identity[0] if writable else os.geteuid(),identity[1])
-        path.chmod((0o700 if writable else 0o750) if stat.S_ISDIR(information.st_mode) else (0o600 if writable else 0o640))
+        os.chown(path,os.geteuid(),service_gid)
+        path.chmod(0o750 if stat.S_ISDIR(information.st_mode) else 0o640)
 
 def materialize_payload(source, destination, manifest):
     expected={entry['path']:entry for entry in manifest['files']}
@@ -739,6 +734,24 @@ def coordinator_lock(root, *, create=False):
         os.close(descriptor)
         raise
 
+def validate_resource_paths(report, config_dir):
+    if report.get('shared_paths')!=[]:
+        raise ValueError('installation report must declare no shared paths')
+    if report.get('config_write_paths')!=[]:
+        raise ValueError('installation report must declare no configuration writes')
+    for name in ('state_paths','writable_paths','readonly_paths','business_paths',
+                 'private_directories','private_files'):
+        if not isinstance(report.get(name),list) or len(report[name])>128 or len(set(report[name]))!=len(report[name]):
+            raise ValueError('declared product path report is incomplete or invalid')
+        for value in report[name]:
+            selected_path=safe_path(Path(value))
+            if not selected_path.is_absolute() or selected_path==Path('/') or '..' in selected_path.parts:
+                raise ValueError('invalid declared product path')
+    writable={Path(value) for value in report['writable_paths']}
+    if any(path.is_relative_to(config_dir) or config_dir.is_relative_to(path) for path in writable):
+        raise ValueError('runtime writable paths cannot include configuration')
+    return writable
+
 def covered_paths(values):
     paths = sorted({Path(value) for value in values}, key=lambda p:(len(p.parts),str(p)))
     output=[]
@@ -917,36 +930,17 @@ def install(args):
                 or report.get('schema_identity')!=manifest['schema_identity']
                 or type(report['schema_identity']['schema_revision']) is not int):
             raise ValueError('configuration/schema report differs from verified package')
-        for name in ('state_paths','writable_paths','readonly_paths','config_write_paths',
-                     'shared_paths','business_paths','private_directories','private_files'):
-            if not isinstance(report.get(name),list) or len(report[name])>128 or len(set(report[name]))!=len(report[name]):
-                raise ValueError('declared product path report is incomplete or invalid')
-            for value in report[name]:
-                selected_path=safe_path(Path(value))
-                if not selected_path.is_absolute() or selected_path==Path('/') or '..' in selected_path.parts:
-                    raise ValueError('invalid declared product path')
-        shared={Path(value) for value in report['shared_paths']}
+        writable=validate_resource_paths(report,config_dir)
         business={Path(value) for value in report['business_paths']}
-        if len(shared)>16 or (shared and product!='xczs'):
-            raise ValueError('invalid product shared-data policy')
         data=Path(report['data_dir'])
         private_directories={Path(value) for value in report['private_directories']}
         private_files={Path(value) for value in report['private_files']}
-        writable={Path(value) for value in report['writable_paths']}
-        config_writes={Path(value) for value in report['config_write_paths']}
-        if any(path==config_dir or not path.is_relative_to(config_dir) or path not in writable for path in config_writes) or any(path==config_dir or (path.is_relative_to(config_dir) and path not in config_writes) for path in writable):
-            raise ValueError('runtime configuration writes must use their precise declared minimum paths')
         declared={Path(value) for value in report['state_paths']}
         if data not in writable or data not in declared or data not in private_directories or not data.is_absolute() or data==Path('/') or '..' in data.parts:
             raise ValueError('invalid selected private state path')
         for destination in business:
             if destination not in writable or destination==root or data.is_relative_to(destination) or any(destination==path or path.is_relative_to(destination) or (destination.is_relative_to(path) and path!=data) for path in private_directories) or any(destination.is_relative_to(path) or path.is_relative_to(destination) for path in private_files) or any(destination.is_relative_to(root/name) or (root/name).is_relative_to(destination) for name in ('config','logs','run','bin','libexec','share','maintenance')):
                 raise ValueError('business data cannot broaden or relax private state/configuration')
-        for destination in shared:
-            # Shared business data is intentionally separate from private-state
-            # backup roots; its exact business/writable declarations are authority.
-            if destination not in business or destination not in writable or destination.is_relative_to(data) or data.is_relative_to(destination) or any(destination.is_relative_to(root/name) or (root/name).is_relative_to(destination) for name in ('config','logs','run','bin','libexec','share','maintenance')):
-                raise ValueError('shared data cannot broaden or relax private state/configuration')
         retained_allowed={data}
         for destination in business:
             parent=destination.parent
@@ -964,8 +958,6 @@ def install(args):
             phase('configuration-validated')
         verify_install_unit_namespace(manifest,journal,startup)
         for destination in covered_paths(report['writable_paths']):
-            if destination==config_dir or destination.is_relative_to(config_dir):
-                continue # The root helper generates precisely declared configuration.
             if root.is_relative_to(destination) or any(destination.is_relative_to(root/name) or (root/name).is_relative_to(destination) for name in ('bin','libexec','share','maintenance')):
                 raise ValueError('writable directory overlaps immutable payload or tool control')
             if destination in business:
@@ -1007,7 +999,7 @@ def install(args):
                             fresh=True,unit_directory=SYSTEM_UNIT_DIRECTORY)
         installation_startup(journal,root,manifest)
         verify_installation_state(helper,journal,phase,config,report,username=args.username,password=password)
-        declared_config_permissions(root,report,identity)
+        freeze_configuration_permissions(root,identity[1])
         # No final program/resource is published until generated state passed check.
         if journal['phase']=='initialized': phase('publish-intent')
         payload=[*manifest['files']]
