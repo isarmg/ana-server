@@ -18,7 +18,9 @@ pub(crate) struct Settings {
     pub(crate) upload_global_concurrency: usize,
     pub(crate) upload_per_instance_concurrency: usize,
     pub(crate) metrics_token: Option<String>,
-    pub(crate) administrator_http: bool,
+    // Accept files emitted by 1.0.4 without publishing the retired setting in new defaults.
+    #[serde(rename = "administrator_http", default, skip_serializing)]
+    pub(crate) _legacy_administrator_http: bool,
     pub(crate) development: bool,
     pub(crate) development_web_dir: Option<PathBuf>,
 }
@@ -34,7 +36,7 @@ impl Default for Settings {
             upload_global_concurrency: 16,
             upload_per_instance_concurrency: 4,
             metrics_token: None,
-            administrator_http: false,
+            _legacy_administrator_http: false,
             development: false,
             development_web_dir: None,
         }

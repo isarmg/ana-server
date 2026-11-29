@@ -56,7 +56,7 @@ pub struct AppState {
     pub completion_admission: UploadAdmission,
     pub administrator:
         Arc<xcss::admin_core::AdministratorService<xcss::admin_sqlite::SqliteAdministratorStore>>,
-    pub administrator_origin: xcss::admin_auth::AdministratorOriginMode,
+    pub administrator_origin: xcss::admin_axum::AdministratorOriginPolicy,
 }
 
 #[derive(Clone)]

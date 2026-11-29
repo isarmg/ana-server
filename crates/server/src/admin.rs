@@ -912,6 +912,10 @@ pub(crate) async fn web_page(State(state): State<AppState>, request: Request) ->
 }
 
 fn secure_page(response: &mut Response) {
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
             "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     ));

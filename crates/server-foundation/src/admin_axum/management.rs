@@ -53,7 +53,7 @@ async fn authorize<Store: AdministratorStore + 'static>(
         uri,
         method,
         &state.product_id,
-        state.mode,
+        state.policy,
     )
     .await?;
     Ok(AdministratorManagementContext {

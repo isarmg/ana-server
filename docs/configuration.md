@@ -8,10 +8,10 @@
 
 `bind` 选择 HTTP 监听地址，`log_level` 选择结构化日志等级。生产环境可以由反向代理提供 HTTPS，也可在 WireGuard 内通过 HTTP 访问。
 
-- **反向代理**将 `bind` 设为代理可访问的私有地址，例如 `127.0.0.1:8080`。浏览器使用代理的 HTTPS 地址，代理向服务端转发时保留浏览器请求的 `Host`（含非默认端口）。`administrator_http` 默认是 `false`，管理会话使用 HTTPS 的 Secure Cookie。
-- **WireGuard** 将 `bind` 设为 WireGuard 接口地址，并配置 `"administrator_http": true`。例如在配置文件内设置 `"bind": "10.112.0.1:8080"`，然后访问 `http://10.112.0.1:8080/admin`。该模式使用独立的 HTTP 会话 Cookie，管理操作仍检查同源及 CSRF 令牌。手机在隧道内可使用同一个 HTTP 根地址。
+- **反向代理**在代理上配置 TLS，将 `bind` 设为代理可访问的私有地址，例如 `127.0.0.1:8080`。代理以 HTTP 转发并保留浏览器请求的 `Host`（含非默认端口）和来源相关请求头。浏览器访问代理的 HTTPS 地址，管理会话使用 Secure Cookie。
+- **WireGuard** 将 `bind` 设为 WireGuard 接口地址，例如 `"bind": "10.112.0.1:8080"`，然后访问 `http://10.112.0.1:8080/admin/`。HTTP 管理会话使用独立 Cookie，管理操作继续检查同源及 CSRF 令牌。手机在隧道内可使用同一个 HTTP 根地址。
 
-`administrator_http` 只选择管理界面的浏览器会话模式，手机 API 两种地址均可使用。也可用 `ANA_SERVER_ADMINISTRATOR_HTTP=true` 设置 HTTP 管理模式。`development` 用于显式回环开发模式。只有未绑定发行源码的 debug 构建允许使用开发目录 Web 资源和开发用户所有的私有配置。
+HTTP 管理会话默认可用。升级时可以移除旧配置中的 `administrator_http` 或 `ANA_SERVER_ADMINISTRATOR_HTTP`，服务仍接受原有布尔值以兼容旧安装。`development` 用于显式回环开发模式。只有未绑定发行源码的 debug 构建允许使用开发目录 Web 资源和开发用户所有的私有配置。
 
 产品前缀环境变量的明确映射见 `crates/server/src/config.rs`，优先于 JSON；命令行只选择 ROOT。包内只读维护工具核对当前材料和实际有效配置，诊断不输出凭据。业务程序没有代理或访客 IP 配置。
 

@@ -67,7 +67,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | MED-A-010 | 固定每管理员 32、全局 1024 Session，空闲 30 分钟、绝对 12 小时 | xcss Admin Policy | 保障 | 高 | 无产品 TTL 配置或分叉限额 | 过期、上限、last_seen 写入节流 |
 | MED-A-011 | 恢复 Session 轮换当前 CSRF 摘要，客户端协调并发认证请求 | xcss Admin Core、admin-web | 保障 | 中 | 不保留产品历史 CSRF 窗口 | 恢复、失效旧 token、并发客户端测试 |
 | MED-A-012 | 写管理请求要求单个 CSRF、同源 Origin 与单一 Host/URI authority | xcss Axum Adapter | 保障 | 高 | 禁止跨站和重复头歧义 | 共享 Axum/Hyper 套件 |
-| MED-A-013 | 生产 Cookie 为 __Host-admin-ana-server-session，Secure/HttpOnly/SameSite=Strict/Path=/ | xcss session_set_cookie | 保障 | 低 | 不提供产品 Cookie 别名 | 精确属性与 loopback 开发模式 |
+| MED-A-013 | 反向代理 HTTPS 使用 `__Host-admin-ana-server-session` 和 Secure。直连 HTTP 使用独立的 `admin-http-ana-server-session`，两者均使用 HttpOnly、SameSite=Strict 和 Path=/ | xcss Axum Adapter | 保障 | 低 | 不提供产品 Cookie 别名 | 同一 HTTP 后端验证两种会话 |
 | MED-A-015 | 数据面 accounts 与管理面 _common_administrators 完全分离 | 产品移动授权、xcss 管理授权 | 核心 | 高 | 同名账户不共享凭据或权限 | 移动 /v1 与管理 /api/v1 分域 |
 | MED-A-016 | 管理员创建备份账号，默认配额 100 GiB。设备用账号密码登录取得独立令牌，同一账号可以绑定多台手机 | `account_login.rs`、`admin.rs`、`accounts`、`devices` | 核心 | 高 | 账号或设备状态混淆会影响媒体归属 | 密码校验、账号隔离、令牌撤销、多设备登录 |
 | MED-A-017 | 移动接口接受有效设备令牌或 API 密钥。重设账号密码或撤销设备时清除相关凭据 | `auth.rs`、`admin.rs` | 核心 | 高 | 失效凭据仍可能访问图库 | 设备令牌/API 密钥、设备撤销、跨账号访问 |

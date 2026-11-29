@@ -39,11 +39,9 @@ pub(crate) fn build_state(
         xcss::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
     ));
     let administrator_origin = if config.development {
-        xcss::admin_auth::AdministratorOriginMode::LoopbackDevelopmentHttp
-    } else if config.administrator_http {
-        xcss::admin_auth::AdministratorOriginMode::PrivateNetworkHttp
+        xcss::admin_auth::AdministratorOriginMode::LoopbackDevelopmentHttp.into()
     } else {
-        xcss::admin_auth::AdministratorOriginMode::ProductionHttps
+        xcss::admin_axum::AdministratorOriginPolicy::HttpWithTlsProxy
     };
     let web_directory = match &config.development_web_dir {
         Some(path) => {

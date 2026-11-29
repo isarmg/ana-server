@@ -10,7 +10,7 @@ ana-server --root /opt/isarmg/ana-server
 
 Configuration is `ROOT/config/config.json`. State defaults to `ROOT/state`; an explicit `data_dir` may select external instance data. Logs and transient runtime files always use `ROOT/logs` and `ROOT/run`. Configuration is controlled by the administrator and is read-only to the service account.
 
-The listener speaks HTTP. Deploy it behind a TLS reverse proxy or bind it to a WireGuard interface and enable HTTP administrator sessions with `administrator_http`. See the [configuration guide](docs/configuration.md).
+The server listens on HTTP. A reverse proxy can serve HTTPS and forward requests to the HTTP listener. Direct HTTP administration is available on private networks such as WireGuard. See the [configuration guide](docs/configuration.md).
 
 The installer and offline maintenance tools are maintained in this repository under `tools/install`. A new installation creates the database and the first administrator. The runtime then starts from that installation. See the [installation guide](docs/server-release-readme.md).
 

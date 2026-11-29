@@ -24,7 +24,6 @@ pub struct Config {
     pub upload_global_concurrency: usize,
     pub upload_per_instance_concurrency: usize,
     pub metrics_token: Option<String>,
-    pub administrator_http: bool,
     pub development: bool,
     pub development_web_dir: Option<PathBuf>,
     pub sources: BTreeMap<String, ConfigSource>,
@@ -94,7 +93,6 @@ impl Config {
             upload_global_concurrency: settings.upload_global_concurrency,
             upload_per_instance_concurrency: settings.upload_per_instance_concurrency,
             metrics_token: settings.metrics_token,
-            administrator_http: settings.administrator_http,
             development: settings.development,
             development_web_dir: settings.development_web_dir,
             sources: loaded.sources,
@@ -312,7 +310,6 @@ mod unified_configuration_tests {
     fn defaults_and_environment_belong_to_this_server() {
         let settings = Settings::default();
         assert!(!settings.development);
-        assert!(!settings.administrator_http);
         assert_eq!(
             settings.data_dir.unwrap(),
             PathBuf::from("/opt/isarmg/ana-server/state")
@@ -364,14 +361,9 @@ mod unified_configuration_tests {
     }
 
     #[test]
-    fn administrator_http_is_a_production_opt_in() {
+    fn legacy_administrator_http_still_loads_and_is_omitted_from_defaults() {
         let defaults = Settings::default();
-        let file = br#"{"bind":"10.112.0.1:8080"}"#;
-        let loaded =
-            xcss::config::resolve_validated(&defaults, Some(file), &[], &[], validate_intrinsic)
-                .unwrap();
-        assert!(!loaded.value.administrator_http);
-
+        let file = br#"{"bind":"10.112.0.1:8080","administrator_http":false}"#;
         let environment = xcss::config::read_environment(ENVIRONMENT, |name| {
             (name == "ANA_SERVER_ADMINISTRATOR_HTTP").then(|| "true".into())
         })
@@ -384,8 +376,14 @@ mod unified_configuration_tests {
             validate_intrinsic,
         )
         .unwrap();
-        assert!(loaded.value.administrator_http);
         assert!(!loaded.value.development);
+        assert_eq!(loaded.value.bind, "10.112.0.1:8080".parse().unwrap());
+        let material = xcss::configuration_contract::generate::<Settings>().unwrap();
+        assert!(material["defaults"].get("administrator_http").is_none());
+        assert_eq!(
+            material["schema"]["properties"]["administrator_http"]["type"],
+            "boolean"
+        );
     }
 }
 

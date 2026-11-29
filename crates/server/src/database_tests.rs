@@ -141,7 +141,6 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
         upload_global_concurrency: 16,
         upload_per_instance_concurrency: 4,
         metrics_token: None,
-        administrator_http: false,
         development: true,
         development_web_dir: None,
         sources: Default::default(),
@@ -4076,17 +4075,18 @@ async fn upload_manifest_http_budget_accepts_max_parts_and_rejects_oversized_bod
 #[tokio::test]
 async fn production_auth_uses_origin_and_secure_cookie_without_forwarded_proto() {
     let workspace = TestWorkspace::new();
-    let (mut state, pool) = test_state(&workspace.database(), &workspace.data()).await;
-    std::sync::Arc::make_mut(&mut state.config).development = false;
-    state.administrator_origin = xcss::admin_auth::AdministratorOriginMode::ProductionHttps;
-    let app = test_router(state).await;
-    // This route used to return 426 unless an explicitly trusted proxy supplied XFP.
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let mut config = (*state.config).clone();
+    config.development = false;
+    let state = crate::build_state(&config, pool.clone(), state.storage).unwrap();
+    let app = test_router(state.clone()).await;
     let page = Request::builder()
         .uri("/admin")
         .header(header::HOST, "photos.example.test")
         .body(Body::empty())
         .unwrap();
-    send(&app, page, StatusCode::OK).await;
+    let page = send(&app, page, StatusCode::OK).await;
+    assert_eq!(page.headers()[header::REFERRER_POLICY], "same-origin");
     let mut request = json_request(
         Method::POST,
         "/api/v1/auth/login",
@@ -4102,11 +4102,15 @@ async fn production_auth_uses_origin_and_secure_cookie_without_forwarded_proto()
         "https://photos.example.test".parse().unwrap(),
     );
     let login = send(&app, request, StatusCode::OK).await;
-    assert!(
-        login.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .contains("Secure")
+    let (secure_cookie, secure_attributes) = login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split_once(';')
+        .unwrap();
+    assert!(secure_cookie.starts_with("__Host-admin-ana-server-session="));
+    assert_eq!(
+        secure_attributes,
+        " Path=/; HttpOnly; Secure; SameSite=Strict"
     );
     let mut request = json_request(
         Method::POST,
@@ -4125,8 +4129,28 @@ async fn production_auth_uses_origin_and_secure_cookie_without_forwarded_proto()
     request
         .headers_mut()
         .insert("x-forwarded-proto", "https".parse().unwrap());
-    send(&app, request, StatusCode::FORBIDDEN).await;
-    pool.close().await;
+    let login = send(&app, request, StatusCode::OK).await;
+    let (http_cookie, http_attributes) = login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split_once(';')
+        .unwrap();
+    assert!(http_cookie.starts_with("admin-http-ana-server-session="));
+    assert_eq!(http_attributes, " Path=/; HttpOnly; SameSite=Strict");
+
+    let restore = |cookie: &str| {
+        Request::builder()
+            .uri("/api/v1/auth/session")
+            .header(header::HOST, "photos.example.test")
+            .header(header::REFERER, "https://photos.example.test/admin/")
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    send(&app, restore(http_cookie), StatusCode::UNAUTHORIZED).await;
+    send(&app, restore(secure_cookie), StatusCode::OK).await;
+    drop(app);
+    close_test_state(state, pool).await;
 }
 
 #[tokio::test]
@@ -4136,7 +4160,6 @@ async fn production_http_administrator_keeps_origin_and_csrf_protection() {
     let mut config = (*state.config).clone();
     config.bind = "10.112.0.1:8080".parse().unwrap();
     config.development = false;
-    config.administrator_http = true;
     let state = crate::build_state(&config, pool.clone(), state.storage).unwrap();
     let app = test_router(state.clone()).await;
     let host = "10.112.0.1:8080";
@@ -4179,6 +4202,14 @@ async fn production_http_administrator_keeps_origin_and_csrf_protection() {
     let cookie = cookie.to_owned();
     let login = json_body(login).await;
     let csrf = login["csrf_token"].as_str().unwrap();
+
+    let restore = Request::builder()
+        .uri("/api/v1/auth/session")
+        .header(header::HOST, host)
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    send(&app, restore, StatusCode::OK).await;
 
     let logout_request = || post("/api/v1/auth/logout").header(header::COOKIE, &cookie);
     send(

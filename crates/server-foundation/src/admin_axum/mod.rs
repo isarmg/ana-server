@@ -44,9 +44,74 @@ impl VerifiedAdministrator {
 }
 const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 
+#[derive(Clone, Copy, Debug)]
+pub enum AdministratorOriginPolicy {
+    Fixed(AdministratorOriginMode),
+    /// One HTTP listener serves private HTTP and browsers behind a TLS proxy.
+    HttpWithTlsProxy,
+}
+
+impl From<AdministratorOriginMode> for AdministratorOriginPolicy {
+    fn from(mode: AdministratorOriginMode) -> Self {
+        Self::Fixed(mode)
+    }
+}
+
+impl AdministratorOriginPolicy {
+    fn mode_for(
+        self,
+        headers: &HeaderMap,
+        method: &Method,
+        product_id: &str,
+    ) -> AdministratorOriginMode {
+        use AdministratorOriginMode::{PrivateNetworkHttp, ProductionHttps};
+        if let Self::Fixed(mode) = self {
+            return mode;
+        }
+        // Mutations always undergo strict Origin, Host and CSRF validation.
+        // Read requests commonly omit Origin and carry the same-origin Referer.
+        let scheme = headers.get(header::ORIGIN).or_else(|| {
+            if method.is_safe() {
+                headers.get(header::REFERER)
+            } else {
+                None
+            }
+        });
+        if let Some(value) = scheme {
+            return if value.as_bytes().starts_with(b"http://") {
+                PrivateNetworkHttp
+            } else {
+                ProductionHttps
+            };
+        }
+        if !method.is_safe() || headers.contains_key(crate::admin_auth::SEC_FETCH_SITE_HEADER) {
+            return ProductionHttps;
+        }
+
+        // Preserve session restore for non-browser clients that omit both headers.
+        // When a browser supplies Fetch Metadata, default to the Secure cookie.
+        let Ok(secure_cookie) = crate::admin_core::session_cookie_name(product_id, ProductionHttps)
+        else {
+            return ProductionHttps;
+        };
+        let sent_secure_cookie = headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|cookies| cookies.split(';'))
+            .filter_map(|part| part.trim().split_once('='))
+            .any(|(name, _)| name == secure_cookie);
+        if sent_secure_cookie {
+            ProductionHttps
+        } else {
+            PrivateNetworkHttp
+        }
+    }
+}
+
 struct AdapterState<Store> {
     product_id: String,
-    mode: AdministratorOriginMode,
+    policy: AdministratorOriginPolicy,
     service: Arc<AdministratorService<Store>>,
     body_admission: body::BodyAdmission,
 }
@@ -55,7 +120,7 @@ impl<Store> Clone for AdapterState<Store> {
     fn clone(&self) -> Self {
         Self {
             product_id: self.product_id.clone(),
-            mode: self.mode,
+            policy: self.policy,
             service: Arc::clone(&self.service),
             body_admission: self.body_admission.clone(),
         }
@@ -64,17 +129,17 @@ impl<Store> Clone for AdapterState<Store> {
 
 pub fn administrator_router<Store>(
     product_id: impl Into<String>,
-    mode: AdministratorOriginMode,
+    policy: impl Into<AdministratorOriginPolicy>,
     service: Arc<AdministratorService<Store>>,
 ) -> Result<Router, crate::admin_core::Error>
 where
     Store: AdministratorStore + 'static,
 {
     let product_id = product_id.into();
-    crate::admin_core::session_cookie_name(&product_id, mode)?;
+    crate::admin_core::session_cookie_name(&product_id, AdministratorOriginMode::ProductionHttps)?;
     let state = AdapterState {
         product_id,
-        mode,
+        policy: policy.into(),
         service,
         body_admission: body::BodyAdmission::default(),
     };
@@ -96,22 +161,20 @@ pub async fn authenticate_request<Store>(
     uri: &Uri,
     method: &Method,
     product_id: &str,
-    mode: AdministratorOriginMode,
+    policy: impl Into<AdministratorOriginPolicy>,
 ) -> Result<crate::admin_core::AuthenticatedIdentity, Box<Response>>
 where
     Store: AdministratorStore + 'static,
 {
     let id = request_id(headers)?;
+    let mode = policy.into().mode_for(headers, method, product_id);
     let token = session_cookie(headers, product_id, mode, id.as_ref())?;
     let now = now_micros()?;
     let identity = service
         .authenticate_session(&token, now)
         .await
         .map_err(|failure| Box::new(service_error(failure, id.as_ref())))?;
-    if !matches!(
-        *method,
-        Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
-    ) {
+    if !method.is_safe() {
         require_same_origin_with_uri(mode, headers, uri, id.as_ref())?;
         let values = header_values(headers, crate::admin_auth::CSRF_HEADER);
         crate::admin_auth::require_csrf_token_matches_hash(&values, &identity.csrf_hash).map_err(
@@ -137,17 +200,17 @@ where
         Ok(value) => value,
         Err(response) => return *response,
     };
+    let mode = state
+        .policy
+        .mode_for(&parts.headers, &parts.method, &state.product_id);
     if let Err(response) =
-        require_same_origin_with_uri(state.mode, &parts.headers, &parts.uri, request_id.as_ref())
+        require_same_origin_with_uri(mode, &parts.headers, &parts.uri, request_id.as_ref())
     {
         return *response;
     }
-    if let Err(response) = validate_login_cookie(
-        &parts.headers,
-        &state.product_id,
-        state.mode,
-        request_id.as_ref(),
-    ) {
+    if let Err(response) =
+        validate_login_cookie(&parts.headers, &state.product_id, mode, request_id.as_ref())
+    {
         return *response;
     }
     let bytes = match state
@@ -190,7 +253,7 @@ where
         Ok(authenticated) => {
             let cookie = match crate::admin_core::session_set_cookie(
                 &state.product_id,
-                state.mode,
+                mode,
                 &authenticated.session_token,
             ) {
                 Ok(value) => value,
@@ -223,7 +286,9 @@ where
     let token = match session_cookie(
         request.headers(),
         &state.product_id,
-        state.mode,
+        state
+            .policy
+            .mode_for(request.headers(), request.method(), &state.product_id),
         request_id.as_ref(),
     ) {
         Ok(value) => value,
@@ -250,13 +315,16 @@ where
         Ok(value) => value,
         Err(response) => return *response,
     };
+    let mode = state
+        .policy
+        .mode_for(request.headers(), request.method(), &state.product_id);
     let identity = match authenticate_request(
         &state.service,
         request.headers(),
         request.uri(),
         request.method(),
         &state.product_id,
-        state.mode,
+        mode,
     )
     .await
     {
@@ -266,7 +334,7 @@ where
     let token = match session_cookie(
         request.headers(),
         &state.product_id,
-        state.mode,
+        mode,
         request_id.as_ref(),
     ) {
         Ok(value) => value,
@@ -282,18 +350,17 @@ where
         .await
     {
         Ok(()) => {
-            let cookie =
-                match crate::admin_core::session_clear_cookie(&state.product_id, state.mode) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        return error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "platform.cookie_failed",
-                            false,
-                            request_id.as_ref(),
-                        );
-                    }
-                };
+            let cookie = match crate::admin_core::session_clear_cookie(&state.product_id, mode) {
+                Ok(value) => value,
+                Err(_) => {
+                    return error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "platform.cookie_failed",
+                        false,
+                        request_id.as_ref(),
+                    );
+                }
+            };
             let mut response = StatusCode::NO_CONTENT.into_response();
             match HeaderValue::from_str(&cookie) {
                 Ok(value) => {

@@ -108,9 +108,9 @@ fn config_cases(defaults: &Value) -> Vec<Value> {
     development["bind"] = json!("0.0.0.0:8080");
     cases.push(json!({"name":"development-loopback-required","value":development,"valid":false}));
     let mut wireguard = defaults.clone();
-    wireguard["administrator_http"] = json!(true);
     wireguard["bind"] = json!("10.112.0.1:8080");
     cases.push(json!({"name":"wireguard-administrator-http","value":wireguard,"valid":true}));
+    cases.push(json!({"name":"legacy-administrator-http","value":{"administrator_http":false},"valid":true}));
 
     for case in &cases {
         let mut value = defaults.clone();

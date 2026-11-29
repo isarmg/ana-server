@@ -533,7 +533,7 @@ struct PlatformState {
 pub fn platform_router<Store>(
     handle: RuntimeHandle,
     product_id: impl Into<String>,
-    mode: crate::admin_auth::AdministratorOriginMode,
+    policy: impl Into<crate::admin_axum::AdministratorOriginPolicy>,
     administrator: Arc<crate::admin_core::AdministratorService<Store>>,
 ) -> Result<Router, crate::admin_core::Error>
 where
@@ -542,7 +542,7 @@ where
     let product_id = product_id.into();
     let auth = crate::admin_axum::administrator_router(
         product_id.clone(),
-        mode,
+        policy,
         Arc::clone(&administrator),
     )?;
     let state = PlatformState { handle };
