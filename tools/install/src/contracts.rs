@@ -251,9 +251,7 @@ impl ContextData {
             !contract.authority_sources.is_empty() && !contract.writers.is_empty(),
             "installation material lacks required current definitions"
         );
-        for database in &contract.databases {
-            verify_asset(package, &manifest, &database.ddl)?;
-        }
+        verify_asset(package, &manifest, &contract.databases[0].ddl)?;
         let mut supplied = match read(config, 1024 * 1024) {
             Ok(bytes) => crate::strict_json::decode(&bytes)?,
             Err(error)
@@ -283,6 +281,12 @@ impl ContextData {
     }
     pub fn path(&self, spec: &PathSpec) -> anyhow::Result<PathBuf> {
         resolve(spec, &self.value, &self.root)
+    }
+    pub fn database(&self) -> &Database {
+        &self.contract.databases[0]
+    }
+    pub fn database_path(&self) -> anyhow::Result<PathBuf> {
+        self.path(&self.database().path)
     }
     pub fn asset(&self, asset: &Asset) -> anyhow::Result<Vec<u8>> {
         let bytes = read(&self.package.join(relative(&asset.path)?), 16 * 1024 * 1024)?;
@@ -340,12 +344,7 @@ impl ContextData {
             !all.iter()
                 .any(|parent| path != parent && path.starts_with(parent))
         });
-        let mut private_files = self
-            .contract
-            .databases
-            .iter()
-            .map(|database| self.path(&database.path))
-            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut private_files = vec![self.database_path()?];
         private_files.extend(
             self.contract
                 .resources

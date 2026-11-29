@@ -202,12 +202,7 @@
           "maxLength": 65536
         },
         "expect": {
-          "enum": [
-            "no-rows",
-            "one-row",
-            "true",
-            "integrity-ok"
-          ]
+          "const": "true"
         },
         "parameters": {
           "type": "array",
@@ -570,6 +565,7 @@
         },
         "initialize": {
           "type": "array",
+          "minItems": 1,
           "maxItems": 256,
           "items": {
             "$ref": "#/$defs/statement"
@@ -577,6 +573,7 @@
         },
         "reset_administrator": {
           "type": "array",
+          "minItems": 1,
           "maxItems": 64,
           "items": {
             "$ref": "#/$defs/statement"
@@ -584,6 +581,7 @@
         },
         "checks": {
           "type": "array",
+          "minItems": 1,
           "maxItems": 256,
           "items": {
             "$ref": "#/$defs/check"

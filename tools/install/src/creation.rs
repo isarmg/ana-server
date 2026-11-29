@@ -253,13 +253,7 @@ impl Session {
                 .is_some_and(serde_json::Map::is_empty),
             "unexpected installation configuration import records"
         );
-        let mut files = BTreeMap::new();
-        for database in &context.contract.databases {
-            ensure!(
-                files.insert(context.path(&database.path)?, false).is_none(),
-                "creation targets overlap"
-            );
-        }
+        let mut files = BTreeMap::from([(context.database_path()?, false)]);
         for lock in &context.contract.resources.runtime_locks {
             if lock.kind == "file" {
                 ensure!(

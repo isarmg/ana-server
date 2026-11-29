@@ -26,9 +26,7 @@ pub async fn check(context: &ContextData, uid: u32, gid: u32) -> anyhow::Result<
             "required business directory is missing"
         );
     }
-    for database in &context.contract.databases {
-        crate::database::check(context, database).await?;
-    }
+    crate::database::check(context).await?;
     context.report(true)
 }
 
@@ -52,10 +50,8 @@ pub async fn initialize(
     for path in &context.contract.resources.business_directories {
         filesystem::business_directory(&context.path(path)?, uid, gid)?;
     }
-    for database in &context.contract.databases {
-        crate::database::initialize(context, database, &username, &hash).await?;
-        filesystem::assign(&context.path(&database.path)?, uid, gid, false)?;
-    }
+    crate::database::initialize(context, &username, &hash).await?;
+    filesystem::assign(&context.database_path()?, uid, gid, false)?;
     // Known private roots are shallowly assigned; existing business trees are
     // outside this loop and are never recursively chowned.
     for path in &context.contract.resources.private_directories {
@@ -74,12 +70,7 @@ pub async fn reset(
     check(context, uid, gid).await?;
     let username = credentials::normalize(&context.contract.credentials, username)?;
     let hash = credentials::hash_password(&context.contract.credentials, password)?;
-    for database in &context.contract.databases {
-        if !database.reset_administrator.is_empty() {
-            crate::database::reset(context, database, &username, &hash).await?;
-        }
-    }
-    Ok(())
+    crate::database::reset(context, &username, &hash).await
 }
 
 pub fn precheck_initialize(context: &ContextData) -> anyhow::Result<()> {
@@ -106,12 +97,10 @@ pub fn precheck_initialize(context: &ContextData) -> anyhow::Result<()> {
         .map(|path| context.path(path))
         .collect::<anyhow::Result<Vec<_>>>()?;
     require_empty_private(&context.data_dir, &business, &runtime, &private, 0)?;
-    for database in &context.contract.databases {
-        ensure!(
-            !context.path(&database.path)?.try_exists()?,
-            "initialization refuses existing database"
-        );
-    }
+    ensure!(
+        !context.database_path()?.try_exists()?,
+        "initialization refuses existing database"
+    );
     Ok(())
 }
 fn require_empty_private(
@@ -176,21 +165,19 @@ fn check_ownership(context: &ContextData, uid: u32, gid: u32) -> anyhow::Result<
     for directory in &context.contract.resources.private_directories {
         private(&context.path(directory)?, true)?;
     }
-    for database in &context.contract.databases {
-        let path = context.path(&database.path)?;
-        private(&path, false)?;
-        for suffix in ["-wal", "-shm"] {
-            let part = path.with_file_name(format!(
-                "{}{suffix}",
-                path.file_name()
-                    .context("database name missing")?
-                    .to_string_lossy()
-            ));
-            match fs::symlink_metadata(&part) {
-                Ok(_) => private(&part, false)?,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+    let path = context.database_path()?;
+    private(&path, false)?;
+    for suffix in ["-wal", "-shm"] {
+        let part = path.with_file_name(format!(
+            "{}{suffix}",
+            path.file_name()
+                .context("database name missing")?
+                .to_string_lossy()
+        ));
+        match fs::symlink_metadata(&part) {
+            Ok(_) => private(&part, false)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(())

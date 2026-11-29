@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -302,6 +304,61 @@ class PackageBoundaryTests(unittest.TestCase):
             upgrade.locked_run(SimpleNamespace(version=version), root)
         download.assert_called_once_with(f"https://api.github.com/repos/isarmg/ana-server/releases/tags/v{version}",
                                          root / "release-api.json", 1024 * 1024)
+
+    def test_offline_admin_reset_restores_writers_only_after_its_verified_report(self):
+        maintenance = load_script("maintenance", ROOT / "tools/install/scripts/maintenance.py")
+        root = Path("/fixture/ana-server")
+        work = root / "maintenance/operations/reset"
+        record = work / "startup-control.json"
+        material = root / "maintenance/materials/reset.json"
+        schema = {"application": "ana-server", "application_version": "current",
+                  "schema_revision": 1, "schema_sha256": "a" * 64}
+        manifest = {"identity": {"product": "ana-server"}, "setup": "libexec/setup",
+                    "files": [{"path": "libexec/setup", "sha256": "b" * 64}],
+                    "schema_identity": schema, "services": [{"name": "ana-server.service"}]}
+        args = SimpleNamespace(root=root, config=None, operation="admin-reset", username="admin",
+                               execute=False, operation_id=None, minimum_age_seconds=None, keep_completed=None)
+        report = {"product": "ana-server", "root": str(root), "schema_identity": schema, "initialized": True}
+        for actual, valid in [
+            (report, True),
+            ({**report, "initialized": 1}, False),
+            ({**report, "product": "other"}, False),
+            ({**report, "root": "/fixture/other"}, False),
+            ({**report, "schema_identity": {**schema, "schema_sha256": "c" * 64}}, False),
+            ({**report, "schema_identity": {**schema, "schema_revision": True}}, False),
+            (b"incomplete JSON", False),
+        ]:
+            with self.subTest(report=actual):
+                output = actual if isinstance(actual, bytes) else json.dumps(actual).encode()
+                with (patch.object(maintenance.package, "private_chain", side_effect=lambda path: path),
+                      patch.object(maintenance.package, "verify", return_value=manifest),
+                      patch.object(maintenance, "require_root"), patch.object(maintenance, "controlled_chain"),
+                      patch.object(maintenance, "coordinator_lock", return_value=42),
+                      patch.object(maintenance, "os") as process,
+                      patch.object(maintenance, "service_identity", return_value=(1001, 1001)),
+                      patch.object(maintenance, "directory"),
+                      patch.object(maintenance, "credential_input", return_value=b"fixture-password\n"),
+                      patch.object(maintenance.material_store, "begin", return_value=(material, work)),
+                      patch.object(maintenance.writer_control, "control_writers") as control,
+                      patch.object(maintenance, "sealed_setup", return_value=output) as setup,
+                      patch.object(maintenance.writer_control, "restore_startup") as restore,
+                      patch.object(maintenance.material_store, "complete") as complete,
+                      redirect_stdout(StringIO()) as stdout):
+                    if valid:
+                        maintenance.run(args)
+                        restore.assert_called_once_with(record)
+                        complete.assert_called_once_with(root, material, 42, {"startup-control.json"})
+                        self.assertEqual(json.loads(stdout.getvalue()), report)
+                    else:
+                        with self.assertRaises(ValueError):
+                            maintenance.run(args)
+                        restore.assert_not_called()
+                        complete.assert_not_called()
+                        self.assertEqual(stdout.getvalue(), "")
+                    control.assert_called_once_with(["ana-server.service"], record)
+                    setup.assert_called_once()
+                    self.assertEqual(setup.call_args.args[2][-3:], ["admin-reset", "--username", "admin"])
+                    process.close.assert_called_once_with(42)
 
     def test_current_upgrade_archive_extracts_verified_modes_under_private_umask(self):
         upgrade = load_script("upgrade", ROOT / "tools/install/scripts/upgrade.py")

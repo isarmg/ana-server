@@ -72,7 +72,13 @@ def run(args):
         if stopped is not None:
             writer_control.require_stopped([writer['name'] for writer in manifest['services']],before=stopped)
         if record:
-            sealed_setup(root/manifest['setup'],entry['sha256'],common+['check'],None,tool_lock_fd=lock)
+            # The sealed reset helper completes its installed-state check before returning.
+            report=package.loads(output)
+            if (not isinstance(report,dict) or report.get('initialized') is not True
+                    or report.get('product')!=product or report.get('root')!=str(root)
+                    or report.get('schema_identity')!=manifest['schema_identity']
+                    or type(report['schema_identity']['schema_revision']) is not int):
+                raise ValueError('administrator reset report differs from verified installed state')
             writer_control.restore_startup(record)
             material_store.complete(root,material_record,lock,{'startup-control.json'})
         print(output.decode().strip())

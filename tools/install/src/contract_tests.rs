@@ -41,7 +41,7 @@ fn untrusted_material_json_cannot_repeat_fields_or_append_values() {
 }
 
 #[test]
-fn installation_material_accepts_one_database_without_retired_fields() {
+fn installation_material_requires_one_database_with_current_operations() {
     let schema: Value =
         serde_json::from_str(include_str!("../scripts/install-contract.schema.json")).unwrap();
     assert_eq!(schema["properties"]["contract_version"]["const"], 2);
@@ -53,18 +53,29 @@ fn installation_material_accepts_one_database_without_retired_fields() {
     databases["$schema"] = schema["$schema"].clone();
     databases["$defs"] = schema["$defs"].clone();
     let validator = jsonschema::validator_for(&databases).unwrap();
+    let statement = json!({"sql":"SELECT 1","parameters":[],"expected_changes":1});
     let database = json!({
         "name": "ana-server",
         "path": {"base":"root","value":"state/ana-server.sqlite3","fallback":null,"suffix":"","encoding":"path"},
         "ddl": {"path":"share/contracts/current-schema.sql","sha256":"a".repeat(64)},
         "fingerprint_algorithm": "sqlite-schema-v1",
-        "initialize": [],
-        "reset_administrator": [],
-        "checks": []
+        "initialize": [statement],
+        "reset_administrator": [statement],
+        "checks": [{"name":"current-platform-metadata","sql":"SELECT 1","parameters":[],"expect":"true"}]
     });
     assert!(validator.is_valid(&json!([database])));
     assert!(!validator.is_valid(&json!([])));
     assert!(!validator.is_valid(&json!([database, database])));
+    for field in ["initialize", "reset_administrator", "checks"] {
+        let mut incomplete = database.clone();
+        incomplete[field] = json!([]);
+        assert!(!validator.is_valid(&json!([incomplete])), "{field}");
+    }
+    for expectation in ["no-rows", "one-row", "integrity-ok"] {
+        let mut unsupported = database.clone();
+        unsupported["checks"][0]["expect"] = json!(expectation);
+        assert!(!validator.is_valid(&json!([unsupported])), "{expectation}");
+    }
     for (field, value) in [
         ("schema_identity", json!({})),
         ("schema_stamp", Value::Null),

@@ -1,6 +1,6 @@
 //! Bounded SQLite checks and writes driven by current DDL/statements.
 use crate::{
-    contracts::{ContextData, Database, Parameter, Statement},
+    contracts::{ContextData, Parameter, Statement},
     credentials, filesystem,
     support::{schema_identity::SchemaIdentity, sqlite},
 };
@@ -30,8 +30,8 @@ async fn open(path: &Path, readonly: bool) -> anyhow::Result<SqliteConnection> {
     Ok(connection)
 }
 
-pub async fn check(context: &ContextData, database: &Database) -> anyhow::Result<()> {
-    let original = context.path(&database.path)?;
+pub async fn check(context: &ContextData) -> anyhow::Result<()> {
+    let original = context.database_path()?;
     use std::os::unix::fs::PermissionsExt;
     let temporary = tempfile::Builder::new()
         .prefix("ana-server-installer-sqlite-check-")
@@ -100,16 +100,16 @@ pub async fn check(context: &ContextData, database: &Database) -> anyhow::Result
         );
     }
     let mut connection = open(&target, false).await?;
-    let result = check_connection(context, database, &mut connection).await;
+    let result = check_connection(context, &mut connection).await;
     connection.close().await?;
     result
 }
 
 async fn check_connection(
     context: &ContextData,
-    database: &Database,
     connection: &mut SqliteConnection,
 ) -> anyhow::Result<()> {
+    let database = context.database();
     ensure!(
         database.fingerprint_algorithm == "sqlite-schema-v1",
         "unsupported schema fingerprint algorithm"
@@ -151,32 +151,17 @@ async fn check_connection(
         }
         use futures_util::TryStreamExt;
         let mut rows = query.fetch(&mut *connection);
-        let first = rows.try_next().await?;
-        let second = rows.try_next().await?;
         ensure!(
-            match check.expect.as_str() {
-                "no-rows" => first.is_none(),
-                "one-row" => first.is_some() && second.is_none(),
-                "true" =>
-                    first
-                        .as_ref()
-                        .is_some_and(|row| row.try_get::<i64, _>(0).ok() == Some(1))
-                        && second.is_none(),
-                "integrity-ok" => first.as_ref().is_some_and(|row| row
-                    .try_get::<String, _>(0)
-                    .ok()
-                    .as_deref()
-                    == Some("ok"))
-                    && second.is_none(),
-                _ => false,
-            },
+            check.expect == "true"
+                && rows
+                    .try_next()
+                    .await?
+                    .is_some_and(|row| row.try_get::<i64, _>(0).ok() == Some(1))
+                && rows.try_next().await?.is_none(),
             "generated database semantic check failed"
         );
     }
-    if !database.reset_administrator.is_empty() {
-        check_administrator(context, connection).await?;
-    }
-    Ok(())
+    check_administrator(context, connection).await
 }
 
 async fn check_administrator(
@@ -368,13 +353,9 @@ async fn statements(
     Ok(())
 }
 
-pub async fn initialize(
-    context: &ContextData,
-    database: &Database,
-    username: &str,
-    hash: &str,
-) -> anyhow::Result<()> {
-    let path = context.path(&database.path)?;
+pub async fn initialize(context: &ContextData, username: &str, hash: &str) -> anyhow::Result<()> {
+    let database = context.database();
+    let path = context.database_path()?;
     filesystem::new_database(&path)?;
     let mut connection = open(&path, false).await?;
     connection.execute("PRAGMA journal_mode=MEMORY").await?;
@@ -386,7 +367,7 @@ pub async fn initialize(
             .execute(&mut connection)
             .await?;
         statements(context, &mut connection, &database.initialize, &values).await?;
-        check_connection(context, database, &mut connection).await?;
+        check_connection(context, &mut connection).await?;
         connection.execute("COMMIT").await?;
         Ok::<_, anyhow::Error>(())
     }
@@ -399,13 +380,9 @@ pub async fn initialize(
     result
 }
 
-pub async fn reset(
-    context: &ContextData,
-    database: &Database,
-    username: &str,
-    hash: &str,
-) -> anyhow::Result<()> {
-    let mut connection = open(&context.path(&database.path)?, false).await?;
+pub async fn reset(context: &ContextData, username: &str, hash: &str) -> anyhow::Result<()> {
+    let database = context.database();
+    let mut connection = open(&context.database_path()?, false).await?;
     connection.execute("BEGIN IMMEDIATE").await?;
     let mut values = Parameters::new(context, username, hash)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(
@@ -426,7 +403,7 @@ pub async fn reset(
             &values,
         )
         .await?;
-        check_connection(context, database, &mut connection).await?;
+        check_connection(context, &mut connection).await?;
         connection.execute("COMMIT").await?;
         Ok::<_, anyhow::Error>(())
     }
