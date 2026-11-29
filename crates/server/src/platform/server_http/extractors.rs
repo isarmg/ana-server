@@ -6,14 +6,16 @@ use axum::{
     Json,
     extract::{FromRequest, FromRequestParts, Path, Query, Request, rejection::JsonRejection},
     http::{Extensions, StatusCode, header, request::Parts},
-    middleware::Next,
     response::{IntoResponse, Response},
 };
 use serde::de::DeserializeOwned;
 
-/// Apply the transport's bounded correlation and error policy.
-/// Install this outside product input and authentication middleware.
-pub async fn request_context_middleware(request: Request, next: Next) -> Response {
+/// Exercise the production transport boundary when testing a router in-process.
+#[cfg(test)]
+pub async fn request_context_middleware(
+    request: Request,
+    next: axum::middleware::Next,
+) -> Response {
     use tower::ServiceExt;
     match crate::platform::server_runtime::request_service(next)
         .oneshot(request)

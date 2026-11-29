@@ -37,7 +37,7 @@ pub struct LoginResponse {
     pub bearer_token: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaKind {
     Photo,
@@ -61,7 +61,7 @@ pub enum StorageEncoding {
     PlainV1,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct UploadPartSpec {
     pub index: u32,
@@ -69,7 +69,7 @@ pub struct UploadPartSpec {
     pub blake3: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CreateUploadRequest {
     pub source_asset_id: String,

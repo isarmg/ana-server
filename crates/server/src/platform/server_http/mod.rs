@@ -1,7 +1,9 @@
 //! HTTP request contracts and service identification shared by the API routes.
 
 mod extractors;
-pub use extractors::{ContractJson, ContractPath, ContractQuery, request_context_middleware};
+#[cfg(test)]
+pub use extractors::request_context_middleware;
+pub use extractors::{ContractJson, ContractPath, ContractQuery};
 
 use axum::{
     extract::{Request, State},

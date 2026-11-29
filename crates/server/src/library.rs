@@ -12,7 +12,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor};
-use std::collections::{BTreeMap, HashMap, btree_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry};
 use uuid::Uuid;
 
 use crate::{audit, auth::AuthContext, error::AppError, routes::AppState};
@@ -421,19 +421,36 @@ pub async fn delete_asset_permanently(
     // The receipt is the only recovery authority for a published object whose
     // metadata transaction has not completed. Preserve it until reconciliation
     // establishes a terminal state; receiving uploads own only disposable parts.
-    let related_uploads: Vec<(Uuid, bool)> = sqlx::query_as(
-        "SELECT id, commit_state IN ('commit_started','finalizing','unknown') \
+    let related_uploads: Vec<(Uuid, bool, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, commit_state IN ('commit_started','finalizing','unknown'), commit_blob_id \
          FROM uploads WHERE asset_id = ? AND account_id = ?",
     )
     .bind(asset_id)
     .bind(auth.account_id)
     .fetch_all(&mut *transaction)
     .await?;
-    if related_uploads.iter().any(|(_, unresolved)| *unresolved) {
+    if related_uploads.iter().any(|(_, unresolved, _)| *unresolved) {
         return Err(AppError::conflict(
             "asset contains an unresolved upload commit; review or reconcile it before deletion",
         ));
     }
+    let mut blob_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT r.blob_id FROM resources r JOIN assets a ON a.id = r.asset_id \
+         WHERE a.id = ? AND a.account_id = ? AND a.deleted_at IS NOT NULL",
+    )
+    .bind(asset_id)
+    .bind(auth.account_id)
+    .fetch_all(&mut *transaction)
+    .await?;
+    // The cascade can also release blobs pinned by historical upload receipts.
+    blob_ids.extend(
+        related_uploads
+            .iter()
+            .filter_map(|(_, _, blob_id)| *blob_id),
+    );
+    blob_ids.sort_unstable();
+    blob_ids.dedup();
+
     let deleted = sqlx::query(
         "DELETE FROM assets WHERE id = ? AND account_id = ? AND deleted_at IS NOT NULL",
     )
@@ -466,7 +483,7 @@ pub async fn delete_asset_permanently(
     // separate, retryable close-out step; never return 500 after committing
     // the user-visible delete because that would invite an unsafe replay.
     let mut parts_pending = false;
-    for (upload_id, _) in related_uploads {
+    for (upload_id, _, _) in related_uploads {
         if let Err(error) =
             crate::upload_commit::reclaim_disposable_upload_parts(&state, upload_id).await
         {
@@ -474,13 +491,16 @@ pub async fn delete_asset_permanently(
             parts_pending = true;
         }
     }
-    match reconcile_orphan_blobs(&state, Some(auth.account_id)).await {
-        Ok(report) if report.errors == 0 && !parts_pending => Ok(StatusCode::NO_CONTENT),
-        Ok(report) => {
+    let mut report = OrphanBlobReconcileReport::default();
+    let candidates = blob_ids.into_iter().map(|id| (id, auth.account_id));
+    match reclaim_blob_candidates(&state, candidates, &mut report).await {
+        Ok(()) if report.errors == 0 && !parts_pending => Ok(StatusCode::NO_CONTENT),
+        Ok(()) => {
             tracing::warn!(
                 account_id = %auth.account_id,
-                pending = report.errors,
-                "asset metadata was deleted; blob reclamation remains queued"
+                blob_errors = report.errors,
+                parts_pending,
+                "asset metadata was deleted; physical reclamation remains queued"
             );
             Ok(StatusCode::ACCEPTED)
         }
@@ -488,10 +508,59 @@ pub async fn delete_asset_permanently(
             tracing::error!(
                 account_id = %auth.account_id,
                 ?error,
-                "asset metadata was deleted; blob reconciliation could not be scanned"
+                "asset metadata was deleted; blob reclamation remains queued"
             );
             Ok(StatusCode::ACCEPTED)
         }
+    }
+}
+
+// An unresolved receipt can pin a path under a different proposed blob ID.
+const ORPHAN_BLOB_FILTER: &str = "NOT EXISTS (SELECT 1 FROM resources r WHERE r.blob_id = b.id) \
+    AND NOT EXISTS (SELECT 1 FROM uploads u WHERE u.commit_blob_id = b.id) \
+    AND NOT EXISTS (SELECT 1 FROM uploads u \
+                    WHERE u.commit_state IN ('commit_started', 'finalizing', 'unknown') \
+                      AND u.account_id = b.account_id AND u.commit_final_key = b.storage_path)";
+
+pub(crate) async fn reconcile_orphan_blobs(
+    state: &AppState,
+    account_filter: Option<Uuid>,
+) -> Result<OrphanBlobReconcileReport, AppError> {
+    const BATCH_SIZE: i64 = 256;
+    let mut after = None::<Uuid>;
+    let mut report = OrphanBlobReconcileReport::default();
+    loop {
+        // Bound each page before checking references. Advance over pinned and
+        // failed rows as well so they cannot prevent later rows being reclaimed.
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "WITH batch AS MATERIALIZED (SELECT id, account_id, storage_path FROM blobs WHERE 1=1",
+        );
+        if let Some(account_id) = account_filter {
+            query.push(" AND account_id = ").push_bind(account_id);
+        }
+        if let Some(id) = after {
+            query.push(" AND id > ").push_bind(id);
+        }
+        query
+            .push(" ORDER BY id LIMIT ")
+            .push_bind(BATCH_SIZE)
+            .push(") SELECT b.id, b.account_id, ")
+            .push(ORPHAN_BLOB_FILTER)
+            .push(" AS is_orphan FROM batch b ORDER BY b.id");
+        let page: Vec<(Uuid, Uuid, bool)> = query.build_query_as().fetch_all(&state.pool).await?;
+        after = page.last().map(|(id, _, _)| *id);
+        let end = page.len() < BATCH_SIZE as usize;
+        reclaim_blob_candidates(
+            state,
+            page.into_iter()
+                .filter_map(|(id, account_id, is_orphan)| is_orphan.then_some((id, account_id))),
+            &mut report,
+        )
+        .await?;
+        if end {
+            return Ok(report);
+        }
+        tokio::task::yield_now().await;
     }
 }
 
@@ -502,50 +571,26 @@ pub async fn delete_asset_permanently(
 /// the next startup/periodic reconciliation pass. If commit fails after
 /// unlink, the restored row points to a missing unreferenced file and the next
 /// pass safely finishes the metadata deletion.
-/// Pending uploads also pin the physical path. Concurrent publication can
-/// target the same content path under distinct proposed blob IDs.
-pub(crate) async fn reconcile_orphan_blobs(
+async fn reclaim_blob_candidates(
     state: &AppState,
-    account_filter: Option<Uuid>,
-) -> Result<OrphanBlobReconcileReport, AppError> {
-    let blob_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"
-        SELECT b.id FROM blobs b
-        WHERE (?1 IS NULL OR b.account_id = ?1)
-          AND NOT EXISTS (SELECT 1 FROM resources r WHERE r.blob_id = b.id)
-          AND NOT EXISTS (SELECT 1 FROM uploads u WHERE u.commit_blob_id = b.id)
-          AND NOT EXISTS (
-              SELECT 1 FROM uploads u
-              WHERE u.commit_state IN ('commit_started', 'finalizing', 'unknown')
-                AND u.account_id = b.account_id AND u.commit_final_key = b.storage_path
-          )
-        ORDER BY b.created_at, b.id
-        "#,
-    )
-    .bind(account_filter)
-    .fetch_all(&state.pool)
-    .await?;
-    let mut report = OrphanBlobReconcileReport::default();
-    for blob_id in blob_ids {
+    candidates: impl IntoIterator<Item = (Uuid, Uuid)>,
+    report: &mut OrphanBlobReconcileReport,
+) -> Result<(), AppError> {
+    for (blob_id, account_id) in candidates {
         let mut transaction = state.pool.begin().await?;
-        let orphan: Option<(Uuid, String)> = sqlx::query_as(
-            r#"
-            DELETE FROM blobs AS b
-            WHERE b.id = ?
-              AND NOT EXISTS (SELECT 1 FROM resources r WHERE r.blob_id = b.id)
-              AND NOT EXISTS (SELECT 1 FROM uploads u WHERE u.commit_blob_id = b.id)
-              AND NOT EXISTS (
-                  SELECT 1 FROM uploads u
-                  WHERE u.commit_state IN ('commit_started', 'finalizing', 'unknown')
-                    AND u.account_id = b.account_id AND u.commit_final_key = b.storage_path
-              )
-            RETURNING account_id, storage_path
-            "#,
-        )
-        .bind(blob_id)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        let Some((account_id, object_path)) = orphan else {
+        let mut query = QueryBuilder::<Sqlite>::new("DELETE FROM blobs AS b WHERE b.id = ");
+        query
+            .push_bind(blob_id)
+            .push(" AND b.account_id = ")
+            .push_bind(account_id)
+            .push(" AND ")
+            .push(ORPHAN_BLOB_FILTER)
+            .push(" RETURNING storage_path");
+        let orphan: Option<String> = query
+            .build_query_scalar()
+            .fetch_optional(&mut *transaction)
+            .await?;
+        let Some(object_path) = orphan else {
             transaction.rollback().await?;
             continue;
         };
@@ -571,7 +616,7 @@ pub(crate) async fn reconcile_orphan_blobs(
             }
         }
     }
-    Ok(report)
+    Ok(())
 }
 
 pub async fn list_albums(
@@ -965,47 +1010,71 @@ pub async fn duplicate_groups(
     let limit = query.limit.unwrap_or(50).clamp(1, 200) as i64;
     // Keep grouping, membership, and summaries on the same read snapshot.
     let mut transaction = state.pool.begin().await?;
-    let rows = sqlx::query(
+    let blobs: Vec<(Uuid, String, i64)> = sqlx::query_as(
         r#"
-        SELECT b.id AS blob_id, b.content_blake3, b.plaintext_size,
-               COUNT(DISTINCT a.id) AS asset_count
+        SELECT b.id, b.content_blake3, b.plaintext_size
         FROM blobs b
         JOIN resources r ON r.blob_id = b.id
         JOIN assets a ON a.id = r.asset_id
-        WHERE b.account_id = ? AND a.deleted_at IS NULL AND r.role = 'primary'
+        WHERE b.account_id = ?1 AND a.account_id = ?1 AND a.deleted_at IS NULL AND r.role = 'primary'
         GROUP BY b.id, b.content_blake3, b.plaintext_size
         HAVING COUNT(DISTINCT a.id) > 1
         ORDER BY COUNT(DISTINCT a.id) DESC, b.created_at, b.id
-        LIMIT ?
+        LIMIT ?2
         "#,
     )
     .bind(auth.account_id)
     .bind(limit)
     .fetch_all(&mut *transaction)
     .await?;
-    let mut groups = Vec::with_capacity(rows.len());
-    for row in rows {
-        let blob_id: Uuid = row.get("blob_id");
-        let ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT DISTINCT a.id FROM assets a \
-             JOIN resources r ON r.asset_id = a.id \
-             WHERE r.blob_id = ? AND a.deleted_at IS NULL AND r.role = 'primary' \
-             ORDER BY a.created_at,a.id",
-        )
-        .bind(blob_id)
+    if blobs.is_empty() {
+        transaction.commit().await?;
+        return Ok(Json(Vec::new()));
+    }
+
+    let mut members = QueryBuilder::<Sqlite>::new(
+        "SELECT DISTINCT r.blob_id, a.id FROM resources r JOIN assets a ON a.id = r.asset_id \
+         WHERE a.deleted_at IS NULL AND r.role = 'primary' AND a.account_id = ",
+    );
+    members
+        .push_bind(auth.account_id)
+        .push(" AND r.blob_id IN (");
+    let mut blob_ids = members.separated(",");
+    for (id, _, _) in &blobs {
+        blob_ids.push_bind(*id);
+    }
+    blob_ids.push_unseparated(") ORDER BY r.blob_id, a.created_at, a.id");
+    let members: Vec<(Uuid, Uuid)> = members
+        .build_query_as()
         .fetch_all(&mut *transaction)
         .await?;
-        let mut assets = Vec::with_capacity(ids.len());
-        for batch in ids.chunks(250) {
-            assets.extend(load_asset_summaries(&mut transaction, auth.account_id, batch).await?);
+    let mut members_by_blob = HashMap::<Uuid, Vec<Uuid>>::new();
+    let mut unique_assets = HashSet::new();
+    for (blob_id, asset_id) in members {
+        members_by_blob.entry(blob_id).or_default().push(asset_id);
+        unique_assets.insert(asset_id);
+    }
+    let unique_assets: Vec<_> = unique_assets.into_iter().collect();
+    let mut summaries = HashMap::with_capacity(unique_assets.len());
+    for batch in unique_assets.chunks(250) {
+        for asset in load_asset_summaries(&mut transaction, auth.account_id, batch).await? {
+            summaries.insert(asset.asset_id, asset);
         }
-        groups.push(DuplicateGroup {
-            content_blake3: row.get("content_blake3"),
-            content_size: row.get::<i64, _>("plaintext_size") as u64,
-            assets,
-        });
     }
     transaction.commit().await?;
+    let groups = blobs
+        .into_iter()
+        .map(|(blob_id, content_blake3, content_size)| DuplicateGroup {
+            content_blake3,
+            content_size: content_size as u64,
+            assets: members_by_blob
+                .remove(&blob_id)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| summaries.get(&id).cloned())
+                .collect(),
+        })
+        .collect();
     Ok(Json(groups))
 }
 

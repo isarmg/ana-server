@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useState } from "react";
 import { ResetBackupPassword } from "./BackupCredentials.jsx";
-import { deviceStatus, timestamp, validateEmpty, validateUser } from "./models.js";
+import { deviceAction, requestDeviceAction } from "./deviceActions.js";
+import { deviceStatus, timestamp, validateUser } from "./models.js";
 import { useApp } from "./runtime.jsx";
 import { Dialog, Failure, useMutation, useResource } from "./ui.jsx";
 
@@ -52,7 +53,7 @@ function DetailsContent({ user, path, setData }) {
   function selectOperation(device) {
     devices.clearError();
     setSelectedDeviceId(device.id);
-    setOperation({ id: device.id, deleting: device.status === "revoked" });
+    setOperation(deviceAction(device));
   }
 
   function cancelOperation() {
@@ -63,10 +64,8 @@ function DetailsContent({ user, path, setData }) {
 
   function confirmOperation() {
     if (!operation || busy) return;
-    const { id, deleting } = operation;
-    const endpoint = `/api/v1/admin/instances/${encodeURIComponent(id)}${deleting ? "" : "/revoke"}`;
     devices.run(
-      async signal => validateEmpty(await api(endpoint, { method: deleting ? "DELETE" : "POST", signal })),
+      signal => requestDeviceAction(api, operation, signal),
       () => {
         setOperation(null);
         setSelectedDeviceId(null);
@@ -197,7 +196,7 @@ function ProfileForm({ user, path, setData, mutation, busy }) {
   }
 
   return (
-    <section className="media-card xcss-content-panel" aria-label={t("账号设置", "Account settings")}>
+    <section className="xcss-content-panel" aria-label={t("账号设置", "Account settings")}>
       <h2>{t("账号设置", "Account settings")}</h2>
       <form
         aria-label={t("编辑备份账号 ", "Edit backup account ") + user.display_name}

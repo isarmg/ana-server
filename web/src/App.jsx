@@ -178,7 +178,7 @@ function Management() {
     {notices.length > 0 && <section className="xcss-toast-stack" aria-label={t("通知", "Notifications")}>
       {notices.map(notice => <Toast key={notice.id} notice={notice} />)}
     </section>}
-    <div className="xcss-shell-layout xcss-shell-layout--full">
+    <div className="xcss-shell-layout">
       <main className="xcss-shell-main" id="xcss-main-content" tabIndex={-1}>
         <div className="media-business xcss-content-stack">{page}</div>
       </main>

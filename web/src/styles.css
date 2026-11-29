@@ -1,17 +1,7 @@
 /* Business layout only; xcss owns fonts, themes and UI controls. */
 .media-business { min-width: 0; }
 .media-sections { grid-template-columns: minmax(0, 1fr); display: grid; gap: var(--xcss-content-spacing, 16px); }
-.media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }
-.media-card { min-width: 0; overflow-wrap: anywhere; }
 .media-detail-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .55rem 1.25rem; margin: 0; }
 .media-detail-list dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
-.media-card dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem 1rem; }
-.media-card dd { margin: 0; }
-.media-card progress { width: 100%; }
-.media-overview-table { overflow-x: auto; }
-.media-overview-table th, .media-overview-table td { vertical-align: middle; }
-.media-overview-table td:last-child { overflow-wrap: anywhere; min-width: 12rem; }
-.media-overview-table progress { display: block; width: 100%; margin-top: .25rem; }
-.media-business .xcss-table .xcss-actions > .xcss-button { display: inline-flex; align-items: center; justify-content: flex-start; min-width: 44px; padding-inline: 0; text-align: left; }
 .ana-account-link, .ana-account-link:visited { color: inherit; text-decoration: none; }
 .ana-account-link:hover, .ana-account-link:focus-visible { text-decoration: underline; }

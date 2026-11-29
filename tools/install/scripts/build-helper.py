@@ -168,12 +168,10 @@ def build(args):
                 if path.is_absolute() or '..' in path.parts or not (member.isdir() or member.isfile()):
                     raise ValueError('immutable product source contains unsupported paths or links')
             tar.extractall(snapshot,filter='data')
-        helper=private/'helper';helper.mkdir()
-        for name in ('Cargo.toml','Cargo.lock','rust-toolchain.toml'):shutil.copyfile(ROOT/name,helper/name)
-        shutil.copytree(ROOT/'src',helper/'src')
+        # The installer and server use the same pure schema identity source.
+        # Build both from the archived repository with their separate locks.
+        helper=snapshot/'tools/install'
         product_path=snapshot/'crates/server'
-        (helper/'scripts').mkdir()
-        shutil.copyfile(ROOT/'scripts/install-contract.schema.json',helper/'scripts/install-contract.schema.json')
         environment=build_environment()
         target=Path(environment.get('CARGO_TARGET_DIR',str(source/'target'))).absolute()
         environment['CARGO_TARGET_DIR']=str(target)

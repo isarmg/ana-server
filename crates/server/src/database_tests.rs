@@ -185,7 +185,11 @@ async fn test_router(state: AppState) -> Router {
     .build()
     .await
     .expect("build test runtime");
-    router(state, runtime.handle()).expect("build current product router")
+    router(state, runtime.handle())
+        .expect("build current product router")
+        .layer(axum::middleware::from_fn(
+            crate::platform::server_http::request_context_middleware,
+        ))
 }
 
 #[tokio::test]
@@ -4442,6 +4446,97 @@ async fn duplicate_groups_return_each_asset_once_when_primary_resources_share_a_
             1
         );
     }
+}
+
+#[tokio::test]
+async fn duplicate_groups_keep_group_and_member_order_with_a_shared_asset() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, device) = seed_account(&pool, "blobs/group-order", "group-order").await;
+    let token = "group-order-token";
+    sqlx::query("UPDATE devices SET token_hash=? WHERE id=?")
+        .bind(sha2::Sha256::digest(token.as_bytes()).to_vec())
+        .bind(device)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut assets = Vec::new();
+    let mut uploads = Vec::new();
+    for (suffix, bytes, created_at) in [
+        ("shared", b"group-a", "2020-01-03"),
+        ("first-a", b"group-a", "2020-01-01"),
+        ("second-a", b"group-a", "2020-01-02"),
+        ("first-b", b"group-b", "2020-01-02"),
+        ("trashed-b", b"group-b", "2020-01-01"),
+    ] {
+        let upload = seed_received_upload(&state, account, device, bytes, suffix).await;
+        let asset = upload_commit::complete(&state, upload, account)
+            .await
+            .unwrap()
+            .asset_id;
+        sqlx::query("UPDATE assets SET created_at = ? WHERE id = ?")
+            .bind(created_at)
+            .bind(asset)
+            .execute(&pool)
+            .await
+            .unwrap();
+        uploads.push(upload);
+        assets.push(asset.to_string());
+    }
+    let mut manifest: Value = sqlx::query_scalar("SELECT request FROM uploads WHERE id=?")
+        .bind(uploads[3])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    manifest["source_asset_id"] = json!("commit-asset-shared");
+    manifest["source_resource_id"] = json!("shared-second-blob");
+    sqlx::query("UPDATE assets SET deleted_at = datetime('now') WHERE source_asset_id = ?")
+        .bind("commit-asset-trashed-b")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = test_router(state.clone()).await;
+    let response = json_body(
+        send(
+            &app,
+            json_request(Method::POST, "/v1/uploads", manifest, Some(token), None),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(response["disposition"], "complete");
+    let groups = get_json(&app, "/v1/duplicates", token).await;
+    let member_ids = |group: &Value| -> Vec<String> {
+        group["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|member| member["asset_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(groups.as_array().unwrap().len(), 2);
+    assert_eq!(
+        groups[0]["content_blake3"],
+        blake3::hash(b"group-a").to_hex().as_str()
+    );
+    assert_eq!(
+        groups[1]["content_blake3"],
+        blake3::hash(b"group-b").to_hex().as_str()
+    );
+    assert_eq!(
+        member_ids(&groups[0]),
+        [assets[1].clone(), assets[2].clone(), assets[0].clone()]
+    );
+    assert_eq!(
+        member_ids(&groups[1]),
+        [assets[3].clone(), assets[0].clone()]
+    );
+    assert_eq!(groups[0]["assets"][2], groups[1]["assets"][1]);
+    let limited = get_json(&app, "/v1/duplicates?limit=1", token).await;
+    assert_eq!(limited, json!([groups[0]]));
+    drop(app);
+    close_test_state(state, pool).await;
 }
 
 #[path = "delete_cleanup_tests.rs"]

@@ -2,10 +2,10 @@
   "base_revision": "a055fdf5ce4bdf6cb943284813e42ba864c74b9d",
   "files": {
     "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "admin-ui/account-settings.css": "1ba2b5d155d1e1a50bae42d3e0c29cb7122421fdd69f3c2b5e10df36768e825f",
-    "admin-ui/content-blocks.css": "c21ed82d2582f582c37082603090b430f56eb31698d711b11750e74cadec3415",
+    "admin-ui/account-settings.css": "14c7c6a4714934b5b09c28895794d98a4d173b6c00b9d7d6b17d7424fa0f5109",
+    "admin-ui/content-blocks.css": "549c20e7cd6585820515a52c0c80e3cca21b25395da227071b056752795b5001",
     "admin-ui/date-range.css": "442dee1c153f7dd077f9f8438f79b833f70eaf8b6be317673f1a3843c3824023",
-    "admin-ui/styles.css": "1c853196e7b4837d077723024deb3cdb0d93df9105c8b64639e18d062c34f91c",
+    "admin-ui/styles.css": "fb06279be56778f48efa52cea04b98321acda355a5c8e702295407c6a2f51171",
     "design-tokens/accessibility.css": "042f0ef590b299af111c06dd8852b50b973622b151665240ae5d94276e768056",
     "design-tokens/reset.css": "20dd1eefeaffe05f2e86c69fd6cf4738b2b12fc863840c60c85afa5bcabb0761",
     "design-tokens/tokens.css": "9b0340899ab099b11af696c026b19282fc84da4ef89474aba8847e3b80902426",

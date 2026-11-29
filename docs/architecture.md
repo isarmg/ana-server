@@ -6,7 +6,7 @@
 
 根 `Cargo.toml` 管理服务端和协议包。`crates/server/` 保存 Server 源码、构建入口和业务测试，`crates/server/src/platform/` 提供服务端的配置、认证、日志、生命周期和 SQLite 模块。`crates/protocol/` 保存 `ana-protocol` 唯一业务协议源码。
 
-`web/` 保存 React 管理界面。`config/` 保存配置示例，`schema/` 保存当前 DDL 和生成定义，`scripts/` 保存构建、检查与打包入口。主机安装和服务模板位于 `tools/install/`。服务端、安装工具和 Web 分别维护根 `Cargo.lock`、`tools/install/Cargo.lock` 和 `web/package-lock.json`。
+`web/` 保存 React 管理界面。`config/` 保存配置示例，`schema/` 保存当前 DDL 和生成定义，`scripts/` 保存构建、检查与打包入口。主机安装和服务模板位于 `tools/install/`。运行时和安装器以同一份 schema 指纹源码验证数据库，并从同一个源码快照构建。服务端、安装工具和 Web 分别维护根 `Cargo.lock`、`tools/install/Cargo.lock` 和 `web/package-lock.json`。
 
 ## 模块与定义来源
 

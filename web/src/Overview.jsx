@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { bytes, deviceStatus, timestamp, validateEmpty, validateOverview } from "./models.js";
+import { deviceAction, requestDeviceAction } from "./deviceActions.js";
+import { bytes, deviceStatus, timestamp, validateOverview } from "./models.js";
 import { useApp } from "./runtime.jsx";
 import { Failure, Pagination, useMutation, useResource } from "./ui.jsx";
 
@@ -52,14 +53,12 @@ export function Overview() {
 
   function selectDevice(device) {
     clearError();
-    setConfirmation(device ? { id: device.id, permanent: device.status === "revoked" } : null);
+    setConfirmation(device ? deviceAction(device) : null);
   }
 
   function confirmDevice() {
-    const { id, permanent } = confirmation;
-    const endpoint = `/api/v1/admin/instances/${encodeURIComponent(id)}${permanent ? "" : "/revoke"}`;
     run(
-      async signal => validateEmpty(await api(endpoint, { method: permanent ? "DELETE" : "POST", signal })),
+      signal => requestDeviceAction(api, confirmation, signal),
       () => {
         setConfirmation(null);
         refresh();
@@ -122,7 +121,7 @@ export function Overview() {
                                   {t("取消", "Cancel")}
                                 </button>
                                 <button type="button" className="xcss-button xcss-danger" disabled={busy} onClick={confirmDevice}>
-                                  {confirmation.permanent ? t("确认删除", "Confirm delete") : t("确认撤销", "Confirm revoke")}
+                                  {confirmation.deleting ? t("确认删除", "Confirm delete") : t("确认撤销", "Confirm revoke")}
                                 </button>
                               </>
                             ) : device && (

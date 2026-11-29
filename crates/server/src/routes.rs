@@ -271,10 +271,7 @@ pub fn router(
         .method_not_allowed_fallback(|| async {
             AppError::new(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
         })
-        .layer(axum::middleware::from_fn(log_request))
-        .layer(axum::middleware::from_fn(
-            crate::platform::server_http::request_context_middleware,
-        )))
+        .layer(axum::middleware::from_fn(log_request)))
 }
 
 async fn create_upload(
