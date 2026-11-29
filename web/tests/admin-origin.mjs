@@ -8,6 +8,7 @@ export async function checkAdminOrigin(browser, previewUrl, session, secure) {
   const cookie = `${cookieName}=${"B".repeat(43)}`;
   const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`;
   const context = await browser.newContext({ locale: "en", serviceWorkers: "block" });
+  let logoutAttempts = 0;
   const accountStats = {
     total_users: 0, online_users: 0, unlimited_users: 0, used_bytes: 0,
     pending_bytes: 0, quota_bytes: 0, users: [], previous_cursor: null, next_cursor: null,
@@ -51,6 +52,10 @@ export async function checkAdminOrigin(browser, previewUrl, session, secure) {
           assert.equal(headers.origin, origin);
           assert.equal(authenticated, true);
           assert.equal(headers["x-csrf-token"], session.csrf_token);
+          if (++logoutAttempts === 1) return route.fulfill({
+            status: 503,
+            json: { code: "platform.unavailable", message: "Unavailable", retryable: true },
+          });
           return route.fulfill({ status: 204, headers: setCookie(`${cookieName}=; Max-Age=0`) });
         default:
           throw new Error(`Unexpected administrator request: ${request.method()} ${url.pathname}`);
@@ -76,13 +81,21 @@ export async function checkAdminOrigin(browser, previewUrl, session, secure) {
     assert.equal(cookies[0].domain, new URL(origin).hostname);
     await page.reload();
     await expect(statistics).toBeVisible();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    const retry = page.getByRole("button", { name: "Retry sign out", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(statistics).toHaveCount(0);
+    assert.equal(logoutAttempts, 1);
+    assert.deepEqual(await context.cookies(origin), cookies);
     const signedOut = page.waitForResponse(response =>
       response.url() === `${origin}/api/v1/auth/logout` && response.status() === 204);
-    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await retry.click();
     await signedOut;
     await expect(signIn).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    assert.equal(logoutAttempts, 2);
     assert.deepEqual(await context.cookies(origin), []);
-    console.log(`${browser.browserType().name()}: ${secure ? "HTTPS" : "HTTP"} administrator sign-in, restore and sign-out passed`);
+    console.log(`${browser.browserType().name()}: ${secure ? "HTTPS" : "HTTP"} administrator sign-in, restore and sign-out retry passed`);
   } finally {
     await context.close();
   }

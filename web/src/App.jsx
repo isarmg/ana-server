@@ -80,16 +80,16 @@ function LoginPage() {
   return <main className="xcss-auth-shell">
     <div className="xcss-auth-content">
       <div className="xcss-login-controls"><PreferenceActions /></div>
+      {auth.accountUpdated && <p role="status">{t("账号已更新，请使用新凭据登录。",
+        "Account updated. Sign in with your updated credentials.")}</p>}
+      {auth.phase === "logoutFailed" && <div className="xcss-content-stack">
+        <Failure error={auth.error} message={t(
+          "未能确认已退出，可重试退出或重新登录。",
+          "Sign out could not be confirmed. Retry signing out or sign in again.",
+        )} />
+        <button className="xcss-button" type="button" onClick={logout}>{t("重试退出", "Retry sign out")}</button>
+      </div>}
       <div className="xcss-auth-card">
-        {auth.accountUpdated && <p role="status">{t("账号已更新，请使用新凭据登录。",
-          "Account updated. Sign in with your updated credentials.")}</p>}
-        {auth.phase === "logoutFailed" && <>
-          <Failure error={auth.error} message={t(
-            "未能确认已退出，可重试退出或重新登录。",
-            "Sign out could not be confirmed. Retry signing out or sign in again.",
-          )} />
-          <button className="xcss-button" type="button" onClick={logout}>{t("重试退出", "Retry sign out")}</button>
-        </>}
         <div className="xcss-product-identity"><strong>ana-server</strong></div>
         {auth.phase === "error"
           ? <Failure error={auth.error} message={t("无法恢复管理员会话。", "Unable to restore administrator session.")} onRetry={restore} />
