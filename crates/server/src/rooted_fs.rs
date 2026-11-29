@@ -190,19 +190,28 @@ mod platform {
                     if name.to_bytes() == b"." || name.to_bytes() == b".." {
                         continue;
                     }
-                    let name =
-                        std::ffi::OsString::from(std::ffi::OsStr::from_bytes(name.to_bytes()));
-                    let metadata = match entries
-                        .fd()
-                        .and_then(|fd| statat(fd, &name, AtFlags::SYMLINK_NOFOLLOW))
-                    {
-                        Ok(metadata) => metadata,
-                        Err(Errno::NOENT) => continue,
-                        Err(error) => return Some(Err(error.into())),
-                    };
-                    if FileType::from_raw_mode(metadata.st_mode) == FileType::Directory {
-                        return Some(Ok(name));
+                    // Directory entry types guide discovery. Storage opens the
+                    // selected directory through the rooted resolver before use.
+                    match entry.file_type() {
+                        FileType::Directory => {}
+                        FileType::Unknown => {
+                            let metadata = match entries
+                                .fd()
+                                .and_then(|fd| statat(fd, name, AtFlags::SYMLINK_NOFOLLOW))
+                            {
+                                Ok(metadata) => metadata,
+                                Err(Errno::NOENT) => continue,
+                                Err(error) => return Some(Err(error.into())),
+                            };
+                            if FileType::from_raw_mode(metadata.st_mode) != FileType::Directory {
+                                continue;
+                            }
+                        }
+                        _ => continue,
                     }
+                    return Some(Ok(std::ffi::OsString::from(std::ffi::OsStr::from_bytes(
+                        name.to_bytes(),
+                    ))));
                 }
             })))
         }

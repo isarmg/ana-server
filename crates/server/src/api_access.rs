@@ -173,20 +173,24 @@ pub async fn audit_events(
     ContractQuery(query): ContractQuery<AuditQuery>,
 ) -> Result<Json<AuditPage>, AppError> {
     let limit = query.limit.unwrap_or(100).clamp(1, 500) as i64;
-    let rows = sqlx::query(
+    // Keep the sequence bound visible to the account/sequence index.
+    let before_clause = query.before.map_or("", |_| "AND sequence < ?3");
+    let sql = format!(
         r#"
         SELECT sequence, actor_kind, action, entity_kind, entity_id,
                (CAST(strftime('%s', occurred_at) AS INTEGER) * 1000) AS occurred_at_ms
         FROM audit_events
-        WHERE account_id = ?1 AND (?2 IS NULL OR sequence < ?2)
-        ORDER BY sequence DESC LIMIT ?3
-        "#,
-    )
-    .bind(auth.account_id)
-    .bind(query.before)
-    .bind(limit + 1)
-    .fetch_all(&state.pool)
-    .await?;
+        WHERE account_id = ?1 {before_clause}
+        ORDER BY sequence DESC LIMIT ?2
+        "#
+    );
+    let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(auth.account_id)
+        .bind(limit + 1);
+    if let Some(before) = query.before {
+        statement = statement.bind(before);
+    }
+    let rows = statement.fetch_all(&state.pool).await?;
     let has_more = rows.len() as i64 > limit;
     let events = rows
         .into_iter()

@@ -1,6 +1,66 @@
 use super::*;
 
 #[tokio::test]
+async fn account_audit_pagination_seeks_across_sequence_gaps() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, device) = seed_account(&pool, "blobs/audit-cursor", "audit-cursor").await;
+    let (foreign, _) = seed_account(&pool, "blobs/audit-foreign", "audit-foreign").await;
+    let token = "audit-cursor-device-token";
+    sqlx::query("UPDATE devices SET token_hash=? WHERE id=?")
+        .bind(sha2::Sha256::digest(token.as_bytes()).to_vec())
+        .bind(device)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut transaction = pool.begin().await.unwrap();
+    for (sequence, owner) in [
+        (2_i64, account),
+        (4, foreign),
+        (8, account),
+        (15, foreign),
+        (21, account),
+        (50, account),
+        (60, foreign),
+    ] {
+        sqlx::query(
+            "INSERT INTO audit_events(sequence,account_id,actor_kind,action,occurred_at) \
+             VALUES(?,?,'device','fixture','2026-01-01 00:00:00')",
+        )
+        .bind(sequence)
+        .bind(owner)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    }
+    transaction.commit().await.unwrap();
+
+    let app = test_router(state.clone()).await;
+    for (bound, expected, next) in [
+        ("", &[50, 21][..], Some(21)),
+        ("&before=21", &[8, 2], None),
+        ("&before=15", &[8, 2], None),
+        ("&before=20", &[8, 2], None),
+        ("&before=2", &[], None),
+        ("&before=0", &[], None),
+        ("&before=-1", &[], None),
+    ] {
+        let page = get_json(&app, format!("/v1/audit-events?limit=2{bound}"), token).await;
+        let sequences = page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["sequence"].as_i64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(sequences, expected, "{bound}");
+        assert_eq!(page["next_sequence"], json!(next), "{bound}");
+    }
+    drop(app);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
 async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;

@@ -241,12 +241,10 @@ async fn orphan_part_cleanup_spans_batches_and_never_follows_directory_links() {
     let (account_id, device_id) = seed_account(&pool, "blobs/batch-cleanup", "batch-cleanup").await;
     let retained =
         seed_received_upload(&state, account_id, device_id, b"retained", "retained-batch").await;
+    let uploads = workspace.data().join("uploads");
     let mut directories = Vec::new();
     for _ in 0..300 {
-        let directory = workspace
-            .data()
-            .join("uploads")
-            .join(Uuid::new_v4().to_string());
+        let directory = uploads.join(Uuid::new_v4().to_string());
         std::fs::create_dir(&directory).unwrap();
         std::fs::write(directory.join("00000000.part"), b"orphan").unwrap();
         std::fs::write(directory.join("commit.lock"), b"lock inode").unwrap();
@@ -258,14 +256,13 @@ async fn orphan_part_cleanup_spans_batches_and_never_follows_directory_links() {
     let outside = tempfile::tempdir().unwrap();
     let outside_part = outside.path().join("00000000.part");
     std::fs::write(&outside_part, b"outside content").unwrap();
-    std::os::unix::fs::symlink(
-        outside.path(),
-        workspace
-            .data()
-            .join("uploads")
-            .join(Uuid::new_v4().to_string()),
-    )
-    .unwrap();
+    let regular = uploads.join(Uuid::new_v4().to_string());
+    std::fs::write(&regular, b"ordinary file").unwrap();
+    let noncanonical = uploads.join("AAAAAAAA-AAAA-4AAA-AAAA-AAAAAAAAAAAA");
+    std::fs::create_dir(&noncanonical).unwrap();
+    let noncanonical_part = noncanonical.join("00000000.part");
+    std::fs::write(&noncanonical_part, b"noncanonical upload directory").unwrap();
+    std::os::unix::fs::symlink(outside.path(), uploads.join(Uuid::new_v4().to_string())).unwrap();
     let report = upload_commit::reconcile_all(&state).await.unwrap();
     assert_eq!((report.upload_parts_removed, report.errors), (300, 0));
     for (directory, inode) in directories {
@@ -284,6 +281,11 @@ async fn orphan_part_cleanup_spans_batches_and_never_follows_directory_links() {
             .exists()
     );
     assert_eq!(std::fs::read(outside_part).unwrap(), b"outside content");
+    assert_eq!(std::fs::read(regular).unwrap(), b"ordinary file");
+    assert_eq!(
+        std::fs::read(noncanonical_part).unwrap(),
+        b"noncanonical upload directory"
+    );
     let report = upload_commit::reconcile_all(&state).await.unwrap();
     assert_eq!((report.upload_parts_removed, report.errors), (0, 0));
     close_test_state(state, pool).await;
