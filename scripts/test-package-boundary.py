@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPT=Path(__file__).with_name("package-server-release.py")
 ROOT=SCRIPT.resolve().parents[1]
@@ -359,6 +359,107 @@ class PackageBoundaryTests(unittest.TestCase):
                     setup.assert_called_once()
                     self.assertEqual(setup.call_args.args[2][-3:], ["admin-reset", "--username", "admin"])
                     process.close.assert_called_once_with(42)
+
+    def test_installation_checks_state_once_before_advancing_the_journal(self):
+        install = load_script("install", ROOT / "tools/install/scripts/install.py")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "config.json"
+            journal_path = root / "journal.json"
+            journal = {"operation_id": "fixture-operation", "main_configuration": None}
+            install.write_main_configuration(config, b"{}", journal, journal_path, replace=False)
+            schema = {"application": "ana-server", "application_version": "current",
+                      "schema_revision": 1, "schema_sha256": "a" * 64}
+            data = root / "external-state"
+            expected = {"product": "ana-server", "root": str(root), "data_dir": str(data),
+                        "schema_identity": schema, "runtime_locks": [{"path": str(data / "lock"), "kind": "file"}],
+                        "initialized": False}
+            ready = {**expected, "initialized": True}
+            password = b"fixture credential\n"
+
+            def verify(helper):
+                def advance(value):
+                    journal["phase"] = value
+                    install.save_install_journal(journal_path, journal)
+                install.verify_installation_state(helper, journal, advance, config, expected,
+                                                  username="admin", password=password)
+
+            for starting in ("configuration-validated", "initialize-intent", "initialized",
+                             "publish-intent", "published", "units-intent", "units-installed"):
+                with self.subTest(starting=starting):
+                    journal["phase"] = starting
+                    install.save_install_journal(journal_path, journal)
+
+                    def report(*args, **kwargs):
+                        durable = json.loads(journal_path.read_bytes())
+                        self.assertEqual(durable["phase"], journal["phase"])
+                        self.assertEqual(durable["phase"], "initialize-intent" if starting == "configuration-validated" else starting)
+                        return ready
+
+                    helper = Mock(side_effect=report)
+                    verify(helper)
+                    if starting in ("configuration-validated", "initialize-intent"):
+                        helper.assert_called_once_with(["--operation-id", "fixture-operation", "initialize",
+                                                        "--username", "admin"], credential=password)
+                        self.assertEqual(json.loads(journal_path.read_bytes())["phase"], "initialized")
+                    else:
+                        helper.assert_called_once_with(["check"])
+                        self.assertEqual(json.loads(journal_path.read_bytes())["phase"], starting)
+
+            invalid = [None, [], {"error": {}}, {**ready, "initialized": False},
+                       {**ready, "initialized": 1}, {**ready, "product": "other"},
+                       {**ready, "root": str(root / "other")}, {**ready, "data_dir": str(root / "other")},
+                       {**ready, "runtime_locks": []}, {**ready, "unexpected": None},
+                       {**ready, "schema_identity": {**schema, "schema_sha256": "b" * 64}},
+                       {**ready, "schema_identity": {**schema, "schema_revision": True}},
+                       {**ready, "schema_identity": {**schema, "schema_revision": 1.0}}]
+            for phase, stopped_at in (("configuration-validated", "initialize-intent"), ("published", "published")):
+                for bad in invalid:
+                    with self.subTest(phase=phase, report=bad):
+                        journal["phase"] = phase
+                        install.save_install_journal(journal_path, journal)
+                        helper = Mock(return_value=bad)
+                        with self.assertRaisesRegex(ValueError, "state report differs"):
+                            verify(helper)
+                        helper.assert_called_once()
+                        self.assertEqual(json.loads(journal_path.read_bytes())["phase"], stopped_at)
+
+            for failure in (ValueError("maintenance subprocess failed"), json.JSONDecodeError("invalid JSON", "", 0)):
+                with self.subTest(failure=failure):
+                    journal["phase"] = "configuration-validated"
+                    helper = Mock(side_effect=failure)
+                    with self.assertRaises(type(failure)):
+                        verify(helper)
+                    helper.assert_called_once()
+                    self.assertEqual(json.loads(journal_path.read_bytes())["phase"], "initialize-intent")
+
+    def test_installation_does_not_checkpoint_a_changed_configuration(self):
+        install = load_script("install", ROOT / "tools/install/scripts/install.py")
+        for change in ("missing", "replaced", "changed"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
+                config = Path(temporary) / "config.json"
+                journal = {"phase": "initialize-intent", "operation_id": "fixture-operation",
+                           "main_configuration": None}
+                install.write_main_configuration(config, b"{}", journal, config.with_name("journal.json"), replace=False)
+                report = {"schema_identity": {"schema_revision": 1}, "initialized": False}
+
+                def initialize(*args, **kwargs):
+                    if change == "missing":
+                        config.unlink()
+                    elif change == "replaced":
+                        replacement = config.with_name("replacement.json")
+                        replacement.write_bytes(b"{}")
+                        replacement.chmod(0o600)
+                        replacement.replace(config)
+                    else:
+                        config.write_bytes(b"[]")
+                    return {**report, "initialized": True}
+
+                phase = Mock()
+                with self.assertRaises((FileNotFoundError, ValueError)):
+                    install.verify_installation_state(initialize, journal, phase, config, report,
+                                                      username="admin", password=b"fixture credential\n")
+                phase.assert_called_once_with("initialize-intent")
 
     def test_current_upgrade_archive_extracts_verified_modes_under_private_umask(self):
         upgrade = load_script("upgrade", ROOT / "tools/install/scripts/upgrade.py")

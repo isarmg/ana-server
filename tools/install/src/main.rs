@@ -158,15 +158,7 @@ async fn execute(cli: Cli) -> anyhow::Result<serde_json::Value> {
                 .context("installation tool lock is required")?,
         )?)
     };
-    let context = products::context(
-        &cli.product,
-        &cli.root,
-        &config,
-        matches!(
-            cli.command,
-            Command::Initialize { .. } | Command::ValidateCredentials { .. }
-        ),
-    )?;
+    let context = products::context(&cli.product, &cli.root, &config, pure_credentials)?;
     let service = if matches!(
         cli.command,
         Command::Initialize { .. } | Command::AdminReset { .. } | Command::Check

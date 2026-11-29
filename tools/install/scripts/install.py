@@ -236,6 +236,19 @@ def managed_directory(path, journal, journal_path, mode, owner=None):
     path.chmod(mode)
     if owner:os.chown(path,*owner)
 
+def read_main_configuration(path, record):
+    information=path.lstat()
+    if not stat.S_ISREG(information.st_mode) or information.st_uid!=os.geteuid() or information.st_nlink!=1 or stat.S_IMODE(information.st_mode) not in (0o600,0o640) or (information.st_dev,information.st_ino)!=(record['device'],record['inode']):
+        raise ValueError('configuration file identity or ownership changed')
+    existing=package.bytes_regular(path,MAX_CONFIGURATION_FILE_BYTES,(stat.S_IMODE(information.st_mode),os.geteuid()))
+    current=path.lstat()
+    if (current.st_dev,current.st_ino)!=(record['device'],record['inode']):
+        raise ValueError('configuration file identity changed while reading')
+    digest=hashlib.sha256(existing).hexdigest()
+    if record['written'] and (len(existing)!=record['size'] or digest!=record['sha256']):
+        raise ValueError('unknown configuration file bytes must be preserved')
+    return information,existing,digest
+
 def write_main_configuration(path, value, journal, journal_path, *, replace):
     """Create or resume config.json; corrections retain the recorded inode."""
     digest=hashlib.sha256(value).hexdigest()
@@ -261,13 +274,7 @@ def write_main_configuration(path, value, journal, journal_path, *, replace):
     previous=record['previous_sha256']
     if (previous is None)!=(record['previous_size'] is None) or (previous is not None and (record['written'] or not valid_digest(previous) or type(record['previous_size']) is not int or not 0<=record['previous_size']<=MAX_CONFIGURATION_FILE_BYTES)):
         raise ValueError('configuration correction authority is invalid')
-    information=path.lstat()
-    if not stat.S_ISREG(information.st_mode) or information.st_uid!=os.geteuid() or information.st_nlink!=1 or stat.S_IMODE(information.st_mode) not in (0o600,0o640) or (information.st_dev,information.st_ino)!=(record['device'],record['inode']):
-        raise ValueError('configuration file identity or ownership changed')
-    existing=package.bytes_regular(path,MAX_CONFIGURATION_FILE_BYTES)
-    existing_digest=hashlib.sha256(existing).hexdigest()
-    if record['written'] and (len(existing)!=record['size'] or existing_digest!=record['sha256']):
-        raise ValueError('unknown configuration file bytes must be preserved')
+    information,existing,existing_digest=read_main_configuration(path,record)
     if (record['sha256'],record['size'])!=(digest,len(value)):
         if not replace or not record['written']:
             raise ValueError('configuration inputs differ from the durable operation')
@@ -295,6 +302,24 @@ def write_main_configuration(path, value, journal, journal_path, *, replace):
     finally:os.close(descriptor)
     record.update(written=True,previous_sha256=None,previous_size=None)
     save_install_journal(journal_path,journal)
+
+def verify_installation_state(helper, journal, phase, config, report, *, username, password):
+    initialize=journal['phase'] in ('configuration-validated','initialize-intent')
+    if initialize:
+        phase('initialize-intent')
+        # Setup verifies the completed state under the runtime locks before it returns.
+        state=helper(['--operation-id',journal['operation_id'],'initialize','--username',username],credential=password)
+    else:
+        state=helper(['check'])
+    if (not isinstance(state,dict) or state.get('initialized') is not True
+            or state!={**report,'initialized':True}
+            or type(state['schema_identity']['schema_revision']) is not int):
+        raise ValueError('initialized state report differs from verified configuration')
+    record=journal['main_configuration']
+    if not record['written']:
+        raise ValueError('configuration has not been completely written')
+    read_main_configuration(config,record)
+    if initialize:phase('initialized')
 
 def retain_private_directory(path, journal, journal_path, identity):
     """Retain a proven empty private ancestor without adopting its business tree."""
@@ -887,7 +912,10 @@ def install(args):
         # Its defaults may be invalid until the selected install input is present.
         helper(['--config',str(config),'validate-credentials','--username',args.username],credential=password)
         report=helper(['--config',str(config),'config-validate'])
-        if report['product']!=product or Path(report['root'])!=root or report['schema_identity']!=manifest['schema_identity']:
+        if (not isinstance(report,dict) or report.get('initialized') is not False
+                or report.get('product')!=product or report.get('root')!=str(root)
+                or report.get('schema_identity')!=manifest['schema_identity']
+                or type(report['schema_identity']['schema_revision']) is not int):
             raise ValueError('configuration/schema report differs from verified package')
         for name in ('state_paths','writable_paths','readonly_paths','config_write_paths',
                      'shared_paths','business_paths','private_directories','private_files'):
@@ -978,15 +1006,7 @@ def install(args):
             control_writers([service['name'] for service in manifest['services']],startup_path,120,
                             fresh=True,unit_directory=SYSTEM_UNIT_DIRECTORY)
         installation_startup(journal,root,manifest)
-        checked=journal['phase'] in ('initialized','publish-intent','published','units-intent','units-installed')
-        if checked:
-            helper(['check'])
-        else:
-            phase('initialize-intent')
-            helper(['--operation-id',journal['operation_id'],'initialize','--username',args.username],credential=password)
-        if journal['phase'] in ('initialize-intent','initialized'):
-            phase('initialized')
-        if not checked:helper(['check'])
+        verify_installation_state(helper,journal,phase,config,report,username=args.username,password=password)
         declared_config_permissions(root,report,identity)
         # No final program/resource is published until generated state passed check.
         if journal['phase']=='initialized': phase('publish-intent')
