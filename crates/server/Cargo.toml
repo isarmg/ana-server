@@ -29,7 +29,6 @@ schemars = "=1.2.3"
 serde_path_to_error = "0.1.20"
 socket2 = "0.6"
 subtle = "2.6"
-url = "2"
 hex.workspace = true
 futures-util.workspace = true
 image.workspace = true
@@ -76,7 +75,6 @@ sha2.workspace = true
 subtle = "2.6"
 thiserror.workspace = true
 tokio = { version = "1.53.2", features = ["rt", "sync", "time"] }
-url = "2"
 
 [lints.rust]
 unsafe_code = "deny"

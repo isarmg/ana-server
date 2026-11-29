@@ -23,9 +23,7 @@ from unit_validation import template_bytes, writable_bytes
 
 MAX_OUTPUT = 1024 * 1024
 INSTALL_JOURNAL_VERSION = 1
-MAX_CONFIGURATION_FILES = 16
 MAX_CONFIGURATION_FILE_BYTES = 1024 * 1024
-MAX_CONFIGURATION_TOTAL_BYTES = 8 * 1024 * 1024
 INSTALL_PHASES = {'staging', 'configuration-validated', 'initialize-intent',
                   'initialized', 'publish-intent', 'published', 'units-intent',
                   'units-installed', 'permissions-verified', 'startup-restored', 'complete'}
@@ -238,49 +236,10 @@ def managed_directory(path, journal, journal_path, mode, owner=None):
     path.chmod(mode)
     if owner:os.chown(path,*owner)
 
-def configuration_inputs(values):
-    """Read bounded, physical input files before creating installation resources."""
-    if len(values)>MAX_CONFIGURATION_FILES:
-        raise ValueError('too many provided configuration files')
-    result={};total=0
-    for value in values:
-        if not isinstance(value,str) or '=' not in value:
-            raise ValueError('configuration file must use REL=SOURCE')
-        relative,source=value.split('=',1)
-        path=safe_path(Path(relative))
-        if not relative or not source or not path.parts or path.is_absolute() or path.as_posix()!=relative or any(part in ('.','..') for part in path.parts) or '\\' in relative or relative=='config.json' or relative in result:
-            raise ValueError('configuration file name must be a unique normalized path below config')
-        source=safe_path(Path(source).absolute())
-        package.private_chain(source.parent)
-        data=package.bytes_regular(source,MAX_CONFIGURATION_FILE_BYTES)
-        total+=len(data)
-        if not data or total>MAX_CONFIGURATION_TOTAL_BYTES:
-            raise ValueError('provided configuration bytes exceed their contract')
-        result[relative]=data
-    return result
-
-def import_configuration_files(root, inputs, report, journal, journal_path):
-    """Import only exact declared read-only files, recording creation before writes."""
-    config=root/'config'
-    readonly={Path(value) for value in report['readonly_paths']}
-    mutable={Path(value) for value in report['config_write_paths']}
-    if set(journal['configuration_files'])-set(inputs):
-        raise ValueError('provided configuration inputs differ from this installation')
-    for relative,value in inputs.items():
-        path=config/relative
-        if path not in readonly or path==config/'config.json' or any(path==selected or path.is_relative_to(selected) or selected.is_relative_to(path) for selected in mutable):
-            raise ValueError('configuration input is not an exact declared read-only file')
-        parents=[];parent=path.parent
-        while parent!=config:
-            parents.append(parent);parent=parent.parent
-        for parent in reversed(parents):
-            managed_directory(parent,journal,journal_path,0o700)
-        write_recorded_configuration(path,value,journal['configuration_files'],relative,journal,journal_path)
-
-def write_recorded_configuration(path, value, records, key, journal, journal_path, *, replace=False):
-    """Create or resume one exact file; corrections retain the recorded inode."""
+def write_main_configuration(path, value, journal, journal_path, *, replace):
+    """Create or resume config.json; corrections retain the recorded inode."""
     digest=hashlib.sha256(value).hexdigest()
-    record=records.get(key)
+    record=journal['main_configuration']
     if record is None:
         descriptor=os.open(path,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
         try:
@@ -289,7 +248,7 @@ def write_recorded_configuration(path, value, records, key, journal, journal_pat
             record={'device':information.st_dev,'inode':information.st_ino,
                     'sha256':digest,'size':len(value),'written':False,
                     'previous_sha256':None,'previous_size':None}
-            records[key]=record
+            journal['main_configuration']=record
             save_install_journal(journal_path,journal)
             parent_fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
             try:os.fsync(parent_fd)
@@ -791,9 +750,8 @@ def install(args):
     controlled_chain(root)
     manifest=package.verify(args.package)
     product=manifest['identity']['product']
-    selected=package.bytes_regular(args.config)
+    selected=package.bytes_regular(args.config,MAX_CONFIGURATION_FILE_BYTES)
     if not isinstance(package.loads(selected),dict): raise ValueError('configuration must be an object')
-    provided=configuration_inputs(getattr(args,'configuration_file',[]))
     password=credential_input()
     # Only the minimum administrator control area precedes the installation lock.
     bootstrap_control(root)
@@ -815,7 +773,12 @@ def install(args):
                 raise ValueError('installation operation must use a canonical v4 UUID')
             if journal['root']!=str(root) or journal['product']!=product or journal['package_sha256']!=package_digest:
                 raise ValueError('another installation owns this unfinished journal')
-            if not isinstance(journal['created_directories'],list) or len(journal['created_directories'])>2048 or not isinstance(journal['retained_directories'],list) or len(journal['retained_directories'])>2048 or not isinstance(journal['configuration_files'],dict) or len(journal['configuration_files'])>MAX_CONFIGURATION_FILES or not isinstance(journal['published_files'],dict) or len(journal['published_files'])>package.MAX_FILES+2 or not isinstance(journal['unit_files'],dict) or len(journal['unit_files'])>32:
+            if journal['configuration_files']!={}:
+                raise ValueError('unexpected installation configuration import records')
+            if (not isinstance(journal['created_directories'],list) or len(journal['created_directories'])>2048
+                    or not isinstance(journal['retained_directories'],list) or len(journal['retained_directories'])>2048
+                    or not isinstance(journal['published_files'],dict) or len(journal['published_files'])>package.MAX_FILES+2
+                    or not isinstance(journal['unit_files'],dict) or len(journal['unit_files'])>32):
                 raise ValueError('installation journal resources exceed their contract')
             allowed_payload={entry['path'] for entry in manifest['files']}|{package.MANIFEST,package.CHECKSUM}
             allowed_units={str(SYSTEM_UNIT_DIRECTORY/service['name']) for service in manifest['services']}
@@ -917,7 +880,7 @@ def install(args):
         replace_input=journal['phase'] in ('staging','configuration-validated')
         if not replace_input and journal['input_config_sha256']!=hashlib.sha256(selected).hexdigest():
             raise ValueError('initialization input differs from the durable install operation')
-        write_recorded_configuration(config,selected,journal,'main_configuration',journal,journal_path,replace=replace_input)
+        write_main_configuration(config,selected,journal,journal_path,replace=replace_input)
         journal['input_config_sha256']=hashlib.sha256(selected).hexdigest()
         save_install_journal(journal_path,journal)
         # Credential validation loads the same product configuration context.
@@ -1015,7 +978,6 @@ def install(args):
             control_writers([service['name'] for service in manifest['services']],startup_path,120,
                             fresh=True,unit_directory=SYSTEM_UNIT_DIRECTORY)
         installation_startup(journal,root,manifest)
-        import_configuration_files(root,provided,report,journal,journal_path)
         checked=journal['phase'] in ('initialized','publish-intent','published','units-intent','units-installed')
         if checked:
             helper(['check'])
@@ -1089,8 +1051,6 @@ def main():
     parser.add_argument('--package',type=Path,required=True)
     parser.add_argument('--root',type=Path,required=True)
     parser.add_argument('--config',type=Path,required=True)
-    parser.add_argument('--configuration-file',action='append',default=[],metavar='REL=SOURCE',
-                        help='Import an exact declared read-only file below ROOT/config; REL is relative to config')
     parser.add_argument('--username',default='admin')
     parser.add_argument('--json',action='store_true',help='Emit the machine-readable installation result')
     args=parser.parse_args()

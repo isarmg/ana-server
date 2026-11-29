@@ -310,7 +310,6 @@ pub trait AdministratorStore: Send + Sync {
     async fn authentication_state(
         &self,
     ) -> Result<Arc<AuthenticationState>, AuthenticationStateError>;
-    fn supports_account_updates(&self) -> bool;
     async fn manage_administrator(
         &self,
         context: &AdministratorManagementContext,
@@ -329,13 +328,6 @@ pub trait AdministratorStore: Send + Sync {
         &self,
         administrator: AdministratorRecord,
         event: SecurityAuditEvent,
-    ) -> Result<(), Self::StoreError>;
-    async fn change_password(
-        &self,
-        administrator_id: &Identifier,
-        password_hash: &str,
-        now_micros: u64,
-        events: [SecurityAuditEvent; 2],
     ) -> Result<(), Self::StoreError>;
     async fn commit_login_success(&self, login: LoginSuccess) -> Result<(), Self::StoreError>;
     async fn touch_session(

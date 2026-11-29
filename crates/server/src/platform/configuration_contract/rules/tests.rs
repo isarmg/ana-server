@@ -17,18 +17,14 @@ fn current_numeric_socket_and_enum_rules_accept_boundaries_and_reject_unsafe_val
         {"kind":"integer-order","fields":["/idle","/total"],"arguments":{"relation":"less-or-equal"}},
         {"kind":"enum","fields":["/mode"],"arguments":{"values":["off","on"]}},
         {"kind":"socket-address","fields":["/bind"],"arguments":{"loopback_when":"/development","nonzero":true}},
-        {"kind":"distinct-sockets","fields":["/bind","/callback"],"arguments":{}}
     ]);
-    let valid = json!({"idle":1,"total":60,"mode":"on","bind":"[::1]:8080","callback":"127.0.0.1:8080","development":true});
+    let valid = json!({"idle":1,"total":60,"mode":"on","bind":"[::1]:8080","development":true});
     validate(rules.clone(), valid.clone()).unwrap();
     for (field, bad) in [
         ("idle", json!(0)),
         ("total", json!(0)),
         ("mode", json!("unknown")),
         ("bind", json!("0.0.0.0:8080")),
-        ("callback", json!("[::1]:8080")),
-        ("callback", json!("0.0.0.0:8080")),
-        ("callback", json!("[::]:8080")),
     ] {
         let mut value = valid.clone();
         value[field] = bad;
@@ -71,32 +67,6 @@ fn state_paths_resolve_fallbacks_and_reject_reserved_or_overlapping_namespaces()
         )
         .is_err()
     );
-}
-
-#[test]
-fn url_rules_match_loopback_and_current_production_rtsp_policy() {
-    let rules = json!([{"kind":"url","fields":["/url"],"arguments":{"allowed_schemes":["rtsp","rtsps"],"no_credentials":true,"no_query":true,"no_fragment":true,"origin_only":true,"production_public_rtsps":true,"development_pointer":"/development"}}]);
-    for valid in ["rtsps://video.example:8322", "rtsps://192.168.1.20:8322"] {
-        validate(rules.clone(), json!({"url":valid,"development":false})).unwrap();
-    }
-    for invalid in [
-        "rtsp://video.example:8554",
-        "rtsps://[::1]:8322",
-        "rtsps://0.0.0.0:8322",
-        "rtsps://localhost:8322",
-        "rtsps://user:pass@video.example:8322",
-        "rtsps://video.example:8322/camera",
-        "rtsps://video.example:8322?secret=private",
-    ] {
-        let error =
-            validate(rules.clone(), json!({"url":invalid,"development":false})).unwrap_err();
-        assert_eq!(error.path, "/url");
-        assert!(!error.to_string().contains("private"));
-    }
-    validate(rules, json!({"url":"rtsp://[::1]:8554","development":true})).unwrap();
-    let loopback = json!([{"kind":"url","fields":["/url"],"arguments":{"allowed_schemes":["http"],"loopback_host":true,"no_credentials":true,"no_query":true,"no_fragment":true}}]);
-    validate(loopback.clone(), json!({"url":"http://[::1]:9997"})).unwrap();
-    assert!(validate(loopback, json!({"url":"http://example.org:9997"})).is_err());
 }
 
 #[test]

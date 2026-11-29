@@ -1,59 +1,10 @@
-//! Current-only lifecycle and metadata checks for a Xcss platform database.
-//!
-//! This crate opens only an existing database whose complete schema identity
-//! and platform component are exactly what the running product compiled for.
+//! Current Ana Server database platform metadata and validation.
 
 mod definition;
 pub use definition::*;
 
-use crate::platform::schema_identity::SchemaIdentity;
-use crate::platform::sqlite::PoolOptions;
-use crate::platform::state_file::{InstanceLock, PrivateStateDirectory, SecureStateFile};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 use thiserror::Error;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProductDescriptor {
-    product_id: String,
-    profile: String,
-    database_file: String,
-}
-
-impl ProductDescriptor {
-    pub fn new(
-        product_id: impl Into<String>,
-        profile: impl Into<String>,
-        database_file: impl Into<String>,
-    ) -> Result<Self, Error> {
-        let descriptor = Self {
-            product_id: product_id.into(),
-            profile: profile.into(),
-            database_file: database_file.into(),
-        };
-        require_product_id(&descriptor.product_id)?;
-        if descriptor.profile != "server-control-plane" {
-            return Err(Error::UnsupportedProfile {
-                actual: descriptor.profile,
-            });
-        }
-        if descriptor.database_file.is_empty() {
-            return Err(Error::InvalidDatabaseFile);
-        }
-        Ok(descriptor)
-    }
-
-    pub fn product_id(&self) -> &str {
-        &self.product_id
-    }
-
-    pub fn profile(&self) -> &str {
-        &self.profile
-    }
-
-    pub fn database_file(&self) -> &str {
-        &self.database_file
-    }
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlatformMetadata {
@@ -63,78 +14,7 @@ pub struct PlatformMetadata {
     pub created_at_micros: u64,
 }
 
-#[derive(Debug)]
-pub struct PlatformDatabase {
-    pool: SqlitePool,
-    metadata: PlatformMetadata,
-    descriptor: ProductDescriptor,
-    _secure_file: SecureStateFile,
-    _instance_lock: InstanceLock,
-}
-
-impl PlatformDatabase {
-    pub async fn open(
-        state_directory: PrivateStateDirectory,
-        product_descriptor: ProductDescriptor,
-        expected_schema: SchemaIdentity,
-    ) -> Result<Self, Error> {
-        Self::open_with_options(
-            state_directory,
-            product_descriptor,
-            expected_schema,
-            PoolOptions::default(),
-        )
-        .await
-    }
-
-    pub async fn open_with_options(
-        state_directory: PrivateStateDirectory,
-        product_descriptor: ProductDescriptor,
-        expected_schema: SchemaIdentity,
-        pool_options: PoolOptions,
-    ) -> Result<Self, Error> {
-        if expected_schema.application != product_descriptor.product_id {
-            return Err(Error::ProductIdentityMismatch {
-                descriptor: product_descriptor.product_id.clone(),
-                schema: expected_schema.application,
-            });
-        }
-        state_directory.verify_identity()?;
-        let instance_lock = state_directory.try_instance_lock()?;
-        let secure_file = state_directory.open_existing(&product_descriptor.database_file)?;
-        let pool = crate::platform::sqlite::open_existing(secure_file.path(), pool_options).await?;
-        secure_file.verify_identity()?;
-        crate::platform::sqlite::require_pool_current_schema(&pool, &expected_schema).await?;
-        let metadata =
-            require_current_platform_metadata(&pool, product_descriptor.profile()).await?;
-        secure_file.verify_identity()?;
-        Ok(Self {
-            pool,
-            metadata,
-            descriptor: product_descriptor,
-            _secure_file: secure_file,
-            _instance_lock: instance_lock,
-        })
-    }
-
-    pub fn pool(&self) -> &SqlitePool {
-        &self.pool
-    }
-
-    pub fn metadata(&self) -> &PlatformMetadata {
-        &self.metadata
-    }
-
-    pub fn descriptor(&self) -> &ProductDescriptor {
-        &self.descriptor
-    }
-
-    pub async fn close(self) {
-        self.pool.close().await;
-    }
-}
-
-pub async fn read_platform_metadata(pool: &SqlitePool) -> Result<PlatformMetadata, Error> {
+async fn read_platform_metadata(pool: &SqlitePool) -> Result<PlatformMetadata, Error> {
     validate_platform_table(pool).await?;
     let rows = sqlx::query(PLATFORM_METADATA_READ_SQL)
         .fetch_all(pool)
@@ -171,8 +51,7 @@ pub async fn read_platform_metadata(pool: &SqlitePool) -> Result<PlatformMetadat
     })
 }
 
-/// Inserts the single current platform metadata row while a product creates
-/// its current schema. Product rows remain outside this crate.
+/// Inserts the current platform metadata row while installing the schema.
 pub async fn initialize_current_platform_metadata(
     connection: &mut SqliteConnection,
     profile: &str,
@@ -263,20 +142,6 @@ fn require_supported_profile(profile: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn require_product_id(value: &str) -> Result<(), Error> {
-    let bytes = value.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 63
-        || !bytes[0].is_ascii_lowercase()
-        || !bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-    {
-        return Err(Error::InvalidProductId);
-    }
-    Ok(())
-}
-
 fn positive_u32(field: &'static str, value: i64) -> Result<u32, Error> {
     let value = u32::try_from(value).map_err(|_| Error::InvalidPlatformInteger { field, value })?;
     if value == 0 {
@@ -295,21 +160,11 @@ fn nonnegative_u64(field: &'static str, value: i64) -> Result<u64, Error> {
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("product ID is not canonical")]
-    InvalidProductId,
     #[error("platform database requires profile server-control-plane, found {actual}")]
     UnsupportedProfile { actual: String },
-    #[error("database file name is empty")]
-    InvalidDatabaseFile,
-    #[error("descriptor product {descriptor} differs from schema application {schema}")]
-    ProductIdentityMismatch { descriptor: String, schema: String },
-    #[error(transparent)]
-    StateFile(#[from] crate::platform::state_file::Error),
-    #[error(transparent)]
-    Sqlite(#[from] crate::platform::sqlite::Error),
     #[error("platform metadata table is missing")]
     PlatformMetadataTableMissing,
-    #[error("platform metadata DDL differs from the current xcss DDL")]
+    #[error("platform metadata DDL differs from the current schema")]
     PlatformMetadataDdlMismatch,
     #[error("platform metadata must contain exactly one row, found {actual}")]
     PlatformMetadataRowCount { actual: usize },
@@ -338,90 +193,6 @@ pub enum Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
-
-    async fn current_database(
-        profile: &str,
-    ) -> Result<
-        (tempfile::TempDir, PrivateStateDirectory, SchemaIdentity),
-        Box<dyn std::error::Error>,
-    > {
-        let parent = tempfile::tempdir()?;
-        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700))?;
-        let state = PrivateStateDirectory::create(parent.path().join("state"))?;
-        state.create_file("state.sqlite3")?;
-        let pool = crate::platform::sqlite::open_existing(
-            state.path().join("state.sqlite3"),
-            PoolOptions::new(1),
-        )
-        .await?;
-        sqlx::raw_sql(crate::platform::sqlite::PRODUCT_METADATA_DDL)
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(PLATFORM_METADATA_DDL).execute(&pool).await?;
-        sqlx::query(
-            "INSERT INTO _common_platform_metadata(\
-               singleton, platform_generation, platform_schema_revision, profile, created_at_micros\
-             ) VALUES(1, 1, 1, ?, 7)",
-        )
-        .bind(profile)
-        .execute(&pool)
-        .await?;
-        let fingerprint = crate::platform::sqlite::schema_fingerprint(&pool).await?;
-        let identity = SchemaIdentity::new("example-product", "0.5.0", 1, fingerprint)?;
-        sqlx::query(
-            "INSERT INTO product_metadata(\
-               singleton, application, application_version, schema_revision, schema_sha256\
-             ) VALUES(1, ?, ?, ?, ?)",
-        )
-        .bind(&identity.application)
-        .bind(&identity.application_version)
-        .bind(i64::try_from(identity.schema_revision)?)
-        .bind(&identity.schema_sha256)
-        .execute(&pool)
-        .await?;
-        pool.close().await;
-        Ok((parent, state, identity))
-    }
-
-    #[tokio::test]
-    async fn opens_only_the_exact_current_platform_database()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (_parent, state, identity) = current_database("server-control-plane").await?;
-        let descriptor =
-            ProductDescriptor::new("example-product", "server-control-plane", "state.sqlite3")?;
-        let database = PlatformDatabase::open(state.clone(), descriptor, identity).await?;
-        assert_eq!(database.metadata().created_at_micros, 7);
-        assert!(matches!(
-            PlatformDatabase::open(
-                state,
-                ProductDescriptor::new(
-                    "example-product",
-                    "server-control-plane",
-                    "state.sqlite3",
-                )?,
-                SchemaIdentity::new("example-product", "9.9.9", 1, "0".repeat(64))?,
-            )
-            .await,
-            Err(Error::StateFile(crate::platform::state_file::Error::LockUnavailable { .. }))
-        ));
-        database.close().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn rejects_wrong_platform_profile() -> Result<(), Box<dyn std::error::Error>> {
-        let (_parent, state, identity) = current_database("server-filesystem").await?;
-        let error = PlatformDatabase::open(
-            state,
-            ProductDescriptor::new("example-product", "server-control-plane", "state.sqlite3")?,
-            identity,
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(error, Error::PlatformProfileMismatch { .. }));
-        Ok(())
-    }
 
     #[tokio::test]
     async fn initializes_and_validates_current_platform_metadata()

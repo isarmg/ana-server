@@ -35,7 +35,7 @@ pub(crate) struct ReconcileReport {
     pub recovered: u64,
     pub marked_unknown: u64,
     pub orphan_stages_removed: u64,
-    pub orphan_upload_parts_removed: u64,
+    pub upload_parts_removed: u64,
     pub orphan_blobs_removed: u64,
     pub errors: u64,
 }
@@ -274,6 +274,9 @@ async fn complete_work(
             cleanup_committed_stage(state, ready.upload_id, ready.account_path, staged_key).await
     {
         tracing::warn!(upload_id = %upload_id, ?error, "committed staged blob needs reconciliation cleanup");
+    }
+    if let Err(error) = state.storage.remove_upload_parts(upload_id) {
+        tracing::warn!(%upload_id, ?error, "committed upload parts need reconciliation cleanup");
     }
     Ok(outcome)
 }
@@ -871,9 +874,29 @@ fn stop_at<T>(_current: Option<T>, _expected: T) -> Result<(), AppError> {
 
 /// Scan descriptor-owned directories and compare a bounded batch with SQLite.
 /// Retain every upload lock inode; late part writers are cleaned on a later pass.
-pub(crate) async fn reconcile_orphan_upload_parts(
+pub(crate) async fn reclaim_disposable_upload_parts(
     state: &AppState,
-) -> Result<(u64, u64), AppError> {
+    upload_id: Uuid,
+) -> Result<u64, AppError> {
+    if !state.storage.has_upload_parts(upload_id)? {
+        return Ok(0);
+    }
+    let _guard = state.storage.lock_upload_commit(upload_id).await?;
+    let commit_state: Option<String> =
+        sqlx::query_scalar("SELECT commit_state FROM uploads WHERE id = ?")
+            .bind(upload_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    if commit_state
+        .as_deref()
+        .is_some_and(|phase| phase != COMMITTED)
+    {
+        return Ok(0);
+    }
+    state.storage.remove_upload_parts(upload_id)
+}
+
+async fn reconcile_upload_parts(state: &AppState) -> Result<(u64, u64), AppError> {
     let mut directories = state.storage.upload_directories()?;
     let mut removed = 0_u64;
     let mut errors = 0_u64;
@@ -885,8 +908,9 @@ pub(crate) async fn reconcile_orphan_upload_parts(
         if batch.is_empty() {
             break;
         }
-        let mut query =
-            sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT id FROM uploads WHERE id IN (");
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT id FROM uploads WHERE commit_state <> 'committed' AND id IN (",
+        );
         {
             let mut separated = query.separated(",");
             for id in &batch {
@@ -904,11 +928,11 @@ pub(crate) async fn reconcile_orphan_upload_parts(
             if retained.contains(&id) {
                 continue;
             }
-            match state.storage.remove_orphan_upload_parts(id) {
+            match reclaim_disposable_upload_parts(state, id).await {
                 Ok(count) => removed = removed.saturating_add(count),
                 Err(error) => {
                     errors = errors.saturating_add(1);
-                    tracing::warn!(upload_id = %id, ?error, "orphan upload parts will be retried");
+                    tracing::warn!(upload_id = %id, ?error, "upload part cleanup will be retried");
                 }
             }
         }
@@ -986,8 +1010,8 @@ pub(crate) async fn reconcile_all(state: &AppState) -> Result<ReconcileReport, A
         .saturating_add(blob_report.removed);
     report.errors = report.errors.saturating_add(blob_report.errors);
 
-    let (removed, errors) = reconcile_orphan_upload_parts(state).await?;
-    report.orphan_upload_parts_removed = report.orphan_upload_parts_removed.saturating_add(removed);
+    let (removed, errors) = reconcile_upload_parts(state).await?;
+    report.upload_parts_removed = report.upload_parts_removed.saturating_add(removed);
     report.errors = report.errors.saturating_add(errors);
 
     let (removed, errors) = reconcile_orphan_stages(state).await?;

@@ -6,4 +6,4 @@
 
 `crates/server/src/config_definition.rs`、`installation_definition.rs`、当前 DDL 及构建入口生成与源码身份绑定的配置、凭据、资源和数据契约。仓库内的独立 setup 辅助程序实施初始化、校验及维护；产品源码中不保留运行入口不可达的安装实现。
 
-正式打包由 `scripts/package-server-release.py` 使用同一提交中的 `tools/install`。打包入口验证干净工作树、与 Cargo 版本对应的带注释标签、编译来源与 Web 清单。SBOM 记录实际依赖图、最终文件、独立程序及第三方资源。打包器验证 `share/package.json`、`share/package.sha256` 和实际载荷后，工作流才发布制品。
+GitHub 的标签构建使用同一提交中的 `tools/install` 生成一份归档，由 systemd 安装验收后按 SHA-256 发布这份归档。本地打包入口为 `scripts/package-server-release.py`。构建核对干净工作树、带注释标签、Cargo 版本和 Web 清单。SBOM 记录实际依赖图、最终文件、独立程序及第三方资源，打包器校验包内清单和载荷。

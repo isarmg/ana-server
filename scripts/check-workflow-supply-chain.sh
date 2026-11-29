@@ -22,6 +22,8 @@ current_file=""
 current_job=""
 job_runner=""
 job_timeout=""
+job_condition=""
+job_needs=""
 job_permissions_seen=0
 job_permission_count=0
 job_permission_name=""
@@ -47,9 +49,13 @@ finish_job() {
   [[ "$job_permission_name" == "contents" ]] ||
     fail "$current_file: job '$current_job' grants unexpected '$job_permission_name' permission"
 
-  if [[ "$current_file" == ".github/workflows/release.yml" && "$current_job" == "publish" ]]; then
+  if [[ "$current_file" == ".github/workflows/ci.yml" && "$current_job" == "publish" ]]; then
     [[ "$job_permission_level" == "write" ]] ||
       fail "$current_file: publish job requires contents: write"
+    [[ "$job_condition" == "\${{ github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted }}" ]] ||
+      fail "$current_file: publish job must run only for a tag push"
+    [[ "$job_needs" == "installed_candidate" ]] ||
+      fail "$current_file: publish job must depend on the installed candidate"
   else
     [[ "$job_permission_level" == "read" ]] ||
       fail "$current_file: job '$current_job' must use contents: read"
@@ -84,6 +90,8 @@ for current_file in "${workflow_files[@]}"; do
       current_job="$next_job"
       job_runner=""
       job_timeout=""
+      job_condition=""
+      job_needs=""
       job_permissions_seen=0
       job_permission_count=0
       job_permission_name=""
@@ -100,6 +108,16 @@ for current_file in "${workflow_files[@]}"; do
     if [[ -n "$current_job" && "$line" =~ ^\ \ \ \ timeout-minutes:[[:space:]]*([^[:space:]#]+) ]]; then
       [[ -z "$job_timeout" ]] || fail "$current_file:$line_number duplicates timeout-minutes"
       job_timeout="${BASH_REMATCH[1]}"
+    fi
+
+    if [[ -n "$current_job" && "$line" =~ ^\ \ \ \ if:[[:space:]]*(.+)$ ]]; then
+      [[ -z "$job_condition" ]] || fail "$current_file:$line_number duplicates job if"
+      job_condition="${BASH_REMATCH[1]}"
+    fi
+
+    if [[ -n "$current_job" && "$line" =~ ^\ \ \ \ needs:[[:space:]]*(.+)$ ]]; then
+      [[ -z "$job_needs" ]] || fail "$current_file:$line_number duplicates job needs"
+      job_needs="${BASH_REMATCH[1]}"
     fi
 
     if [[ -n "$current_job" && "$line" =~ ^\ \ \ \ permissions:[[:space:]]*$ ]]; then

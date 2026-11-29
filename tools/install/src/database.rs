@@ -114,11 +114,15 @@ async fn check_connection(
         database.fingerprint_algorithm == "sqlite-schema-v1",
         "unsupported schema fingerprint algorithm"
     );
-    let fingerprint = sqlite::schema_fingerprint(&mut *connection).await?;
+    let fingerprint = match &database.schema_stamp {
+        Some(stamp) => {
+            sqlite::require_current_schema(connection, stamp)
+                .await?
+                .schema_sha256
+        }
+        None => sqlite::schema_fingerprint(&mut *connection).await?,
+    };
     database.schema_identity.verify_fingerprint(&fingerprint)?;
-    if let Some(stamp) = &database.schema_stamp {
-        sqlite::require_current_schema(connection, stamp).await?;
-    }
     let integrity: String = sqlx::query_scalar("PRAGMA integrity_check(1)")
         .fetch_one(&mut *connection)
         .await?;

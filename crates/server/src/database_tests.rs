@@ -2081,11 +2081,15 @@ async fn upload_commit_recovers_every_durable_crash_boundary_after_restart() {
             &format!("restart-{index}"),
         )
         .await;
+        let part_file = workspace
+            .data()
+            .join(format!("uploads/{upload_id}/00000000.part"));
         let error =
             upload_commit::complete_with_failpoint(&state, upload_id, account_id, failpoint)
                 .await
                 .expect_err("failpoint simulates process death");
         assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(part_file.is_file());
         let resources_before: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM resources r JOIN uploads u ON u.asset_id = r.asset_id WHERE u.id = ?",
         )
@@ -2140,6 +2144,15 @@ async fn upload_commit_recovers_every_durable_crash_boundary_after_restart() {
             assert!(!workspace.data().join(staged_key).exists());
         }
         assert!(workspace.data().join(final_key).is_file());
+        assert!(!part_file.exists(), "restart reclaims committed bytes");
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM upload_parts WHERE upload_id = ? AND received_at IS NOT NULL",
+        )
+        .bind(upload_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipt_count, 1, "restart keeps the part receipt");
     }
     close_test_state(state, pool).await;
 }
@@ -2383,6 +2396,18 @@ async fn deleting_completed_asset_reclaims_orphan_upload_parts() {
     let completed = upload_commit::complete(&state, upload_id, account_id)
         .await
         .unwrap();
+    // Older installs could leave a numbered part alongside this committed receipt.
+    let part_path = workspace
+        .data()
+        .join(format!("uploads/{upload_id}/00000000.part"));
+    std::fs::write(&part_path, b"delete media").unwrap();
+    let unrelated_directory = workspace
+        .data()
+        .join("uploads")
+        .join(Uuid::new_v4().to_string());
+    std::fs::create_dir(&unrelated_directory).unwrap();
+    let unrelated_part = unrelated_directory.join("00000000.part");
+    std::fs::write(&unrelated_part, b"another asset's orphan").unwrap();
     let retained = seed_received_upload(
         &state,
         account_id,
@@ -2411,12 +2436,13 @@ async fn deleting_completed_asset_reclaims_orphan_upload_parts() {
     )
     .await
     .unwrap();
-    let part_path = workspace
-        .data()
-        .join(format!("uploads/{upload_id}/00000000.part"));
     assert!(
         !part_path.exists(),
         "asset deletion must not leave untracked upload bytes"
+    );
+    assert!(
+        unrelated_part.is_file(),
+        "deletion must not scan unrelated upload directories"
     );
     assert!(
         workspace
@@ -2431,7 +2457,11 @@ async fn deleting_completed_asset_reclaims_orphan_upload_parts() {
         .await
         .unwrap();
     let report = upload_commit::reconcile_all(&state).await.unwrap();
-    assert_eq!(report.orphan_upload_parts_removed, 1);
+    assert_eq!(report.upload_parts_removed, 2);
+    assert!(
+        !unrelated_part.exists(),
+        "periodic reconciliation still sweeps orphans"
+    );
     assert!(
         !workspace
             .data()
@@ -2557,10 +2587,8 @@ async fn orphan_part_cleanup_spans_batches_and_never_follows_directory_links() {
             .join(Uuid::new_v4().to_string()),
     )
     .unwrap();
-    let (removed, errors) = upload_commit::reconcile_orphan_upload_parts(&state)
-        .await
-        .unwrap();
-    assert_eq!((removed, errors), (300, 0));
+    let report = upload_commit::reconcile_all(&state).await.unwrap();
+    assert_eq!((report.upload_parts_removed, report.errors), (300, 0));
     for (directory, inode) in directories {
         assert!(!directory.join("00000000.part").exists());
         assert_eq!(
@@ -2577,12 +2605,8 @@ async fn orphan_part_cleanup_spans_batches_and_never_follows_directory_links() {
             .exists()
     );
     assert_eq!(std::fs::read(outside_part).unwrap(), b"outside content");
-    assert_eq!(
-        upload_commit::reconcile_orphan_upload_parts(&state)
-            .await
-            .unwrap(),
-        (0, 0)
-    );
+    let report = upload_commit::reconcile_all(&state).await.unwrap();
+    assert_eq!((report.upload_parts_removed, report.errors), (0, 0));
     close_test_state(state, pool).await;
 }
 

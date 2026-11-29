@@ -20,19 +20,6 @@ fn numeric_semantics_reject_overflow_types_and_strict_boundary() {
     for left in [Value::from(1000), Value::from(u64::MAX), Value::Bool(false)] {
         assert!(validate_rule(&scaled, &json!({"left":left,"right":1}), root).is_err());
     }
-    let sum = rule(
-        "integer-sum-order",
-        &["/a", "/b", "/limit"],
-        json!({"relation":"less-than"}),
-    );
-    assert!(validate_rule(&sum, &json!({"a":90,"b":10,"limit":101}), root).is_ok());
-    for value in [
-        json!({"a":90,"b":10,"limit":100}),
-        json!({"a":u64::MAX,"b":1,"limit":u64::MAX}),
-        json!({"a":false,"b":10,"limit":101}),
-    ] {
-        assert!(validate_rule(&sum, &value, root).is_err());
-    }
     for args in [
         json!({"relation":"less-than","right_scale":0}),
         json!({"relation":"less-than","right_scale":true}),
@@ -40,36 +27,6 @@ fn numeric_semantics_reject_overflow_types_and_strict_boundary() {
     ] {
         let bad = rule("integer-order", &["/left", "/right"], args);
         assert!(validate_rule(&bad, &json!({"left":0,"right":1}), root).is_err());
-    }
-}
-#[test]
-fn template_grammar_counts_literal_runs_adjacent_tokens_and_utf8() {
-    let rule = rule(
-        "token-template",
-        &["/format"],
-        json!({"maximum_bytes":4096,"maximum_tokens":128,"marker":"$","variables":["status","request"],"header_prefix":"http_","header_name_encoding":"ascii-lowercase-underscore-to-hyphen"}),
-    );
-    let root = Path::new("/tmp/contract-root");
-    for value in [
-        String::new(),
-        "$status$request".into(),
-        "$http_X_Request_ID".into(),
-        "$status".repeat(128),
-        "$status ".repeat(64),
-        "文".repeat(1365),
-    ] {
-        assert!(validate_rule(&rule, &json!({"format":value}), root).is_ok());
-    }
-    for value in [
-        "$removed$status".into(),
-        "$$status".into(),
-        "$http_".into(),
-        "$http_文".into(),
-        "$status".repeat(129),
-        "$status ".repeat(65),
-        "文".repeat(1366),
-    ] {
-        assert!(validate_rule(&rule, &json!({"format":value}), root).is_err());
     }
 }
 #[test]
@@ -100,19 +57,10 @@ fn unsupported_installation_payloads_must_be_empty() {
     assert!(validator.is_valid(&Value::Null));
     assert!(!validator.is_valid(&json!({})));
 }
+
 #[test]
-fn distinct_socket_wildcards_conflict_with_specific_listeners() {
-    let constraint = rule("distinct-sockets", &["/a", "/b"], json!({}));
-    let root = Path::new("/tmp/contract-root");
-    for b in ["127.0.0.1:1234", "[::1]:1234", "0.0.0.0:1234"] {
-        assert!(validate_rule(&constraint, &json!({"a":"0.0.0.0:1234","b":b}), root).is_err());
-    }
-    assert!(
-        validate_rule(
-            &constraint,
-            &json!({"a":"127.0.0.1:1234","b":"127.0.0.2:1234"}),
-            root
-        )
-        .is_ok()
-    );
+fn rejects_rules_outside_the_ana_server_contract() {
+    let rule = rule("distinct-sockets", &["/bind", "/callback"], json!({}));
+    let settings = json!({"bind":"127.0.0.1:1234","callback":"127.0.0.1:1235"});
+    assert!(validate_rule(&rule, &settings, Path::new("/tmp/contract-root")).is_err());
 }

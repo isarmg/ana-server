@@ -217,25 +217,6 @@ fn apply(rule: &Rule, value: &Value, root: &Path) -> Result<()> {
                 return Err(Reason::InvalidValue);
             }
         }
-        "distinct-sockets" => {
-            keys(args, &[])?;
-            if rule.fields.len() < 2 {
-                return mapping();
-            }
-            let mut sockets = Vec::new();
-            for pointer in &rule.fields {
-                let address = socket(candidate(value, pointer)?)?;
-                if sockets.iter().any(|other: &SocketAddr| {
-                    other.port() == address.port()
-                        && (other.ip() == address.ip()
-                            || other.ip().is_unspecified()
-                            || address.ip().is_unspecified())
-                }) {
-                    return Err(Reason::InvalidValue);
-                }
-                sockets.push(address);
-            }
-        }
         "path" => {
             fields(rule, 1)?;
             keys(args, &["optional", "absolute"])?;
@@ -360,87 +341,6 @@ fn apply(rule: &Rule, value: &Value, root: &Path) -> Result<()> {
                 .ok_or(Reason::InvalidMapping)?;
             if !candidate(value, &rule.fields[0])?.is_null() && (!development || bound) {
                 return Err(Reason::InvalidValue);
-            }
-        }
-        "url" => {
-            fields(rule, 1)?;
-            keys(
-                args,
-                &[
-                    "allowed_schemes",
-                    "no_credentials",
-                    "no_query",
-                    "no_fragment",
-                    "loopback_host",
-                    "origin_only",
-                    "production_public_rtsps",
-                    "development_pointer",
-                    "relative_path",
-                ],
-            )?;
-            let input = candidate(value, &rule.fields[0])?
-                .as_str()
-                .ok_or(Reason::TypeMismatch)?;
-            if input.len() > MAX_TEXT_BYTES || input.chars().any(char::is_control) {
-                return Err(Reason::InvalidValue);
-            }
-            if flag(args, "relative_path", false)?
-                && input.starts_with('/')
-                && !input.starts_with("//")
-            {
-                if input.contains(['?', '#']) {
-                    return Err(Reason::InvalidValue);
-                }
-                return Ok(());
-            }
-            let parsed = url::Url::parse(input).map_err(|_| Reason::InvalidValue)?;
-            let schemes = args
-                .get("allowed_schemes")
-                .and_then(Value::as_array)
-                .ok_or(Reason::InvalidMapping)?;
-            if schemes.is_empty()
-                || schemes.len() > MAX_FIELDS
-                || schemes.iter().any(|s| s.as_str().is_none())
-            {
-                return mapping();
-            }
-            let host = parsed.host().ok_or(Reason::InvalidValue)?;
-            // Non-special schemes such as RTSP can expose a numeric host as
-            // Domain, including bracketed IPv6. Parse that representation too.
-            let address = match &host {
-                url::Host::Domain(s) => s
-                    .strip_prefix('[')
-                    .and_then(|s| s.strip_suffix(']'))
-                    .unwrap_or(s)
-                    .parse::<std::net::IpAddr>()
-                    .ok(),
-                url::Host::Ipv4(ip) => Some(std::net::IpAddr::V4(*ip)),
-                url::Host::Ipv6(ip) => Some(std::net::IpAddr::V6(*ip)),
-            };
-            let loopback = matches!(&host, url::Host::Domain(s) if s.eq_ignore_ascii_case("localhost"))
-                || address.is_some_and(|ip| ip.is_loopback());
-            let unspecified = address.is_some_and(|ip| ip.is_unspecified());
-            if !schemes.iter().any(|s| s.as_str() == Some(parsed.scheme()))
-                || (flag(args, "no_credentials", false)?
-                    && (!parsed.username().is_empty() || parsed.password().is_some()))
-                || (flag(args, "no_query", false)? && parsed.query().is_some())
-                || (flag(args, "no_fragment", false)? && parsed.fragment().is_some())
-                || (flag(args, "loopback_host", false)? && !loopback)
-                || (flag(args, "origin_only", false)? && !matches!(parsed.path(), "" | "/"))
-            {
-                return Err(Reason::InvalidValue);
-            }
-            if flag(args, "production_public_rtsps", false)? {
-                let pointer = text(args, "development_pointer")?;
-                if !valid_pointer(pointer) {
-                    return mapping();
-                }
-                let development = candidate(value, pointer)?
-                    .as_bool()
-                    .ok_or(Reason::TypeMismatch)?;
-                if !development && (parsed.scheme() != "rtsps" || loopback || unspecified) {
-                    return Err(Reason::InvalidValue);
-                }
             }
         }
         _ => return mapping(),

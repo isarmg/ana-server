@@ -155,7 +155,6 @@ struct Active {
     journal: Journal,
     files: BTreeMap<PathBuf, bool>,
     directories: Vec<PathBuf>,
-    imported: std::collections::BTreeSet<PathBuf>,
 }
 thread_local! {static ACTIVE:RefCell<Option<Active>>=const{RefCell::new(None)};}
 pub struct Session;
@@ -248,6 +247,12 @@ impl Session {
             install["package_sha256"] == hash(&manifest),
             "creation package identity differs"
         );
+        ensure!(
+            install["configuration_files"]
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty),
+            "unexpected installation configuration import records"
+        );
         let mut files = BTreeMap::new();
         for database in &context.contract.databases {
             ensure!(
@@ -332,34 +337,12 @@ impl Session {
                 objects: Vec::new(),
             }
         };
-        let mut imported = std::collections::BTreeSet::new();
-        for (name, record) in install["configuration_files"]
-            .as_object()
-            .context("installation import records missing")?
-        {
-            let path = context.root.join("config").join(name);
-            crate::contracts::normalized(&path)?;
-            ensure!(
-                path.starts_with(context.root.join("config")),
-                "configuration import escaped root"
-            );
-            let info = fs::symlink_metadata(&path)?;
-            ensure!(
-                record["written"] == true
-                    && record["device"] == info.dev()
-                    && record["inode"] == info.ino()
-                    && record["sha256"] == hash(&crate::contracts::read(&path, 4 * 1024 * 1024)?),
-                "configuration import authority differs"
-            );
-            imported.insert(path);
-        }
         let active = Active {
             path,
             administrator_uid: ADMINISTRATOR_UID,
             journal,
             files,
             directories,
-            imported,
         };
         validate(&active)?;
         save(&active)?;
@@ -468,8 +451,7 @@ fn validate(active: &Active) -> anyhow::Result<()> {
                     .journal
                     .objects
                     .iter()
-                    .any(|object| object.path == *path)
-                    || active.imported.contains(path),
+                    .any(|object| object.path == *path),
                 "unrecorded initialization file must be preserved"
             );
         }
@@ -582,7 +564,6 @@ mod tests {
                 journal,
                 files,
                 directories: vec![state],
-                imported: Default::default(),
             },
         )
     }

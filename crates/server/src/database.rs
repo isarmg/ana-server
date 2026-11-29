@@ -343,6 +343,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_existing_database_with_the_wrong_platform_profile_is_rejected() {
+        let temporary = tempfile::tempdir().unwrap();
+        let database = temporary.path().join("current.sqlite3");
+        let url = format!("sqlite://{}", database.display());
+        initialize_current_database(&database).unwrap();
+        let pool = connect(&url).await.unwrap();
+        sqlx::query("UPDATE _common_platform_metadata SET profile = 'another-platform'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!ready(&pool).await);
+        pool.close().await;
+
+        let error = connect(&url).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<crate::platform::platform_db::Error>(),
+            Some(crate::platform::platform_db::Error::PlatformProfileMismatch { .. })
+        ));
+    }
+
+    #[tokio::test]
     async fn current_schema_fingerprint_matches_compiled_contract() {
         let temporary = tempfile::tempdir().unwrap();
         let database = temporary.path().join("current.sqlite3");

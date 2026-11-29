@@ -355,15 +355,15 @@ pub async fn delete_asset_permanently(
     // The receipt is the only recovery authority for a published object whose
     // metadata transaction has not completed. Preserve it until reconciliation
     // establishes a terminal state; receiving uploads own only disposable parts.
-    let unresolved_commit: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM uploads WHERE asset_id = ? AND account_id = ? \
-         AND commit_state IN ('commit_started','finalizing','unknown'))",
+    let related_uploads: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, commit_state IN ('commit_started','finalizing','unknown') \
+         FROM uploads WHERE asset_id = ? AND account_id = ?",
     )
     .bind(asset_id)
     .bind(auth.account_id)
-    .fetch_one(&mut *transaction)
+    .fetch_all(&mut *transaction)
     .await?;
-    if unresolved_commit {
+    if related_uploads.iter().any(|(_, unresolved)| *unresolved) {
         return Err(AppError::conflict(
             "asset contains an unresolved upload commit; review or reconcile it before deletion",
         ));
@@ -399,13 +399,15 @@ pub async fn delete_asset_permanently(
     // The asset deletion is already durable. Physical reclamation is a
     // separate, retryable close-out step; never return 500 after committing
     // the user-visible delete because that would invite an unsafe replay.
-    let parts_pending = match crate::upload_commit::reconcile_orphan_upload_parts(&state).await {
-        Ok((_, errors)) => errors != 0,
-        Err(error) => {
-            tracing::warn!(?error, "deleted upload parts await reconciliation");
-            true
+    let mut parts_pending = false;
+    for (upload_id, _) in related_uploads {
+        if let Err(error) =
+            crate::upload_commit::reclaim_disposable_upload_parts(&state, upload_id).await
+        {
+            tracing::warn!(%upload_id, ?error, "deleted upload parts await reconciliation");
+            parts_pending = true;
         }
-    };
+    }
     match reconcile_orphan_blobs(&state, Some(auth.account_id)).await {
         Ok(report) if report.errors == 0 && !parts_pending => Ok(StatusCode::NO_CONTENT),
         Ok(report) => {

@@ -113,6 +113,7 @@ impl LocalStorage {
         })
     }
 
+    #[cfg(test)]
     pub async fn put_part(
         &self,
         upload_id: Uuid,
@@ -120,8 +121,20 @@ impl LocalStorage {
         body: Body,
         max_part_bytes: usize,
     ) -> Result<(), AppError> {
+        let temporary = self
+            .stage_part(upload_id, spec, body, max_part_bytes)
+            .await?;
+        self.publish_part(upload_id, spec, temporary).await
+    }
+
+    pub(crate) async fn stage_part(
+        &self,
+        upload_id: Uuid,
+        spec: &UploadPartSpec,
+        body: Body,
+        max_part_bytes: usize,
+    ) -> Result<TemporaryPart, AppError> {
         let directory = self.upload_dir(upload_id);
-        let final_path = self.part_path(upload_id, spec.index);
         let temporary_path = directory.join(format!(
             ".{index:08}.{request_id}.tmp",
             index = spec.index,
@@ -170,7 +183,16 @@ impl LocalStorage {
             cleanup_temporary_best_effort(&mut temporary);
             return Err(error);
         }
+        Ok(temporary)
+    }
 
+    pub(crate) async fn publish_part(
+        &self,
+        upload_id: Uuid,
+        spec: &UploadPartSpec,
+        mut temporary: TemporaryPart,
+    ) -> Result<(), AppError> {
+        let final_path = self.part_path(upload_id, spec.index);
         match self.files.link_no_replace(temporary.path(), &final_path)? {
             true => {
                 cleanup_temporary(&mut temporary)?;
@@ -403,20 +425,33 @@ impl LocalStorage {
         })))
     }
 
-    // Only call after the upload's metadata has been removed. Keep commit.lock:
-    // unlinking that inode could give a concurrent completion a different lock.
-    pub(crate) fn remove_orphan_upload_parts(&self, upload_id: Uuid) -> Result<u64, AppError> {
+    fn upload_part_paths(
+        &self,
+        upload_id: Uuid,
+    ) -> Result<impl Iterator<Item = PathBuf>, AppError> {
         let directory = self.upload_dir(upload_id);
+        Ok(self
+            .files
+            .list_regular_files(&directory)?
+            .into_iter()
+            .filter_map(move |name| {
+                let name = name.to_str()?;
+                let index = name.strip_suffix(".part")?;
+                (index.len() == 8 && index.bytes().all(|byte| byte.is_ascii_digit()))
+                    .then(|| directory.join(name))
+            }))
+    }
+
+    pub(crate) fn has_upload_parts(&self, upload_id: Uuid) -> Result<bool, AppError> {
+        Ok(self.upload_part_paths(upload_id)?.next().is_some())
+    }
+
+    // Call under the upload commit lock after commit or removal of the upload.
+    // Leave its lock inode and in-flight temporary files alone.
+    pub(crate) fn remove_upload_parts(&self, upload_id: Uuid) -> Result<u64, AppError> {
         let mut removed = 0;
-        for name in self.files.list_regular_files(&directory)? {
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if name.len() == 13
-                && name.ends_with(".part")
-                && name.as_bytes()[..8].iter().all(u8::is_ascii_digit)
-                && self.files.remove_file(&directory.join(name))?
-            {
+        for path in self.upload_part_paths(upload_id)? {
+            if self.files.remove_file(&path)? {
                 removed += 1;
             }
         }
@@ -571,7 +606,7 @@ fn part_conflict() -> AppError {
     AppError::conflict("stored part conflicts with upload manifest")
 }
 
-struct TemporaryPart {
+pub(crate) struct TemporaryPart {
     files: RootedFs,
     path: PathBuf,
     remove_on_drop: bool,

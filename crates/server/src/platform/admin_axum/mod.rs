@@ -150,12 +150,7 @@ where
         .route(ADMIN_LOGIN_PATH, post(login::<Store>))
         .route(ADMIN_SESSION_PATH, get(session::<Store>))
         .route(ADMIN_LOGOUT_PATH, post(logout::<Store>));
-    let router = if state.service.store().supports_account_updates() {
-        management::account_routes(router)
-    } else {
-        router
-    };
-    Ok(router.with_state(state))
+    Ok(management::account_routes(router).with_state(state))
 }
 
 pub async fn authenticate_request<Store>(

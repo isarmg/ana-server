@@ -1,4 +1,4 @@
-//! Transactional persistent implementation of the xcss administrator store.
+//! Transactional SQLite administrator store.
 
 mod definition;
 pub use definition::*;
@@ -116,10 +116,6 @@ impl AdministratorStore for SqliteAdministratorStore {
         Ok(state)
     }
 
-    fn supports_account_updates(&self) -> bool {
-        true
-    }
-
     async fn manage_administrator(
         &self,
         context: &crate::platform::admin_core::AdministratorManagementContext,
@@ -187,31 +183,6 @@ impl AdministratorStore for SqliteAdministratorStore {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         insert_administrator_on_connection(&mut transaction, &administrator).await?;
         insert_audit(&mut transaction, &event).await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    async fn change_password(
-        &self,
-        administrator_id: &Identifier,
-        password_hash: &str,
-        now_micros: u64,
-        events: [SecurityAuditEvent; 2],
-    ) -> Result<(), Error> {
-        crate::platform::admin_auth::require_current_password_hash(password_hash)?;
-        require_action(&events[0], SecurityAction::AdministratorPasswordChanged)?;
-        require_action(&events[1], SecurityAction::AdministratorSessionsRevoked)?;
-        let mut transaction = self.pool.begin().await?;
-        let changed = sqlx::query(ADMINISTRATOR_PASSWORD_RESET_SQL)
-            .bind(password_hash)
-            .bind(to_i64(now_micros)?)
-            .bind(administrator_id.as_str())
-            .execute(&mut *transaction)
-            .await?;
-        require_changed(changed.rows_affected(), administrator_id)?;
-        revoke_administrator_sessions(&mut transaction, administrator_id, now_micros).await?;
-        insert_audit(&mut transaction, &events[0]).await?;
-        insert_audit(&mut transaction, &events[1]).await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -424,13 +395,6 @@ fn require_action(event: &SecurityAuditEvent, expected: SecurityAction) -> Resul
             expected,
             actual: event.action,
         })
-    }
-}
-fn require_changed(rows: u64, identifier: &Identifier) -> Result<(), Error> {
-    if rows == 1 {
-        Ok(())
-    } else {
-        Err(Error::AdministratorNotFound(identifier.to_string()))
     }
 }
 fn to_i64(value: u64) -> Result<i64, Error> {

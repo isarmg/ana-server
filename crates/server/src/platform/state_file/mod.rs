@@ -7,12 +7,14 @@
 use rustix::fs::{FlockOperation, OFlags, flock};
 use std::{
     ffi::OsStr,
-    fs::{self, DirBuilder, File, Metadata, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions},
     io,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
+#[cfg(test)]
+use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt};
 use thiserror::Error;
 
 pub const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
@@ -26,14 +28,6 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
-    pub const fn device(self) -> u64 {
-        self.device
-    }
-
-    pub const fn inode(self) -> u64 {
-        self.inode
-    }
-
     fn from_metadata(metadata: &Metadata) -> Self {
         Self {
             device: metadata.dev(),
@@ -54,6 +48,7 @@ pub struct PrivateStateDirectory {
 impl PrivateStateDirectory {
     /// Create the directory when missing, then require an absolute, private,
     /// non-symlink directory owned by the effective process user.
+    #[cfg(test)]
     pub fn create(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
         require_absolute(path)?;
@@ -99,6 +94,7 @@ impl PrivateStateDirectory {
     /// opened without following links; newly created files retain the directory
     /// owner's uid/gid. This never creates, chmods, or chowns an existing object.
     /// Normal runtime access must continue to use [`Self::open`].
+    #[cfg(test)]
     pub fn open_for_administration(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
         require_absolute(path)?;
@@ -127,18 +123,17 @@ impl PrivateStateDirectory {
         Ok(result)
     }
 
+    #[cfg(test)]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    pub const fn identity(&self) -> FileIdentity {
-        self.identity
-    }
-
+    #[cfg(test)]
     pub const fn owner_uid(&self) -> u32 {
         self.owner_uid
     }
 
+    #[cfg(test)]
     pub const fn owner_gid(&self) -> u32 {
         self.owner_gid
     }
@@ -188,6 +183,7 @@ impl PrivateStateDirectory {
         )
     }
 
+    #[cfg(test)]
     pub fn open_existing(&self, name: impl AsRef<OsStr>) -> Result<SecureStateFile, Error> {
         self.open_file(name.as_ref(), false)
     }
@@ -207,6 +203,7 @@ impl PrivateStateDirectory {
         instance.verify_identity()?;
         self.verify_identity()?;
         Ok(InstanceLock {
+            #[cfg(test)]
             directory: self.clone(),
             _instance: instance,
         })
@@ -269,10 +266,12 @@ impl SecureStateFile {
         &self.file
     }
 
+    #[cfg(test)]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    #[cfg(test)]
     pub const fn identity(&self) -> FileIdentity {
         self.identity
     }
@@ -303,6 +302,7 @@ impl SecureStateFile {
 #[derive(Debug)]
 struct StateLock {
     file: SecureStateFile,
+    #[cfg(test)]
     kind: LockKind,
     held: bool,
 }
@@ -318,11 +318,13 @@ impl StateLock {
         // identity-check error paths. A fork/dup alias can outlive our file.
         Ok(Self {
             file,
+            #[cfg(test)]
             kind,
             held: true,
         })
     }
 
+    #[cfg(test)]
     fn unlock(&mut self) -> Result<(), Error> {
         if self.held {
             try_flock(self.file.file(), FlockOperation::Unlock, self.kind)?;
@@ -355,10 +357,12 @@ impl Drop for StateLock {
 
 #[derive(Debug)]
 pub struct InstanceLock {
+    #[cfg(test)]
     directory: PrivateStateDirectory,
     _instance: StateLock,
 }
 
+#[cfg(test)]
 impl InstanceLock {
     /// Call before handing a separately opened database to a storage driver.
     pub fn verify_identity(&self) -> Result<(), Error> {
@@ -550,6 +554,7 @@ pub enum Error {
     InvalidChildName { name: PathBuf },
     #[error("cannot inspect state path {path}: {source}", path = .path.display())]
     InspectPath { path: PathBuf, source: io::Error },
+    #[cfg(test)]
     #[error("cannot create private state directory {path}: {source}", path = .path.display())]
     CreateDirectory { path: PathBuf, source: io::Error },
     #[error("cannot securely open state file {path}: {source}", path = .path.display())]

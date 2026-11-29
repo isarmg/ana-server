@@ -1,6 +1,119 @@
 use super::*;
 
 #[tokio::test]
+async fn committed_part_cleanup_does_not_republish_a_late_put() {
+    use std::{io, time::Duration};
+    use tokio::sync::oneshot;
+
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, device) = seed_account(&pool, "blobs/late-part", "late-part").await;
+    let token = "token-late-part";
+    operation_token(&pool, device, token).await;
+    let content = b"already received";
+    let upload = seed_received_upload(&state, account, device, content, "late-part").await;
+    let app = test_router(state.clone()).await;
+    let directory = workspace.data().join(format!("uploads/{upload}"));
+    let part = directory.join("00000000.part");
+
+    let request = |body| {
+        authorized_request(
+            Method::PUT,
+            format!("/v1/uploads/{upload}/parts/0"),
+            token,
+            body,
+        )
+    };
+    let (started, receiving) = oneshot::channel();
+    let (resume, delayed_body) = oneshot::channel();
+    let body = Body::from_stream(futures_util::stream::once(async move {
+        started.send(()).unwrap();
+        delayed_body.await.unwrap();
+        Ok::<_, io::Error>(axum::body::Bytes::from_static(content))
+    }));
+    let put = tokio::spawn(app.clone().oneshot(request(body)));
+    tokio::time::timeout(Duration::from_secs(5), receiving)
+        .await
+        .expect("retry starts streaming")
+        .unwrap();
+    assert!(part.is_file());
+
+    let committed = tokio::time::timeout(
+        Duration::from_secs(5),
+        upload_commit::complete(&state, upload, account),
+    )
+    .await
+    .expect("commit does not wait for the retry's incoming body")
+    .unwrap();
+    assert!(!part.exists(), "commit reclaims numbered parts");
+    resume.send(()).unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(5), put)
+        .await
+        .expect("late PUT returns after its body resumes")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(
+        !part.exists(),
+        "late PUT must not republish a committed part"
+    );
+
+    send(&app, request(Body::empty()), StatusCode::NO_CONTENT).await;
+    let response = get_json(&app, format!("/v1/uploads/{upload}"), token).await;
+    assert_eq!(response["state"], "committed");
+    assert_eq!(response["missing_parts"], json!([]));
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+    assert!(directory.join("commit.lock").is_file());
+    assert_eq!(
+        upload_commit::complete(&state, upload, account)
+            .await
+            .unwrap(),
+        committed
+    );
+    drop(app);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
+async fn metrics_count_uploads_by_commit_phase() {
+    let workspace = TestWorkspace::new();
+    let (mut state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    std::sync::Arc::make_mut(&mut state.config).metrics_token = Some("test-metrics-token".into());
+    let (account, device) = seed_account(&pool, "blobs/phase-metrics", "phase-metrics").await;
+    for phase in [
+        "receiving",
+        "commit_started",
+        "finalizing",
+        "failed",
+        "unknown",
+    ] {
+        let upload = seed_received_upload(&state, account, device, phase.as_bytes(), phase).await;
+        sqlx::query("UPDATE uploads SET commit_state = ? WHERE id = ?")
+            .bind(phase)
+            .bind(upload)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let app = test_router(state.clone()).await;
+    let response = send(
+        &app,
+        authorized_request(Method::GET, "/metrics", "test-metrics-token", Body::empty()),
+        StatusCode::OK,
+    )
+    .await;
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .lines()
+            .any(|line| line == "ana_server_active_uploads 3")
+    );
+    drop(app);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
 async fn published_upload_retries_after_real_metadata_transaction_failure() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;

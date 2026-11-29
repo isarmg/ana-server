@@ -2,12 +2,14 @@ name: Build and test
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -17,6 +19,7 @@ env:
 jobs:
   rust:
     name: Rust workspace
+    if: ${{ github.event_name != 'push' || github.ref_type != 'tag' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -59,28 +62,9 @@ jobs:
           cargo clean --package ana-server --package ana-protocol
           cargo clean --package ana-server --package ana-protocol --target x86_64-unknown-linux-gnu
       - run: npm ci --prefix web --ignore-scripts --no-audit
-      - name: Verify locked Web dependencies
-        run: npm run check:dependencies --prefix web
       - run: npm run build --prefix web
-      - name: Install browser acceptance engines
-        working-directory: web
-        run: npx playwright install --with-deps chromium firefox
-      - name: Verify current administrator and backup Web flows
-        working-directory: web
-        run: node tests/browser-acceptance.mjs
-      - name: Verify startup failure visibility and explicit reload
-        working-directory: web
-        run: npm run test:startup
-      - run: ./scripts/check-workflow-supply-chain.sh
-      - name: Verify product packaging boundary
-        run: |
-          python3 -I -B scripts/test-package-boundary.py
-          python3 -I -B scripts/test-installed-lifecycle-adapter.py
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy --manifest-path tools/install/Cargo.toml --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked -- --test-threads=2
-      - run: cargo test --manifest-path tools/install/Cargo.toml --locked -- --test-threads=2
+      - name: Verify source, browser behavior, and packaging boundaries
+        run: bash .github/scripts/check-source.sh
       - name: Save successful source validation Cargo dependencies
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.source_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
@@ -93,6 +77,7 @@ jobs:
 
   installed_candidate:
     name: Installed release lifecycle
+    if: ${{ github.event_name != 'push' || !github.event.deleted }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -101,13 +86,42 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       SERVER_TARGET: x86_64-unknown-linux-gnu
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
+    outputs:
+      artifact-id: ${{ steps.tested_release.outputs.artifact-id }}
+      archive-sha256: ${{ steps.lifecycle.outputs.archive-sha256 }}
+      revision: ${{ steps.source.outputs.revision }}
+      tag-object: ${{ steps.source.outputs.tag-object }}
     steps:
       - name: Check out exact candidate source without credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.ref_type == 'tag' && github.ref || '' }}
           persist-credentials: false
+      - name: Verify the checkout and annotated release tag
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_NO_REPLACE_OBJECTS=1
+          revision="$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
+          [[ "$(git rev-parse HEAD)" == "$revision" ]]
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            python3 -I -B - <<'PY'
+          import os
+          from pathlib import Path
+          import runpy
+
+          release = runpy.run_path("scripts/package-server-release.py")
+          source = Path.cwd()
+          revision = release["run"](["git", "rev-parse", "HEAD"], cwd=source)
+          release["release_version"](source, revision, os.environ["RELEASE_TAG"])
+          PY
+            printf 'tag-object=%s\n' "$(git rev-parse --verify "refs/tags/$RELEASE_TAG")" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install exact Rust toolchain
-        run: rustup toolchain install 1.99.0 --profile minimal
+        run: rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
       - name: Install exact Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -174,7 +188,12 @@ jobs:
           key: ${{ steps.inventory_cache.outputs.cache-primary-key }}
       - name: Build the source-bound release Server once
         id: release_binary
-        run: python3 -I -B scripts/build-server.py --metadata "$RUNNER_TEMP/install-metadata" --source-revision "$GITHUB_SHA"
+        env:
+          SOURCE_REVISION: ${{ steps.source.outputs.revision }}
+        run: python3 -I -B scripts/build-server.py --metadata "$RUNNER_TEMP/install-metadata" --source-revision "$SOURCE_REVISION"
+      - name: Verify the release source and its built browser assets
+        if: ${{ env.RELEASE_TAG != '' }}
+        run: bash .github/scripts/check-source.sh
       - name: Save successfully compiled release dependencies
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release_cache.outputs.cache-hit != 'true' && steps.release_binary.outcome == 'success' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
@@ -191,21 +210,69 @@ jobs:
             "$CARGO_TARGET_DIR/$SERVER_TARGET/release/ana-server" \
             "$RUNNER_TEMP/install-metadata" "$RUNNER_TEMP/install-candidate"
       - name: Exercise production TLS authentication and installed systemd lifecycle
+        id: lifecycle
         shell: bash
+        env:
+          SOURCE_REVISION: ${{ steps.source.outputs.revision }}
         run: |
           set -euo pipefail
           installer="$GITHUB_WORKSPACE/tools/install"
-          candidates=("$RUNNER_TEMP/install-candidate"/ana-server-*-linux-x86_64.tar.gz)
-          [[ ${#candidates[@]} == 1 && -f "${candidates[0]}" ]]
+          cd "$RUNNER_TEMP/install-candidate"
+          candidates=(ana-server-*-linux-x86_64.tar.gz)
+          [[ ${#candidates[@]} == 1 && -f "${candidates[0]}" && ! -L "${candidates[0]}" ]]
+          archive="${candidates[0]}"
+          checksum="$(sha256sum -- "$archive")"
+          cmp -s SHA256SUMS <(printf '%s\n' "$checksum")
           sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             LIFECYCLE_DIAGNOSTICS="$RUNNER_TEMP/install-diagnostics" \
             python3 -I -B "$installer/tests/installed_lifecycle.py" \
-            --adapter "$GITHUB_WORKSPACE/scripts/installed-lifecycle-adapter.py" "${candidates[0]}" "$GITHUB_SHA"
+            --adapter "$GITHUB_WORKSPACE/scripts/installed-lifecycle-adapter.py" "$PWD/$archive" "$SOURCE_REVISION"
+          [[ "$(sha256sum -- "$archive")" == "$checksum" ]]
+          cmp -s SHA256SUMS <(printf '%s\n' "$checksum")
+          printf 'archive=%s\narchive-sha256=%s\n' "$archive" "${checksum%% *}" >> "$GITHUB_OUTPUT"
+      - name: Upload the tested release archive and checksum
+        id: tested_release
+        if: ${{ env.RELEASE_TAG != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ana-server-tested-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/install-candidate/${{ steps.lifecycle.outputs.archive }}
+            ${{ runner.temp }}/install-candidate/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
       - name: Retain redacted installation lifecycle diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: installed-lifecycle-${{ github.sha }}
+          name: installed-lifecycle-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/install-diagnostics
           if-no-files-found: ignore
           retention-days: 3
+
+  publish:
+    name: Publish GitHub Release
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted }}
+    needs: installed_candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      TESTED_REVISION: ${{ needs.installed_candidate.outputs.revision }}
+      TESTED_TAG_OBJECT: ${{ needs.installed_candidate.outputs.tag-object }}
+      TESTED_ARCHIVE_SHA256: ${{ needs.installed_candidate.outputs.archive-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.installed_candidate.outputs.artifact-id }}
+          path: ${{ runner.temp }}/tested-release
+      - name: Publish the verified release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/publish-tested-release.sh "$RUNNER_TEMP/tested-release"
