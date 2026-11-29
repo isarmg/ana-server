@@ -17,3 +17,6 @@ Bearer Token/API Key 属于不同身份域；消费者不得代持另一身份�
 “账户 API、自动化工具”是明确支持的接口面，不代表管理员 Web 的缺口。若以后增加账户设置客户端，
 它必须以账户身份独立登录，并为 API Key 一次性展示、撤销和账户审计分页提供专门流程；不能把设备
 Token 或 API Key 写入管理员浏览器存储。
+
+管理 Web 更新账号时，PUT 请求的 `basis` 包含上次读取的 `username`、`display_name`、`storage_path`
+和 `quota_bytes`。服务器在写事务中比较这些字段，发生并发修改时返回 `409 admin.profile_changed`。

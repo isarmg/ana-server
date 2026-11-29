@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub const API_VERSION: &str = "v1";
@@ -170,6 +171,10 @@ pub struct SyncPage {
     pub events: Vec<SyncEvent>,
     pub next_sequence: i64,
     pub has_more: bool,
+    /// Present for expanded pages. A null entry means the asset has no summary
+    /// in the same account snapshot, as with a permanently deleted asset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<BTreeMap<String, Option<AssetSummary>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

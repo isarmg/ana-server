@@ -12,12 +12,17 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 use uuid::Uuid;
 
 use crate::{audit, auth::AuthContext, error::AppError, routes::AppState};
 
 const MAX_TAGS_PER_ASSET: i64 = 16;
+const MAX_EXPANDED_SYNC_EVENTS: u32 = 64;
+// Reserve room below the mobile bridge's 16 MiB input limit for event records,
+// map keys and the bridge command wrapper.
+const MAX_EXPANDED_SYNC_ASSET_BYTES: usize = 14 * 1024 * 1024;
+type SyncAssets = BTreeMap<String, Option<AssetSummary>>;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +57,8 @@ pub struct SyncQuery {
     #[serde(default)]
     after: i64,
     limit: Option<u32>,
+    #[serde(default)]
+    include_assets: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,7 +189,13 @@ pub async fn sync_changes(
     if query.after < 0 {
         return Err(AppError::bad_request("sync cursor cannot be negative"));
     }
-    let limit = query.limit.unwrap_or(250).clamp(1, 1000) as i64;
+    let maximum = if query.include_assets {
+        MAX_EXPANDED_SYNC_EVENTS
+    } else {
+        1000
+    };
+    let limit = query.limit.unwrap_or(250).clamp(1, maximum) as usize;
+    let mut transaction = state.pool.begin().await?;
     let rows = sqlx::query(
         r#"
         SELECT sequence, entity_kind, entity_id, operation,
@@ -195,13 +208,13 @@ pub async fn sync_changes(
     )
     .bind(auth.account_id)
     .bind(query.after)
-    .bind(limit + 1)
-    .fetch_all(&state.pool)
+    .bind(limit as i64 + 1)
+    .fetch_all(&mut *transaction)
     .await?;
-    let has_more = rows.len() as i64 > limit;
-    let events = rows
+    let mut has_more = rows.len() > limit;
+    let mut events = rows
         .into_iter()
-        .take(limit as usize)
+        .take(limit)
         .map(|row| SyncEvent {
             sequence: row.get("sequence"),
             entity_kind: row.get("entity_kind"),
@@ -210,6 +223,24 @@ pub async fn sync_changes(
             changed_at_ms: row.get("changed_at_ms"),
         })
         .collect::<Vec<_>>();
+    let assets = if query.include_assets {
+        let mut ids = events
+            .iter()
+            .filter(|event| event.entity_kind == "asset")
+            .map(|event| event.entity_id)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        let summaries = load_asset_summaries(&mut transaction, auth.account_id, &ids).await?;
+        let (assets, returned) =
+            fit_sync_assets(&events, summaries, MAX_EXPANDED_SYNC_ASSET_BYTES)?;
+        has_more |= returned < events.len();
+        events.truncate(returned);
+        Some(assets)
+    } else {
+        None
+    };
+    transaction.commit().await?;
     let next_sequence = events
         .last()
         .map(|event| event.sequence)
@@ -218,7 +249,42 @@ pub async fn sync_changes(
         events,
         next_sequence,
         has_more,
+        assets,
     }))
+}
+
+fn fit_sync_assets(
+    events: &[SyncEvent],
+    summaries: Vec<AssetSummary>,
+    byte_limit: usize,
+) -> Result<(SyncAssets, usize), AppError> {
+    let mut summaries = summaries
+        .into_iter()
+        .map(|summary| (summary.asset_id, summary))
+        .collect::<HashMap<_, _>>();
+    let mut assets = BTreeMap::new();
+    let mut remaining = byte_limit;
+    for (index, event) in events.iter().enumerate() {
+        if event.entity_kind != "asset" {
+            continue;
+        }
+        if let Entry::Vacant(entry) = assets.entry(event.entity_id.to_string()) {
+            let summary = summaries.remove(&event.entity_id);
+            let bytes = serde_json::to_vec(&summary)?.len();
+            if bytes > remaining {
+                if index == 0 {
+                    return Err(AppError::new(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "asset summary exceeds the expanded sync page limit",
+                    ));
+                }
+                return Ok((assets, index));
+            }
+            remaining -= bytes;
+            entry.insert(summary);
+        }
+    }
+    Ok((assets, events.len()))
 }
 
 pub async fn update_asset(
@@ -1166,5 +1232,33 @@ mod tests {
     #[test]
     fn timeline_cursor_rejects_invalid_input() {
         assert!(decode_cursor("not-a-cursor").is_err());
+    }
+
+    #[test]
+    fn expanded_sync_byte_budget_stops_before_the_first_unrepresented_event() {
+        let event = |sequence, entity_kind: &str, id| SyncEvent {
+            sequence,
+            entity_kind: entity_kind.into(),
+            entity_id: Uuid::from_u128(id),
+            operation: "delete".into(),
+            changed_at_ms: 0,
+        };
+        let events = [
+            event(1, "asset", 1),
+            event(2, "tag", 2),
+            event(3, "asset", 1),
+            event(4, "asset", 2),
+        ];
+        // Each missing summary contributes four bytes (null), once per ID.
+        let (assets, returned) = fit_sync_assets(&events, Vec::new(), 4).unwrap();
+        assert_eq!(returned, 3);
+        assert_eq!(assets.len(), 1);
+        assert!(assets[&events[0].entity_id.to_string()].is_none());
+        assert_eq!(
+            fit_sync_assets(&events[3..], Vec::new(), 3)
+                .unwrap_err()
+                .status,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
     }
 }

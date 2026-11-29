@@ -446,13 +446,30 @@ impl LocalStorage {
         Ok(self.upload_part_paths(upload_id)?.next().is_some())
     }
 
-    // Call under the upload commit lock after commit or removal of the upload.
+    // Call under the upload commit lock after a terminal transition or upload removal.
     // Leave its lock inode and in-flight temporary files alone.
     pub(crate) fn remove_upload_parts(&self, upload_id: Uuid) -> Result<u64, AppError> {
         let mut removed = 0;
         for path in self.upload_part_paths(upload_id)? {
             if self.files.remove_file(&path)? {
                 removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Run before accepting requests, under the exclusive storage runtime lock.
+    /// Request bodies stream before taking the per-upload commit lock.
+    pub(crate) fn remove_abandoned_upload_temporaries(&self) -> Result<u64, AppError> {
+        let mut removed = 0;
+        for upload_id in self.upload_directories()? {
+            let directory = self.upload_dir(upload_id?);
+            for name in self.files.list_regular_files(&directory)? {
+                if name.to_str().is_some_and(is_upload_temporary_name)
+                    && self.files.remove_file(&directory.join(name))?
+                {
+                    removed += 1;
+                }
             }
         }
         Ok(removed)
@@ -562,6 +579,19 @@ async fn hash_file(files: &RootedFs, path: &Path) -> Result<String, AppError> {
         hasher.update(&buffer[..read]);
     }
     Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn is_upload_temporary_name(name: &str) -> bool {
+    let Some((index, id)) = name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".tmp"))
+        .and_then(|name| name.split_once('.'))
+    else {
+        return false;
+    };
+    index.len() == 8
+        && index.bytes().all(|byte| byte.is_ascii_digit())
+        && Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
 }
 
 async fn existing_part_matches(

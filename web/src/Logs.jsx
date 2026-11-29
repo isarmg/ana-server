@@ -60,7 +60,6 @@ function LogScope({ userId, deviceId }) {
 
   const [serverRange, setServerRange] = useState(null);
   const [appliedRange, setAppliedRange] = useState(null);
-  const [rangeValid, setRangeValid] = useState(false);
   const [selection, setSelection] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const current = selection?.revision === revision ? selection : null;
@@ -93,21 +92,15 @@ function LogScope({ userId, deviceId }) {
         <p>{t("设备：", "Device: ")}{instance?.name ?? (scoped
           ? t("未选择设备", "No device selected")
           : t("全部设备", "All devices"))}</p>
-        <div className="xcss-log-date-controls">
-          <label htmlFor="media-log-date-start-year">{t("日志日期范围（UTC）", "Log date range (UTC)")}</label>
-          <div className="xcss-actions">
-            {scoped && (
-              <button className="xcss-button" type="button" onClick={() => navigate("logs")}>
-                {t("全部设备", "All devices")}
-              </button>
-            )}
-            <button className="xcss-button" type="button" onClick={refreshLogs} disabled={!rangeValid}>
-              {t("刷新日志", "Refresh logs")}
+        <DateRange id="media-log-date" value={appliedRange ?? serverRange}
+          label={t("日志日期范围（UTC）", "Log date range (UTC)")}
+          submitLabel={t("刷新日志", "Refresh logs")} onApply={applyRange}>
+          {scoped && (
+            <button className="xcss-button" type="button" onClick={() => navigate("logs")}>
+              {t("全部设备", "All devices")}
             </button>
-          </div>
-          <DateRange id="media-log-date" value={appliedRange ?? serverRange}
-            onApply={applyRange} onValidityChange={setRangeValid} />
-        </div>
+          )}
+        </DateRange>
       </div>
       {userError && <Failure error={userError} />}
       {error && (

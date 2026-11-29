@@ -3,6 +3,7 @@ import { chromium, firefox, expect } from "@playwright/test";
 import { previewAdmin } from "./preview.mjs";
 
 const font = /\.woff2(?:\?|$)/u;
+const entry = /\/assets\/index-[^/]+\.js(?:\?|$)/u;
 const application = /\/assets\/App-[^/]+\.js(?:\?|$)/u;
 
 async function testPage(context) {
@@ -48,7 +49,7 @@ async function checkStartupFailure(browser, url, name, pattern, response) {
     assert.equal(documents, 1, "No automatic reload after a startup failure");
     await expect(panel).toHaveCount(1);
     await page.unroute(pattern, reject);
-    const reload = panel.getByRole("button", { name: "Reload page", exact: true });
+    const reload = panel.getByRole("link", { name: "Reload page", exact: true });
     await reload.focus();
     await reload.press("Enter");
     await expect(signIn).toBeVisible({ timeout: 30_000 });
@@ -57,6 +58,31 @@ async function checkStartupFailure(browser, url, name, pattern, response) {
     await expect(panel).toHaveCount(0);
     assert.equal(documents, 2, "One keyboard activation reloads the page once");
     console.log(`${browser.browserType().name()}: ${name} failure visible, no automatic retries, keyboard reload recovered`);
+  } finally { await context.close(); }
+}
+
+async function checkEntryFailure(browser, url) {
+  const context = await browser.newContext({ locale: "en-US" });
+  try {
+    const page = await testPage(context);
+    let entries = 0;
+    const reject = route => {
+      entries += 1;
+      return route.fulfill(unavailable);
+    };
+    await page.route(entry, reject);
+    await page.goto(url);
+    const panel = page.locator("#xcss-startup-error");
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText("If the administration console did not start");
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
+    await page.clock.runFor(31_000);
+    assert.equal(entries, 1, "entry failure must leave usable static feedback, without automatic retries");
+    await page.unroute(entry, reject);
+    await panel.getByRole("link", { name: /Reload page/ }).press("Enter");
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(panel).toHaveCount(0);
+    console.log(`${browser.browserType().name()}: startup entry failure leaves a usable HTML reload link`);
   } finally { await context.close(); }
 }
 
@@ -96,6 +122,7 @@ try {
   for (const engine of [chromium, firefox]) {
     const browser = await engine.launch();
     try {
+      await checkEntryFailure(browser, url);
       await checkStartupFailure(browser, url, "font", font, unavailable);
       await checkStartupFailure(browser, url, "application module", application, unavailable);
       await checkStartupFailure(browser, url, "invalid application module", application, invalidModule);

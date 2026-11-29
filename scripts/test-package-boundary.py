@@ -2,9 +2,12 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -299,5 +302,29 @@ class PackageBoundaryTests(unittest.TestCase):
             upgrade.locked_run(SimpleNamespace(version=version), root)
         download.assert_called_once_with(f"https://api.github.com/repos/isarmg/ana-server/releases/tags/v{version}",
                                          root / "release-api.json", 1024 * 1024)
+
+    def test_current_upgrade_archive_extracts_verified_modes_under_private_umask(self):
+        upgrade = load_script("upgrade", ROOT / "tools/install/scripts/upgrade.py")
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            archive = workspace / "release.tar.gz"
+            with tarfile.open(archive, "w:gz") as output:
+                for name in ("release", "release/bin"):
+                    directory = tarfile.TarInfo(name)
+                    directory.type = tarfile.DIRTYPE
+                    directory.mode = 0o755
+                    output.addfile(directory)
+                executable = tarfile.TarInfo("release/bin/ana-server")
+                executable.mode = 0o755
+                output.addfile(executable)
+            destination = workspace / "target"
+            destination.mkdir(mode=0o700)
+            previous = os.umask(0o077)
+            try:
+                release = upgrade.extract(archive, destination)
+            finally:
+                os.umask(previous)
+            for path in (release, release / "bin", release / "bin/ana-server"):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o755)
 
 if __name__=="__main__":unittest.main()

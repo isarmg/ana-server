@@ -89,17 +89,8 @@ pub async fn serve(config: Config) -> Result<()> {
     tracing::info!(event = "common.config.loaded");
     let pool = database::connect_validated_location(&_runtime_lock.database_path()?).await?;
     let storage = LocalStorage::open_existing(config.storage_dir.clone())?;
-    _runtime_lock.verify_original_paths()?;
     let state = build_state(&config, pool, storage)?;
-    let reconciliation = upload_commit::reconcile_all(&state).await?;
-    info!(
-        recovered = reconciliation.recovered,
-        marked_unknown = reconciliation.marked_unknown,
-        orphan_stages_removed = reconciliation.orphan_stages_removed,
-        orphan_blobs_removed = reconciliation.orphan_blobs_removed,
-        errors = reconciliation.errors,
-        "upload commit reconciliation finished"
-    );
+    reconcile_at_startup(&state, &_runtime_lock).await?;
     let health_pool = state.pool.clone();
     let health_storage = state.storage.clone();
     let reconcile_state = state.clone();
@@ -137,22 +128,14 @@ pub async fn serve(config: Config) -> Result<()> {
     .register_background_task(
         "upload-reconciliation",
         crate::platform::server_runtime::TaskCriticality::Degrading,
-        move |mut shutdown| async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(120));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            interval.tick().await;
-            loop {
-                tokio::select! {
-                    changed = shutdown.changed() => {
-                        if changed.is_err() || *shutdown.borrow() { return Ok(()); }
-                    }
-                    _ = interval.tick() => {
-                        upload_commit::reconcile_all(&reconcile_state)
-                            .await
-                            .map_err(|error| error.to_string())?;
-                    }
-                }
-            }
+        move |shutdown| async move {
+            upload_commit::reconcile_periodically(
+                &reconcile_state,
+                shutdown,
+                std::time::Duration::from_secs(120),
+            )
+            .await;
+            Ok(())
         },
     )
     .register_background_task(
@@ -178,6 +161,29 @@ pub async fn serve(config: Config) -> Result<()> {
     info!(address = %config.bind, "ana-server listening");
     runtime.serve(transport, app).await?;
     tracing::info!(event = "common.runtime.stopped");
+    Ok(())
+}
+
+async fn reconcile_at_startup(
+    state: &AppState,
+    runtime_lock: &runtime_lock::RuntimeLock,
+) -> Result<()> {
+    runtime_lock.verify_original_paths()?;
+    match state.storage.remove_abandoned_upload_temporaries() {
+        Ok(0) => {}
+        Ok(removed) => info!(removed, "abandoned upload temporary files removed"),
+        Err(error) => tracing::warn!(?error, "abandoned upload temporary file scan incomplete"),
+    }
+    let reconciliation = upload_commit::reconcile_all(state).await?;
+    info!(
+        recovered = reconciliation.recovered,
+        marked_unknown = reconciliation.marked_unknown,
+        orphan_stages_removed = reconciliation.orphan_stages_removed,
+        orphan_blobs_removed = reconciliation.orphan_blobs_removed,
+        upload_parts_removed = reconciliation.upload_parts_removed,
+        errors = reconciliation.errors,
+        "startup upload reconciliation finished"
+    );
     Ok(())
 }
 

@@ -83,6 +83,7 @@ try {
       let users = [backupUser()], failCreate = true, failDelete = true, oversizeNextLog = false;
       let failOverview = false;
       const expectedQuotaUpdates = [123456789, 107374182];
+      const profileRequests = [];
       let holdQuotaResponse = false, releaseQuotaResponse;
       let loseRevokeResponse = false;
       page.on("pageerror", error => errors.push(error.message));
@@ -168,8 +169,17 @@ try {
 
         if (path === `/api/v1/admin/users/${userId}` && method === "PUT") {
           const input = request.postDataJSON();
-          assert.equal(input.quota_bytes, expectedQuotaUpdates.shift());
-          Object.assign(users[0], input);
+          profileRequests.push(input);
+          const { basis, ...profile } = input;
+          const current = Object.fromEntries(Object.keys(profile).map(field => [field, users[0][field]]));
+          if (basis && Object.keys(current).some(field => basis[field] !== current[field])) {
+            return route.fulfill({ status: 409, json: {
+              code: "admin.profile_changed", message: "account settings changed", retryable: false,
+            } });
+          }
+          assert.deepEqual(basis, current);
+          if (expectedQuotaUpdates.length) assert.equal(input.quota_bytes, expectedQuotaUpdates.shift());
+          Object.assign(users[0], profile);
           if (holdQuotaResponse) await new Promise(resolve => { releaseQuotaResponse = resolve; });
           return route.fulfill({ json: users[0] });
         }
@@ -301,6 +311,45 @@ try {
       await expect(editForm).toHaveAttribute("aria-busy", "false");
       assert.equal(detailQueries.length, detailRequestsBeforeSave, "validated save responses must not fetch and recreate the editable details form");
       assert.ok(await originalForm.evaluate(element => element.isConnected), "rapid consecutive saves must preserve the original editable form and its second draft");
+
+      const profileForm = page.getByRole("region", { name: "账号设置", exact: true }).getByRole("form");
+      const profileName = profileForm.getByLabel("账号名称");
+      const profilePath = profileForm.getByLabel("存储路径");
+      const profileQuota = profileForm.getByLabel("配额（GiB，0 表示不限）");
+      const saveProfile = profileForm.getByRole("button", { name: "保存设置", exact: true });
+      users[0].storage_path = "blobs/refreshed";
+      await globalRefresh.click();
+      await expect(profilePath).toHaveValue("blobs/refreshed");
+      await profileQuota.fill("0.2");
+      const beforeFresh = profileRequests.length;
+      await saveProfile.click();
+      await expect.poll(() => profileRequests.length).toBe(beforeFresh + 1);
+      assert.equal(profileRequests.at(-1).storage_path, "blobs/refreshed");
+      await expect(profileForm).toHaveAttribute("aria-busy", "false");
+
+      await profileName.fill("本地草稿");
+      await profileQuota.fill("0.3");
+      users[0].display_name = "其他会话的新名称";
+      const beforeStale = profileRequests.length;
+      await saveProfile.click();
+      const conflict = profileForm.getByRole("alert");
+      await expect(conflict).toContainText("以下字段已在服务器上更改");
+      await expect(conflict).toContainText("账号名称");
+      await expect(profileName).toHaveValue("本地草稿");
+      await expect(saveProfile).toBeDisabled();
+      assert.equal(profileRequests.length, beforeStale + 1, "the stale write must not be retried automatically");
+      assert.equal(users[0].display_name, "其他会话的新名称");
+      await conflict.getByRole("button", { name: "使用服务器当前值" }).click();
+      await expect(profileName).toHaveValue("其他会话的新名称");
+      await expect(profileQuota).toHaveValue("0.3");
+      await saveProfile.click();
+      await expect.poll(() => users[0].quota_bytes).toBe(322122547);
+      await expect(profileForm).toHaveAttribute("aria-busy", "false");
+      assert.equal(users[0].display_name, "其他会话的新名称");
+      users[0].display_name = "验收备份账户";
+      await globalRefresh.click();
+      await expect(accountDetails.getByRole("heading", { name: "验收备份账户", exact: true })).toBeVisible();
+
       loseRevokeResponse = true;
       const revokeCount = () => mutations.filter(item => item.path.endsWith("/revoke")).length;
       await page.getByRole("button", { name: "撤销设备", exact: true }).click();
@@ -365,7 +414,8 @@ try {
       await expect(logRows).toHaveCount(50);
       await checkDateRangeValidation(logDate, () => logQueries.length, previousDate, serverDate);
       await expect(logRows).toHaveCount(50);
-      await logDate.fill(previousDate);
+      await logDate.draft(previousDate);
+      await page.getByRole("button", { name: "刷新日志", exact: true }).click();
       await expect(page.getByText("account.password.set", { exact: true })).toBeVisible();
       await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(1);
       assert.equal(logQueries.at(-1), previousDate);

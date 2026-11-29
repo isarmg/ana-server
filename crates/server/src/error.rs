@@ -52,13 +52,19 @@ impl AppError {
     }
 
     pub fn upload_superseded() -> Self {
+        Self::conflict_with_code(
+            "upload_superseded",
+            "upload was superseded by a newer committed resource",
+        )
+    }
+
+    pub(crate) fn conflict_with_code(code: &'static str, message: &'static str) -> Self {
         Self {
             status: StatusCode::CONFLICT,
             envelope: Box::new(
                 ErrorEnvelope::with_code(
-                    ErrorCode::new("upload_superseded")
-                        .expect("built-in upload superseded code is valid"),
-                    "upload was superseded by a newer committed resource",
+                    ErrorCode::new(code).expect("built-in conflict code is valid"),
+                    message,
                 )
                 .retryable(false),
             ),

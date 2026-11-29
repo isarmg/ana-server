@@ -38,6 +38,16 @@ pub(crate) struct UpdateUserRequest {
     display_name: String,
     storage_path: String,
     quota_bytes: i64,
+    basis: Option<UserProfile>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq, sqlx::FromRow)]
+#[serde(deny_unknown_fields)]
+struct UserProfile {
+    username: String,
+    display_name: String,
+    storage_path: String,
+    quota_bytes: i64,
 }
 
 #[derive(Deserialize)]
@@ -610,15 +620,26 @@ pub(crate) async fn update_user(
     account_login::validate_username(username)?;
     validate_policy(display_name, storage_path, request.quota_bytes)?;
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let current: UserProfile = sqlx::query_as(
+        "SELECT username,display_name,storage_path,quota_bytes FROM accounts WHERE id=?",
+    )
+    .bind(id)
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or_else(|| AppError::not_found("user not found"))?;
+    if request
+        .basis
+        .as_ref()
+        .is_some_and(|basis| basis != &current)
+    {
+        return Err(AppError::conflict_with_code(
+            "admin.profile_changed",
+            "backup account settings changed since they were read",
+        ));
+    }
     ensure_unique_username(&mut transaction, username, Some(id)).await?;
     ensure_unique_path(&mut transaction, &state.storage, storage_path, Some(id)).await?;
-    let current_path: Option<String> =
-        sqlx::query_scalar("SELECT storage_path FROM accounts WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut *transaction)
-            .await?;
-    let current_path = current_path.ok_or_else(|| AppError::not_found("user not found"))?;
-    if current_path != storage_path {
+    if current.storage_path != storage_path {
         let has_media_or_active_upload: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM blobs WHERE account_id = ?1) OR EXISTS(\
              SELECT 1 FROM uploads WHERE account_id = ?1\

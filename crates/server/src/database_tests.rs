@@ -2961,6 +2961,123 @@ async fn orphan_blob_reclamation_keeps_a_durable_row_until_unlink_succeeds() {
 }
 
 #[tokio::test]
+async fn expanded_gallery_sync_batches_distinct_assets_and_scopes_every_summary() {
+    use sha2::{Digest, Sha256};
+
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, device) = seed_account(&pool, "blobs/expanded-sync", "expanded-sync").await;
+    let (other, other_device) = seed_account(&pool, "blobs/other-sync", "other-sync").await;
+    let token = "token-expanded-sync";
+    let other_token = "token-other-sync";
+    for (id, token) in [(device, token), (other_device, other_token)] {
+        sqlx::query("UPDATE devices SET token_hash=? WHERE id=?")
+            .bind(Sha256::digest(token.as_bytes()).to_vec())
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let upload = seed_received_upload(&state, account, device, b"mine", "mine").await;
+    let other_upload = seed_received_upload(&state, other, other_device, b"theirs", "theirs").await;
+    let app = test_router(state).await;
+    let mut asset_ids = Vec::new();
+    for (upload, token) in [(upload, token), (other_upload, other_token)] {
+        let response = send(
+            &app,
+            empty_action_request(
+                Method::POST,
+                format!("/v1/uploads/{upload}/complete"),
+                token,
+            ),
+            StatusCode::OK,
+        )
+        .await;
+        let body = json_body(response).await;
+        asset_ids.push(Uuid::parse_str(body["asset_id"].as_str().unwrap()).unwrap());
+    }
+    let asset = asset_ids[0];
+    let foreign = asset_ids[1];
+    let head = get_json(&app, "/v1/sync/head", token).await["sequence"]
+        .as_i64()
+        .unwrap();
+    let tag = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    crate::audit::record_change(&mut tx, account, "tag", tag, "upsert")
+        .await
+        .unwrap();
+    for _ in 0..63 {
+        crate::audit::record_change(&mut tx, account, "asset", asset, "upsert")
+            .await
+            .unwrap();
+    }
+    // Even a stray event in this account cannot disclose another account's asset.
+    crate::audit::record_change(&mut tx, account, "asset", foreign, "upsert")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let first = get_json(
+        &app,
+        format!("/v1/sync?after={head}&limit=1000&include_assets=true"),
+        token,
+    )
+    .await;
+    assert_eq!(first["has_more"], true);
+    assert_eq!(first["events"].as_array().unwrap().len(), 64);
+    assert_eq!(first["events"][0]["entity_id"], tag.to_string());
+    let summary = get_json(&app, format!("/v1/assets/{asset}"), token).await;
+    assert_eq!(first["assets"], json!({(asset.to_string()):summary}));
+    let cursor = first["next_sequence"].as_i64().unwrap();
+    let second = get_json(
+        &app,
+        format!("/v1/sync?after={cursor}&include_assets=true"),
+        token,
+    )
+    .await;
+    assert_eq!(second["events"].as_array().unwrap().len(), 1);
+    assert_eq!(second["assets"], json!({(foreign.to_string()):null}));
+    assert_eq!(second["has_more"], false);
+    let cursor = second["next_sequence"].as_i64().unwrap();
+    send(
+        &app,
+        empty_action_request(Method::POST, format!("/v1/assets/{asset}/trash"), token),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    send(
+        &app,
+        empty_action_request(Method::DELETE, format!("/v1/assets/{asset}"), token),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let deleted = get_json(
+        &app,
+        format!("/v1/sync?after={cursor}&include_assets=true"),
+        token,
+    )
+    .await;
+    assert_eq!(deleted["assets"], json!({(asset.to_string()):null}));
+    assert_eq!(
+        deleted["events"].as_array().unwrap().last().unwrap()["operation"],
+        "delete"
+    );
+    let cursor = deleted["next_sequence"].as_i64().unwrap();
+    let empty = get_json(
+        &app,
+        format!("/v1/sync?after={cursor}&include_assets=true"),
+        token,
+    )
+    .await;
+    assert_eq!(
+        empty,
+        json!({"events":[], "next_sequence":cursor, "has_more":false,"assets":{}})
+    );
+    let plain = get_json(&app, format!("/v1/sync?after={head}&limit=1000"), token).await;
+    assert!(plain.get("assets").is_none());
+    assert!(plain["events"].as_array().unwrap().len() > 64);
+}
+
+#[tokio::test]
 async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_boundaries() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
@@ -4332,3 +4449,6 @@ mod delete_cleanup_tests;
 
 #[path = "staging_cleanup_tests.rs"]
 mod staging_cleanup_tests;
+
+#[path = "admin_profile_tests.rs"]
+mod admin_profile_tests;

@@ -33,9 +33,9 @@
 1. 请求 `GET /v1/sync/head`，保存 `{sequence,snapshot_protocol:"watermark-before-uuid-walk-v1"}`。
 2. 以该 sequence 创建空缓存；请求 `GET /v1/library/snapshot?limit=100`，随后按 next_cursor（UUID）继续。
 3. 快照按 UUID 升序，包含普通资产和回收站；每一页 items 与 next_cursor 在客户端同事务保存。
-4. 最后一页 next_cursor=null 后，请求现有 `GET /v1/sync?after=<第1步sequence>`。
-5. 对资产事件读取最新 `/v1/assets/{id}`；仅 404 作为不存在，其他错误整页重试。最新状态可覆盖多个历史事件。
-6. 客户端在同一事务里更新/删除资产、使分页成员缓存失效、推进 next_sequence；空页不虚构更大的序号。
+4. 最后一页 next_cursor=null 后，请求 `GET /v1/sync?after=<第1步sequence>&include_assets=true`。
+5. `assets` 包含每个不同资产事件 ID 的当前摘要，键为标准小写 UUID。永久删除或无摘要的资产对应 `null`。事件和摘要取自同一账户的 SQLite 读事务；一个摘要可以覆盖多个历史事件。每页最多 64 个事件，并受摘要字节上限约束。使用 `has_more` 和 `next_sequence` 请求下一页。
+6. 客户端在同一事务里更新或删除资产、使分页成员缓存失效并推进 `next_sequence`。空页保留原序号。仅消费事件的工具可以省略 `include_assets`，响应不含 `assets`。
 
 快照不是跨请求持有的 SQLite 长事务。水位必须在 UUID 遍历之前捕获：遍历期间插入到游标之前的资产、
 已经读过资产的更新、永久删除都由随后重放的事件补齐。同步游标只能在对应事件成功应用后推进。

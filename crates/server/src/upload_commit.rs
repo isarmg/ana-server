@@ -1,8 +1,10 @@
 use std::collections::HashSet;
+use std::time::Duration;
 
 use ana_protocol::CreateUploadRequest;
 use axum::http::StatusCode;
 use sqlx::{Row, SqlitePool};
+use tokio::{sync::watch, time};
 use uuid::Uuid;
 
 use crate::{
@@ -197,7 +199,7 @@ async fn complete_work(
                 {
                     tracing::warn!(upload_id = %upload_id, ?error, "failed to assemble upload commit");
                     if error.status == StatusCode::CONFLICT {
-                        return mark_failed_message(&state.pool, upload_id, error.message()).await;
+                        return mark_failed(state, upload_id, error.message()).await;
                     }
                     return Err(error);
                 }
@@ -275,9 +277,7 @@ async fn complete_work(
     {
         tracing::warn!(upload_id = %upload_id, ?error, "committed staged blob needs reconciliation cleanup");
     }
-    if let Err(error) = state.storage.remove_upload_parts(upload_id) {
-        tracing::warn!(%upload_id, ?error, "committed upload parts need reconciliation cleanup");
-    }
+    remove_terminal_upload_parts(state, upload_id);
     Ok(outcome)
 }
 
@@ -291,7 +291,12 @@ async fn begin_commit(state: &AppState, record: CommitRecord) -> Result<CommitRe
                 .try_fold(0_u64, |sum, part| sum.checked_add(part.size))
                 .ok_or_else(|| AppError::conflict("upload manifest size overflow"))?
     {
-        return mark_failed(state, &record, "persisted upload manifest is invalid").await;
+        return mark_failed(
+            state,
+            record.upload_id,
+            "persisted upload manifest is invalid",
+        )
+        .await;
     }
     let missing: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM upload_parts WHERE upload_id = ? AND received_at IS NULL)",
@@ -411,6 +416,7 @@ async fn commit_metadata_with_race_retry(
                 .await;
             }
             MetadataResult::Superseded => {
+                remove_terminal_upload_parts(state, ready.upload_id);
                 if let Some(staged_key) = ready.staged_key
                     && let Err(error) = state.storage.remove_commit_stage(
                         ready.account_path,
@@ -812,30 +818,26 @@ async fn mark_unknown<T>(
     mark_unknown_message(&state.pool, record.upload_id, reason).await
 }
 
-async fn mark_failed<T>(
-    state: &AppState,
-    record: &CommitRecord,
-    reason: &str,
-) -> Result<T, AppError> {
-    mark_failed_message(&state.pool, record.upload_id, reason).await
-}
-
-async fn mark_failed_message<T>(
-    pool: &SqlitePool,
-    upload_id: Uuid,
-    reason: &str,
-) -> Result<T, AppError> {
+async fn mark_failed<T>(state: &AppState, upload_id: Uuid, reason: &str) -> Result<T, AppError> {
     sqlx::query(
         "UPDATE uploads SET commit_state = 'failed', commit_error = ?, error = ?, updated_at = datetime('now') WHERE id = ?",
     )
     .bind(reason)
     .bind(reason)
     .bind(upload_id)
-    .execute(pool)
+    .execute(&state.pool)
     .await?;
+    remove_terminal_upload_parts(state, upload_id);
     Err(AppError::conflict(format!(
         "upload commit failed validation: {reason}"
     )))
+}
+
+// The caller holds this upload's commit lock and has persisted a terminal receipt.
+fn remove_terminal_upload_parts(state: &AppState, upload_id: Uuid) {
+    if let Err(error) = state.storage.remove_upload_parts(upload_id) {
+        tracing::warn!(%upload_id, ?error, "terminal upload parts await reconciliation");
+    }
 }
 
 async fn mark_unknown_message<T>(
@@ -872,8 +874,7 @@ fn stop_at<T>(_current: Option<T>, _expected: T) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Scan descriptor-owned directories and compare a bounded batch with SQLite.
-/// Retain every upload lock inode; late part writers are cleaned on a later pass.
+/// Recheck whether parts are disposable under the upload's existing commit lock.
 pub(crate) async fn reclaim_disposable_upload_parts(
     state: &AppState,
     upload_id: Uuid,
@@ -889,7 +890,7 @@ pub(crate) async fn reclaim_disposable_upload_parts(
             .await?;
     if commit_state
         .as_deref()
-        .is_some_and(|phase| phase != COMMITTED)
+        .is_some_and(|phase| !matches!(phase, COMMITTED | FAILED))
     {
         return Ok(0);
     }
@@ -909,7 +910,7 @@ async fn reconcile_upload_parts(state: &AppState) -> Result<(u64, u64), AppError
             break;
         }
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT id FROM uploads WHERE commit_state <> 'committed' AND id IN (",
+            "SELECT id FROM uploads WHERE commit_state NOT IN ('committed', 'failed') AND id IN (",
         );
         {
             let mut separated = query.separated(",");
@@ -941,7 +942,22 @@ async fn reconcile_upload_parts(state: &AppState) -> Result<(u64, u64), AppError
     Ok((removed, errors))
 }
 
-pub(crate) async fn reconcile_all(state: &AppState) -> Result<ReconcileReport, AppError> {
+async fn reconcile_committed_stage(state: &AppState, upload_id: Uuid) -> Result<(), AppError> {
+    let _guard = state.storage.lock_upload_commit(upload_id).await?;
+    let record = match load_commit(&state.pool, upload_id, None).await {
+        Ok(record) if record.commit_state == COMMITTED => record,
+        Ok(_) => return Ok(()),
+        Err(error) if error.status == StatusCode::NOT_FOUND => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if let Some(staged_key) = record.staged_key.as_deref() {
+        let ready = ready_commit(&record).map_err(AppError::conflict)?;
+        cleanup_committed_stage(state, upload_id, ready.account_path, staged_key).await?;
+    }
+    Ok(())
+}
+
+async fn reconcile_upload_commits(state: &AppState) -> Result<ReconcileReport, AppError> {
     let upload_ids: Vec<Uuid> = sqlx::query_scalar(
         r#"
         SELECT id FROM uploads
@@ -960,21 +976,8 @@ pub(crate) async fn reconcile_all(state: &AppState) -> Result<ReconcileReport, A
                 .fetch_optional(&state.pool)
                 .await?;
         let Some(before) = before else { continue };
-        let result: Result<(), AppError> = if before == COMMITTED {
-            let _guard = state.storage.lock_upload_commit(upload_id).await?;
-            let record = match load_commit(&state.pool, upload_id, None).await {
-                Ok(record) if record.commit_state == COMMITTED => record,
-                Ok(_) => continue,
-                Err(error) if error.status == StatusCode::NOT_FOUND => continue,
-                Err(error) => return Err(error),
-            };
-            let ready = ready_commit(&record).map_err(AppError::conflict)?;
-            match ready.staged_key {
-                Some(staged_key) => {
-                    cleanup_committed_stage(state, upload_id, ready.account_path, staged_key).await
-                }
-                None => continue,
-            }
+        let result = if before == COMMITTED {
+            reconcile_committed_stage(state, upload_id).await
         } else {
             complete_inner(state, upload_id, None, None)
                 .await
@@ -1004,20 +1007,56 @@ pub(crate) async fn reconcile_all(state: &AppState) -> Result<ReconcileReport, A
         }
     }
 
-    let blob_report = crate::library::reconcile_orphan_blobs(state, None).await?;
-    report.orphan_blobs_removed = report
-        .orphan_blobs_removed
-        .saturating_add(blob_report.removed);
-    report.errors = report.errors.saturating_add(blob_report.errors);
-
-    let (removed, errors) = reconcile_upload_parts(state).await?;
-    report.upload_parts_removed = report.upload_parts_removed.saturating_add(removed);
-    report.errors = report.errors.saturating_add(errors);
-
-    let (removed, errors) = reconcile_orphan_stages(state).await?;
-    report.orphan_stages_removed = report.orphan_stages_removed.saturating_add(removed);
-    report.errors = report.errors.saturating_add(errors);
     Ok(report)
+}
+
+pub(crate) async fn reconcile_all(state: &AppState) -> Result<ReconcileReport, AppError> {
+    // Each phase checks its own durable references and can proceed if another fails.
+    let commits = reconcile_upload_commits(state)
+        .await
+        .inspect_err(|error| tracing::warn!(?error, "upload commit recovery scan failed"));
+    let blobs = crate::library::reconcile_orphan_blobs(state, None)
+        .await
+        .inspect_err(|error| tracing::warn!(?error, "orphan blob scan failed"));
+    let parts = reconcile_upload_parts(state)
+        .await
+        .inspect_err(|error| tracing::warn!(?error, "upload part scan failed"));
+    let stages = reconcile_orphan_stages(state)
+        .await
+        .inspect_err(|error| tracing::warn!(?error, "orphan stage scan failed"));
+
+    let mut report = commits?;
+    let blobs = blobs?;
+    let (parts_removed, part_errors) = parts?;
+    let (stages_removed, stage_errors) = stages?;
+    report.orphan_blobs_removed = blobs.removed;
+    report.upload_parts_removed = parts_removed;
+    report.orphan_stages_removed = stages_removed;
+    report.errors = report
+        .errors
+        .saturating_add(blobs.errors)
+        .saturating_add(part_errors)
+        .saturating_add(stage_errors);
+    Ok(report)
+}
+
+pub(crate) async fn reconcile_periodically(
+    state: &AppState,
+    mut shutdown: watch::Receiver<bool>,
+    period: Duration,
+) {
+    let mut interval = time::interval_at(time::Instant::now() + period, period);
+    interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = crate::platform::server_runtime::wait_for_shutdown(&mut shutdown) => return,
+            _ = interval.tick() => {
+                // A phase logs its error; the following tick retries the scan.
+                let _ = reconcile_all(state).await;
+            }
+        }
+    }
 }
 
 pub(crate) async fn reconcile_orphan_stages(state: &AppState) -> Result<(u64, u64), AppError> {

@@ -50,6 +50,16 @@ def download(url, destination, maximum):
         if length is not None and total!=int(length):raise ValueError('download size differs from Content-Length')
     return total
 
+def package_archive_filter(entry, destination):
+    filtered = tarfile.data_filter(entry, destination)
+    if filtered.isdir():
+        if entry.mode != 0o755:
+            raise ValueError('package directory mode must be 0755')
+        # The data filter otherwise clears directory modes and leaves them to
+        # the process umask. The package verifier requires the archived mode.
+        return filtered.replace(mode=0o755, deep=False)
+    return filtered
+
 def extract(archive,destination):
     with tarfile.open(archive,'r:gz') as tar:
         members=[]
@@ -65,7 +75,7 @@ def extract(archive,destination):
             names.add(normalized);roots.add(name.parts[0]);total+=entry.size
             if entry.size>package.MAX_FILE_BYTES or total>package.MAX_TOTAL_BYTES:raise ValueError('archive exceeds its byte bound')
         if len(roots)!=1 or not members:raise ValueError('archive must have one product package root')
-        tar.extractall(destination,members=members,filter='data')
+        tar.extractall(destination,members=members,filter=package_archive_filter)
         return destination/next(iter(roots))
 
 def readiness_address(address):

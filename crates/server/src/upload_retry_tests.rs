@@ -1,6 +1,176 @@
 use super::*;
 
 #[tokio::test]
+async fn periodic_reconciliation_continues_after_a_failed_phase() {
+    use std::time::Duration;
+
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    seed_account(&pool, "blobs/periodic-recovery", "periodic-recovery").await;
+    let uploads = workspace.data().join("uploads");
+    let unavailable = workspace.data().join("uploads-unavailable");
+    std::fs::rename(&uploads, &unavailable).unwrap();
+    let orphan_upload_directory = unavailable.join(Uuid::new_v4().to_string());
+    std::fs::create_dir(&orphan_upload_directory).unwrap();
+    let part_name = "00000000.part";
+    std::fs::write(orphan_upload_directory.join(part_name), b"orphan part").unwrap();
+    let keys = state
+        .storage
+        .commit_keys("blobs/periodic-recovery", Uuid::new_v4(), &"a".repeat(64))
+        .unwrap();
+    let stage = workspace.data().join(keys.staged);
+    std::fs::create_dir_all(stage.parent().unwrap()).unwrap();
+    std::fs::write(&stage, b"orphan stage").unwrap();
+
+    let (shutdown, receiver) = tokio::sync::watch::channel(false);
+    let worker_state = state.clone();
+    let worker = tokio::spawn(async move {
+        upload_commit::reconcile_periodically(&worker_state, receiver, Duration::from_millis(20))
+            .await;
+    });
+    let wait_for_removal = |path: PathBuf| async move {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("reconciliation did not remove {}", path.display()));
+    };
+    wait_for_removal(stage).await;
+    assert!(!worker.is_finished());
+    assert!(orphan_upload_directory.join(part_name).is_file());
+
+    let part = uploads
+        .join(orphan_upload_directory.file_name().unwrap())
+        .join(part_name);
+    std::fs::rename(&unavailable, &uploads).unwrap();
+    wait_for_removal(part).await;
+
+    shutdown.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
+async fn startup_cleans_abandoned_part_temporaries_without_touching_live_upload_data() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, device) = seed_account(&pool, "blobs/startup-parts", "startup-parts").await;
+    let upload = seed_received_upload(&state, account, device, b"received", "startup-parts").await;
+    drop(state.storage.lock_upload_commit(upload).await.unwrap());
+    let directory = workspace.data().join("uploads").join(upload.to_string());
+    let abandoned = directory.join(format!(".00000000.{}.tmp", Uuid::new_v4()));
+    let unrelated = directory.join(".00000000.unrelated.tmp");
+    let link = directory.join(format!(".00000000.{}.tmp", Uuid::new_v4()));
+    let link_target = workspace.root.join("outside-data");
+    std::fs::write(&abandoned, b"interrupted request body").unwrap();
+    std::fs::write(&unrelated, b"unrecognized filename").unwrap();
+    std::fs::write(&link_target, b"untouched").unwrap();
+    std::os::unix::fs::symlink(&link_target, &link).unwrap();
+
+    upload_commit::reconcile_all(&state).await.unwrap();
+    assert!(
+        abandoned.is_file(),
+        "ordinary reconciliation can run during a live PUT"
+    );
+    let lock = crate::runtime_lock::RuntimeLock::acquire(&workspace.database(), &workspace.data())
+        .unwrap();
+    crate::reconcile_at_startup(&state, &lock).await.unwrap();
+    assert!(!abandoned.exists());
+    assert!(unrelated.is_file());
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(link_target).unwrap(), b"untouched");
+    assert!(directory.join("00000000.part").is_file());
+    assert!(directory.join("commit.lock").is_file());
+    upload_commit::complete(&state, upload, account)
+        .await
+        .unwrap();
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
+async fn terminal_uploads_reclaim_parts_and_unknown_uploads_keep_their_evidence() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, device) = seed_account(&pool, "blobs/terminal-parts", "terminal-parts").await;
+    let part = |upload: Uuid| {
+        workspace
+            .data()
+            .join(format!("uploads/{upload}/00000000.part"))
+    };
+    let failed = seed_received_upload(&state, account, device, b"expected", "corrupt-part").await;
+    std::fs::write(part(failed), b"modified").unwrap();
+    let error = upload_commit::complete(&state, failed, account)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, StatusCode::CONFLICT);
+    assert!(!part(failed).exists());
+
+    let unknown = seed_received_upload(&state, account, device, b"expected", "unknown-part").await;
+    upload_commit::complete_with_failpoint(&state, unknown, account, CommitFailpoint::Published)
+        .await
+        .unwrap_err();
+    let final_key: String = sqlx::query_scalar("SELECT commit_final_key FROM uploads WHERE id=?")
+        .bind(unknown)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    std::fs::write(workspace.data().join(final_key), b"modified").unwrap();
+    let error = upload_commit::complete(&state, unknown, account)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, StatusCode::CONFLICT);
+
+    let token = "terminal-parts-token";
+    operation_token(&pool, device, token).await;
+    let app = test_router(state.clone()).await;
+    let older = Uuid::new_v4();
+    let original = b"older bytes";
+    send(
+        &app,
+        operation_request(older, operation_manifest(original), token),
+        StatusCode::OK,
+    )
+    .await;
+    let midpoint = original.len() / 2;
+    operation_part(&app, older, 0, &original[..midpoint], token).await;
+    operation_part(&app, older, 1, &original[midpoint..], token).await;
+    operation_upload(&app, Uuid::new_v4(), b"newer bytes", token).await;
+    let error = upload_commit::complete(&state, older, account)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        json_body(error.into_response()).await["code"],
+        "upload_superseded"
+    );
+    assert!(!part(older).exists());
+
+    // Simulate a crash immediately after persisting the terminal receipts.
+    std::fs::write(part(failed), b"residual failed bytes").unwrap();
+    std::fs::write(part(older), b"residual superseded bytes").unwrap();
+    let report = upload_commit::reconcile_all(&state).await.unwrap();
+    assert_eq!((report.upload_parts_removed, report.errors), (2, 0));
+    assert!(!part(failed).exists());
+    assert!(!part(older).exists());
+    assert_eq!(std::fs::read(part(unknown)).unwrap(), b"expected");
+    let status = get_json(&app, format!("/v1/uploads/{unknown}"), token).await;
+    assert_eq!(status["state"], "unknown");
+    let error = upload_commit::complete(&state, older, account)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        json_body(error.into_response()).await["code"],
+        "upload_superseded"
+    );
+    drop(app);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
 async fn committed_part_cleanup_does_not_republish_a_late_put() {
     use std::{io, time::Duration};
     use tokio::sync::oneshot;

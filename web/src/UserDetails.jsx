@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useRef, useState } from "react";
+import { Fragment, useCallback, useState } from "react";
 import { ResetBackupPassword } from "./BackupCredentials.jsx";
 import { deviceStatus, timestamp, validateEmpty, validateUser } from "./models.js";
 import { useApp } from "./runtime.jsx";
@@ -126,24 +126,70 @@ function DetailsContent({ user, path, setData }) {
 }
 
 function ProfileForm({ user, path, setData, mutation, busy }) {
-  const { t, api, notify } = useApp();
-  const [name, setName] = useState(user.display_name);
-  const [storage, setStorage] = useState(user.storage_path);
-  const [quota, setQuota] = useState(String(user.quota_bytes / GIB));
-  const savedQuota = useRef({ text: quota, bytes: user.quota_bytes });
-  const text = quota.trim();
-  const bytes = text === savedQuota.current.text ? savedQuota.current.bytes : quotaBytes(text);
+  const { t, api, notify, refresh } = useApp();
+  const [draft, setDraft] = useState({});
+  const [quotaDisplay, setQuotaDisplay] = useState(null);
+  const basis = {
+    username: user.username,
+    display_name: user.display_name,
+    storage_path: user.storage_path,
+    quota_bytes: user.quota_bytes,
+  };
+  const currentText = {
+    display_name: basis.display_name,
+    storage_path: basis.storage_path,
+    quota_bytes: quotaDisplay?.bytes === basis.quota_bytes
+      ? quotaDisplay.text : String(basis.quota_bytes / GIB),
+  };
+  const labels = {
+    display_name: t("账号名称", "Account name"),
+    storage_path: t("存储路径", "Storage path"),
+    quota_bytes: t("配额（GiB，0 表示不限）", "Quota (GiB; 0 means unlimited)"),
+  };
+  const name = draft.display_name?.value ?? currentText.display_name;
+  const storage = draft.storage_path?.value ?? currentText.storage_path;
+  const quota = draft.quota_bytes?.value ?? currentText.quota_bytes;
+  const bytes = draft.quota_bytes ? quotaBytes(quota) : basis.quota_bytes;
+  const conflicts = Object.entries(draft)
+    .filter(([key, edit]) => basis[key] !== edit.basis &&
+      basis[key] !== (key === "quota_bytes" ? quotaBytes(edit.value) : edit.value.trim()))
+    .map(([key]) => key);
   const valid = validName(name) && bytes !== null;
+
+  function edit(field, value) {
+    mutation.clearError();
+    setDraft(previous => {
+      const next = { ...previous };
+      if (value === currentText[field]) delete next[field];
+      else next[field] = { value, basis: previous[field]?.basis ?? basis[field] };
+      return next;
+    });
+  }
+
+  function useCurrentValues() {
+    mutation.clearError();
+    setDraft(previous => Object.fromEntries(
+      Object.entries(previous).filter(([key]) => !conflicts.includes(key)),
+    ));
+  }
 
   function submit(event) {
     event.preventDefault();
-    if (busy || !valid) return;
+    if (busy || !valid || conflicts.length) return;
 
-    const body = { username: user.username, display_name: name, storage_path: storage, quota_bytes: bytes };
+    const body = { username: basis.username, display_name: name, storage_path: storage, quota_bytes: bytes, basis };
     mutation.run(
-      async signal => validateUser(await api(path, { method: "PUT", body, signal }), user.id),
+      async signal => {
+        try {
+          return validateUser(await api(path, { method: "PUT", body, signal }), user.id);
+        } catch (error) {
+          if (error.code === "admin.profile_changed") refresh();
+          throw error;
+        }
+      },
       reply => {
-        savedQuota.current = { text, bytes: reply.quota_bytes };
+        setQuotaDisplay(reply.quota_bytes === bytes ? { text: quota, bytes } : null);
+        setDraft({});
         setData(reply);
         notify(t("账号设置已保存", "Account settings saved"));
       },
@@ -158,23 +204,30 @@ function ProfileForm({ user, path, setData, mutation, busy }) {
         aria-busy={busy}
         onSubmit={submit}
       >
-        <Failure
-          error={mutation.error}
-          message={t(
-            "未能保存备份账号，请检查名称、路径和配额后重试。",
-            "Unable to save the backup account. Check the name, path, and quota, then retry.",
-          )}
-        />
+        {conflicts.length ? (
+          <div className="xcss-error" role="alert">
+            <p>{t("以下字段已在服务器上更改，请先采用服务器当前值，再重新编辑。", "These fields changed on the server. Use the current values before editing them again.")}</p>
+            <p>{conflicts.map(key => labels[key]).join(t("、", ", "))}</p>
+            <button className="xcss-button" type="button" disabled={busy} onClick={useCurrentValues}>
+              {t("使用服务器当前值", "Use current values")}
+            </button>
+          </div>
+        ) : (
+          <Failure error={mutation.error} message={mutation.error?.code === "admin.profile_changed"
+            ? t("账号设置已在服务器上更改。请核对刷新后的设置，再重新保存。", "Account settings changed on the server. Review the refreshed values before saving again.")
+            : t("未能保存备份账号，请检查名称、路径和配额后重试。",
+              "Unable to save the backup account. Check the name, path, and quota, then retry.")} />
+        )}
         <label className="xcss-form-field">
-          <span>{t("账号名称", "Account name")}</span>
-          <input className="xcss-input" name="display_name" value={name} required readOnly={busy} onChange={event => setName(event.target.value)} />
+          <span>{labels.display_name}</span>
+          <input className="xcss-input" name="display_name" value={name} required readOnly={busy} onChange={event => edit("display_name", event.target.value)} />
         </label>
         <label className="xcss-form-field">
-          <span>{t("存储路径", "Storage path")}</span>
-          <input className="xcss-input" name="storage_path" value={storage} required readOnly={busy} onChange={event => setStorage(event.target.value)} />
+          <span>{labels.storage_path}</span>
+          <input className="xcss-input" name="storage_path" value={storage} required readOnly={busy} onChange={event => edit("storage_path", event.target.value)} />
         </label>
         <label className="xcss-form-field">
-          <span>{t("配额（GiB，0 表示不限）", "Quota (GiB; 0 means unlimited)")}</span>
+          <span>{labels.quota_bytes}</span>
           <input
             className="xcss-input"
             name="quota_gib"
@@ -184,11 +237,11 @@ function ProfileForm({ user, path, setData, mutation, busy }) {
             value={quota}
             required
             readOnly={busy}
-            onChange={event => setQuota(event.target.value)}
+            onChange={event => edit("quota_bytes", event.target.value)}
           />
         </label>
         <div className="xcss-actions">
-          <button className="xcss-button" type="submit" disabled={busy || !valid}>
+          <button className="xcss-button" type="submit" disabled={busy || !valid || conflicts.length > 0}>
             {mutation.busy ? t("正在保存…", "Saving…") : t("保存设置", "Save settings")}
           </button>
         </div>
