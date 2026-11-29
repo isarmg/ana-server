@@ -73,6 +73,23 @@ async fn staging_cleanup_preserves_commit_started_after_its_reference_snapshot()
         writer_can_start,
         "directory enumeration must not hold SQLite's writer lock"
     );
+    let stage_key: String =
+        sqlx::query_scalar("SELECT commit_staged_key FROM uploads WHERE id = ?")
+            .bind(upload_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let held_writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let cleanup = upload_commit::reconcile_orphan_stages(&state).await;
+    held_writer.rollback().await.unwrap();
+    assert_eq!(
+        cleanup.expect("referenced stages are skipped while another connection holds the writer"),
+        (0, 0)
+    );
+    assert_eq!(
+        std::fs::read(workspace.data().join(stage_key)).unwrap(),
+        b"live stage"
+    );
     upload_commit::complete(&writer, upload_id, account_id)
         .await
         .expect("cleanup must not discard the stage of a durable finalizing upload");

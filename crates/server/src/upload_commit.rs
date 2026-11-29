@@ -1083,20 +1083,20 @@ pub(crate) async fn reconcile_orphan_stages(state: &AppState) -> Result<(u64, u6
             }
         };
         for (upload_id, staged_key) in stages {
-            // Scan without blocking writers, then keep a short writer lock
-            // from the current reference check through each individual unlink.
-            // A new commit persists its stage key before creating the file.
-            // The validated filename embeds its owning upload UUID; use that
-            // primary key rather than scanning historical operation receipts.
+            let stage_reference = || {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM uploads WHERE id = ? AND commit_staged_key = ?)",
+                )
+                .bind(upload_id)
+                .bind(&staged_key)
+            };
+            if stage_reference().fetch_one(&state.pool).await? {
+                continue;
+            }
+            // A commit persists its reference before creating the stage. Hold
+            // the writer from the fresh reference check through the unlink.
             let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-            let referenced: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM uploads WHERE id = ? AND commit_staged_key = ?)",
-            )
-            .bind(upload_id)
-            .bind(&staged_key)
-            .fetch_one(&mut *transaction)
-            .await?;
-            if !referenced {
+            if !stage_reference().fetch_one(&mut *transaction).await? {
                 match state
                     .storage
                     .remove_commit_stage(&account_path, upload_id, &staged_key)
