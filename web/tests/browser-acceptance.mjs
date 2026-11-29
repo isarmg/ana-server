@@ -1,4 +1,5 @@
 import { checkAccountPage } from "./account-page.mjs";
+import { checkAdminOrigin } from "./admin-origin.mjs";
 import { rangeEditor, checkDateRangeValidation } from "./date-range.mjs";
 import { checkWebLanguage } from "./language.mjs";
 import assert from "node:assert/strict";
@@ -468,6 +469,9 @@ try {
       assert.deepEqual(errors, []);
       console.log(`${engine.name()}: 125 same-name accounts and 225 same-time logs, bounded bidirectional pages, global statistics, independent details, lifecycle changes, response budget, language and WCAG passed`);
       await context.close();
+      for (const secure of [false, true]) {
+        await checkAdminOrigin(browser, server.resolvedUrls.local[0], session, secure);
+      }
     } finally { await browser.close(); }
   }
 } finally { await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve())); }

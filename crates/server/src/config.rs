@@ -24,6 +24,7 @@ pub struct Config {
     pub upload_global_concurrency: usize,
     pub upload_per_instance_concurrency: usize,
     pub metrics_token: Option<String>,
+    pub administrator_http: bool,
     pub development: bool,
     pub development_web_dir: Option<PathBuf>,
     pub sources: BTreeMap<String, ConfigSource>,
@@ -93,6 +94,7 @@ impl Config {
             upload_global_concurrency: settings.upload_global_concurrency,
             upload_per_instance_concurrency: settings.upload_per_instance_concurrency,
             metrics_token: settings.metrics_token,
+            administrator_http: settings.administrator_http,
             development: settings.development,
             development_web_dir: settings.development_web_dir,
             sources: loaded.sources,
@@ -151,6 +153,11 @@ const ENVIRONMENT: &[EnvMapping<'static>] = &[
         kind: EnvValueKind::String,
     },
     EnvMapping {
+        variable: "ANA_SERVER_ADMINISTRATOR_HTTP",
+        path: "/administrator_http",
+        kind: EnvValueKind::Boolean,
+    },
+    EnvMapping {
         variable: "ANA_SERVER_DEVELOPMENT",
         path: "/development",
         kind: EnvValueKind::Boolean,
@@ -206,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn insecure_cookies_are_limited_to_explicit_loopback_development() {
+    fn development_mode_still_requires_loopback() {
         assert!(validate_security_mode("127.0.0.1:8080".parse().unwrap(), true).is_ok());
         assert!(validate_security_mode("[::1]:8080".parse().unwrap(), true).is_ok());
         assert!(validate_security_mode("0.0.0.0:8080".parse().unwrap(), true).is_err());
@@ -305,6 +312,7 @@ mod unified_configuration_tests {
     fn defaults_and_environment_belong_to_this_server() {
         let settings = Settings::default();
         assert!(!settings.development);
+        assert!(!settings.administrator_http);
         assert_eq!(
             settings.data_dir.unwrap(),
             PathBuf::from("/opt/isarmg/ana-server/state")
@@ -353,6 +361,31 @@ mod unified_configuration_tests {
             loaded.value.bind,
             "127.0.0.1:19002".parse::<SocketAddr>().unwrap()
         );
+    }
+
+    #[test]
+    fn administrator_http_is_a_production_opt_in() {
+        let defaults = Settings::default();
+        let file = br#"{"bind":"10.112.0.1:8080"}"#;
+        let loaded =
+            xcss::config::resolve_validated(&defaults, Some(file), &[], &[], validate_intrinsic)
+                .unwrap();
+        assert!(!loaded.value.administrator_http);
+
+        let environment = xcss::config::read_environment(ENVIRONMENT, |name| {
+            (name == "ANA_SERVER_ADMINISTRATOR_HTTP").then(|| "true".into())
+        })
+        .unwrap();
+        let loaded = xcss::config::resolve_validated(
+            &defaults,
+            Some(file),
+            &environment,
+            &[],
+            validate_intrinsic,
+        )
+        .unwrap();
+        assert!(loaded.value.administrator_http);
+        assert!(!loaded.value.development);
     }
 }
 

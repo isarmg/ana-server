@@ -40,6 +40,8 @@ pub(crate) fn build_state(
     ));
     let administrator_origin = if config.development {
         xcss::admin_auth::AdministratorOriginMode::LoopbackDevelopmentHttp
+    } else if config.administrator_http {
+        xcss::admin_auth::AdministratorOriginMode::PrivateNetworkHttp
     } else {
         xcss::admin_auth::AdministratorOriginMode::ProductionHttps
     };

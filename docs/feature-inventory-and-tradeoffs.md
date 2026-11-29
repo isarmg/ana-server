@@ -44,11 +44,11 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 |---|---|---|---|---|---|---|
 | MED-P-001 | Android/iOS 把授权范围内的照片、视频和设备生成缩略图备份到自托管 ana-server | ana 仓库、`crates/server` | 核心 | 高 | 项目不再是完整移动媒体备份系统 | 两平台至少一条原始媒体+缩略图端到端 |
 | MED-P-002 | ana-server 唯一支持 `x86_64-unknown-linux-gnu`，正式主机唯一为 Linux AMD64 | `xcss::server_target`、server `build.rs`、release/systemd/scripts | 保障 | 高 | 会产生未经验证的 ana-server 平台制品 | 非目标编译、错误 ELF、错误 uname、systemd architecture |
-| MED-P-004 | ana-server 软件为 `1.0.3`、数据库合同为 `v1`/revision 1，ana 发行与移动状态另有独立身份 | metadata、ana 移动端状态版本、release identity | 保障 | 高 | 混用版本维度会误拒绝兼容状态或误收旧状态 | 各边界按自己的 product/version/revision 精确拒绝 |
+| MED-P-004 | ana-server 软件为 `1.0.4`、数据库合同为 `v1`/revision 1，ana 发行与移动状态另有独立身份 | metadata、ana 移动端状态版本、release identity | 保障 | 高 | 混用版本维度会误拒绝兼容状态或误收旧状态 | 各边界按自己的 product/version/revision 精确拒绝 |
 | MED-P-005 | 数据库只接受当前精确结构 | ana-server CLI、ana 本地数据库打开流程 | 保障 | 高 | 在线转换会把未知状态带入服务进程 | CLI 清单；Schema mismatch 只读失败 |
 | MED-P-006 | ana-server 配置位于 `config/`，部署材料由仓库内的安装工具及产品安装定义生成；移动客户端只存在于独立 ana 仓库 | 仓库目录 | 开发运维 | 低 | 跨仓库路径和构建命令易被混用 | README、CI 和脚本只引用实际存在的目录 |
 | MED-P-007 | Rust/xcss-web 管理 Web 位于 `web/`，由仓库内 Rust 工具构建并随 ana-server 交付 | 目录结构、workspace scripts | 开发运维 | 低 | 客户端代码位置不一致，维护人员难以识别边界 | README、CI、构建脚本使用统一路径 |
-| MED-P-008 | 原始媒体在 ana-server 使用 `plain-v1` 明文字节，传输机密性依赖 HTTPS | `StorageEncoding::PlainV1`、ana `crates/crypto` | 核心 | 高 | 改成端到端密文会重写缩略图、恢复、去重和密钥生命周期 | byte-for-byte round trip；HTTP 明文直连不得公网暴露 |
+| MED-P-008 | 原始媒体在 ana-server 使用 `plain-v1` 明文字节，传输机密性由反向代理 HTTPS 或 WireGuard 提供 | `StorageEncoding::PlainV1`、ana `crates/crypto` | 核心 | 高 | 改成端到端密文会重写缩略图、恢复、去重和密钥生命周期 | byte-for-byte round trip；HTTP 明文直连不得公网暴露 |
 | MED-P-009 | ana-server Rust 直接编译仓库内的 XCSS，Web 快照固定已发布来源、包 integrity 与逐文件 SHA-256，无相邻工作区来源 | Cargo、`web/vendor/xcss/SOURCE.json`、Rust 构建器 | 保障 | 高 | 平台行为随未固定依赖漂移 | locked 独立构建、XCSS 本地来源校验与 Web 门禁 |
 
 ## 3. 身份、认证与请求边界
@@ -74,7 +74,7 @@ Rust/WASM 管理页、配置与 systemd、发行 identity/manifest、CI/脚本�
 | MED-A-018 | API Key 原值只在创建响应出现一次，库中存 hash/prefix，可列出和撤销 | `api_access.rs`、`api_keys` | 建议保留 | 高 | 自动化/额外客户端只能保存设备 token；明文保存会泄漏 | 创建、列表不含 token、撤销、last_used |
 | MED-A-019 | `/metrics` 使用与其他身份分离的可选 Bearer `METRICS_TOKEN` | `metrics.rs`、Config | 保障 | 中 | 聚合容量可被公开，或监控被迫保存 Administrator Cookie | 无/错/对 token；空配置语义 |
 | MED-A-020 | 登录按实际账号计数，未知账号共用限额。密码校验使用有界工作池 | `login_admission.rs`、`account_login.rs` | 保障 | 高 | 匿名请求可能耗尽校验资源 | 密码失败、账号隔离、工作池容量 |
-| MED-A-021 | TLS 由外部入口负责；生产 Cookie 使用 Secure，X-Forwarded-Proto 不决定传输安全 | `router`、`development` | 保障 | 高 | 安全部署边界必须由入口与防火墙保证 | Cookie 属性、伪造转发头不影响启动/业务 |
+| MED-A-021 | 反向代理或 WireGuard 提供传输加密；管理 Cookie 随显式会话模式选择，忽略 X-Forwarded-Proto | `router`、`development` | 保障 | 高 | 安全部署边界必须由入口与防火墙保证 | Cookie 属性、伪造转发头不影响启动/业务 |
 | MED-A-022 | 所有 HTTP 错误统一 xcss `ErrorEnvelope`，429 保留 `Retry-After` | `error.rs`、`xcss::error` | 保障 | 中 | Web/移动端需要项目专用错误分支，或内部文本泄漏 | 400/401/403/404/409/429/500 exact keys |
 
 ## 4. 上传协议、配额与对象存储
@@ -201,7 +201,7 @@ Administrator 管理部署；备份账户拥有媒体命名空间、配额和设
 ### 10.3 为什么按块上传但最终保存原始字节
 
 分块服务于移动网络续传和有界请求，并不改变存储格式。ana-server 只有在全部 part 和完整 BLAKE3 都成立后
-才发布一个 `plain-v1` blob。这样恢复简单，但服务器管理员能读取内容，必须用 TLS、磁盘加密、最小权限
+才发布一个 `plain-v1` blob。这样恢复简单，但服务器管理员能读取内容，部署时采用 HTTPS 或 WireGuard、磁盘加密、最小权限
 和加密备份补足机密性。
 
 ### 10.4 当前状态校验

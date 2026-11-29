@@ -132,12 +132,12 @@ pub enum Error {
     CsrfTokenMismatch,
 }
 
-/// The only two browser deployment modes supported by the current policy.
-/// Production is HTTPS-only. Plain HTTP exists solely for an actual loopback
-/// host during local development; there is no proxy/header fallback mode.
+/// Browser-facing origin policy selected by the deployment. A private HTTP
+/// deployment relies on network isolation or an encrypted tunnel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdministratorOriginMode {
     ProductionHttps,
+    PrivateNetworkHttp,
     LoopbackDevelopmentHttp,
 }
 
@@ -145,14 +145,14 @@ impl AdministratorOriginMode {
     pub const fn scheme(self) -> &'static str {
         match self {
             Self::ProductionHttps => "https",
-            Self::LoopbackDevelopmentHttp => "http",
+            Self::PrivateNetworkHttp | Self::LoopbackDevelopmentHttp => "http",
         }
     }
 
     pub const fn default_port(self) -> u16 {
         match self {
             Self::ProductionHttps => 443,
-            Self::LoopbackDevelopmentHttp => 80,
+            Self::PrivateNetworkHttp | Self::LoopbackDevelopmentHttp => 80,
         }
     }
 }
@@ -390,10 +390,10 @@ where
 /// Enforce the current browser same-origin policy from complete header lists.
 ///
 /// The caller must pass all `Origin`, effective `Host`/HTTP2 `:authority`, and
-/// `Sec-Fetch-Site` values. The API intentionally has no missing-header,
-/// forwarded-header, alternate-origin, or proxy-trust fallback. A deployment
-/// behind a reverse proxy must first produce the one authoritative external
-/// Host value according to that product's trusted-proxy boundary.
+/// `Sec-Fetch-Site` values. Private HTTP browsers may omit Fetch Metadata
+/// because the origin is not a secure context. A deployment behind a reverse
+/// proxy must pass the authoritative browser Host without relying on
+/// forwarded headers.
 pub fn require_administrator_same_origin<OriginValue, HostValue, SiteValue>(
     mode: AdministratorOriginMode,
     origin_values: &[OriginValue],
@@ -407,11 +407,14 @@ where
 {
     let origin = require_single_security_header_value(ORIGIN_HEADER, origin_values)?;
     let host = require_single_security_header_value(HOST_HEADER, host_values)?;
-    let site = require_single_security_header_value(SEC_FETCH_SITE_HEADER, sec_fetch_site_values)?;
-    if site != "same-origin" {
-        return Err(Error::InvalidSecurityHeaderValue {
-            name: SEC_FETCH_SITE_HEADER,
-        });
+    if mode != AdministratorOriginMode::PrivateNetworkHttp || !sec_fetch_site_values.is_empty() {
+        let site =
+            require_single_security_header_value(SEC_FETCH_SITE_HEADER, sec_fetch_site_values)?;
+        if site != "same-origin" {
+            return Err(Error::InvalidSecurityHeaderValue {
+                name: SEC_FETCH_SITE_HEADER,
+            });
+        }
     }
 
     verify_origin_host(mode, origin, host)
@@ -423,7 +426,7 @@ where
 /// `Origin` and authoritative `Host` remain required, and any supplied Fetch
 /// Metadata must be one exact `same-origin` value. This does not authorize a
 /// session or replace the caller's application authentication. The ordinary
-/// HTTP policy continues to require `Sec-Fetch-Site`.
+/// HTTP policy requires `Sec-Fetch-Site` for secure contexts.
 pub fn require_administrator_websocket_origin<OriginValue, HostValue, SiteValue>(
     mode: AdministratorOriginMode,
     origin_values: &[OriginValue],

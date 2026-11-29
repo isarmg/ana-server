@@ -141,6 +141,7 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
         upload_global_concurrency: 16,
         upload_per_instance_concurrency: 4,
         metrics_token: None,
+        administrator_http: false,
         development: true,
         development_web_dir: None,
         sources: Default::default(),
@@ -4107,17 +4108,100 @@ async fn production_auth_uses_origin_and_secure_cookie_without_forwarded_proto()
             .unwrap()
             .contains("Secure")
     );
-    let request = json_request(
+    let mut request = json_request(
         Method::POST,
         "/api/v1/auth/login",
         json!({"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD}),
         None,
         None,
     );
-    let rejected = app.clone().oneshot(request).await.unwrap();
-    assert!(rejected.status().is_client_error());
-    assert_ne!(rejected.status(), StatusCode::UPGRADE_REQUIRED);
+    request
+        .headers_mut()
+        .insert(header::HOST, "photos.example.test".parse().unwrap());
+    request.headers_mut().insert(
+        header::ORIGIN,
+        "http://photos.example.test".parse().unwrap(),
+    );
+    request
+        .headers_mut()
+        .insert("x-forwarded-proto", "https".parse().unwrap());
+    send(&app, request, StatusCode::FORBIDDEN).await;
     pool.close().await;
+}
+
+#[tokio::test]
+async fn production_http_administrator_keeps_origin_and_csrf_protection() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let mut config = (*state.config).clone();
+    config.bind = "10.112.0.1:8080".parse().unwrap();
+    config.development = false;
+    config.administrator_http = true;
+    let state = crate::build_state(&config, pool.clone(), state.storage).unwrap();
+    let app = test_router(state.clone()).await;
+    let host = "10.112.0.1:8080";
+    let origin = "http://10.112.0.1:8080";
+    let post = |path: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::HOST, host)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+    };
+    let login_request = || {
+        post("/api/v1/auth/login")
+            .body(Body::from(
+                json!({"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD}).to_string(),
+            ))
+            .unwrap()
+    };
+
+    let mut missing_origin = login_request();
+    missing_origin.headers_mut().remove(header::ORIGIN);
+    send(&app, missing_origin, StatusCode::FORBIDDEN).await;
+    let mut incorrect_origin = login_request();
+    incorrect_origin
+        .headers_mut()
+        .insert(header::ORIGIN, "http://10.112.0.2:8080".parse().unwrap());
+    send(&app, incorrect_origin, StatusCode::FORBIDDEN).await;
+    let mut cross_site = login_request();
+    cross_site
+        .headers_mut()
+        .insert("sec-fetch-site", "cross-site".parse().unwrap());
+    send(&app, cross_site, StatusCode::FORBIDDEN).await;
+
+    let login = send(&app, login_request(), StatusCode::OK).await;
+    let cookie = login.headers()[header::SET_COOKIE].to_str().unwrap();
+    let (cookie, attributes) = cookie.split_once(';').unwrap();
+    assert!(cookie.starts_with("admin-http-ana-server-session="));
+    assert_eq!(attributes, " Path=/; HttpOnly; SameSite=Strict");
+    let cookie = cookie.to_owned();
+    let login = json_body(login).await;
+    let csrf = login["csrf_token"].as_str().unwrap();
+
+    let logout_request = || post("/api/v1/auth/logout").header(header::COOKIE, &cookie);
+    send(
+        &app,
+        logout_request().body(Body::empty()).unwrap(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let logout = send(
+        &app,
+        logout_request()
+            .header("x-csrf-token", csrf)
+            .body(Body::empty())
+            .unwrap(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        logout.headers()[header::SET_COOKIE],
+        "admin-http-ana-server-session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    );
+    drop(app);
+    close_test_state(state, pool).await;
 }
 
 #[tokio::test]

@@ -765,6 +765,7 @@ pub fn session_cookie_name(
     require_product_id(product_id)?;
     let prefix = match mode {
         AdministratorOriginMode::ProductionHttps => "__Host-admin-",
+        AdministratorOriginMode::PrivateNetworkHttp => "admin-http-",
         AdministratorOriginMode::LoopbackDevelopmentHttp => "admin-",
     };
     Ok(format!("{prefix}{product_id}-session"))
@@ -779,13 +780,7 @@ pub fn session_set_cookie(
         return Err(Error::InvalidSessionToken);
     }
     let name = session_cookie_name(product_id, mode)?;
-    let secure = match mode {
-        AdministratorOriginMode::ProductionHttps => "; Secure",
-        AdministratorOriginMode::LoopbackDevelopmentHttp => "",
-    };
-    Ok(format!(
-        "{name}={token}; Path=/; HttpOnly{secure}; SameSite=Strict"
-    ))
+    Ok(format!("{name}={token}{}", session_cookie_attributes(mode)))
 }
 
 pub fn session_clear_cookie(
@@ -793,13 +788,18 @@ pub fn session_clear_cookie(
     mode: AdministratorOriginMode,
 ) -> Result<String, Error> {
     let name = session_cookie_name(product_id, mode)?;
-    let secure = match mode {
-        AdministratorOriginMode::ProductionHttps => "; Secure",
-        AdministratorOriginMode::LoopbackDevelopmentHttp => "",
-    };
     Ok(format!(
-        "{name}=; Path=/; HttpOnly{secure}; SameSite=Strict; Max-Age=0"
+        "{name}={}; Max-Age=0",
+        session_cookie_attributes(mode)
     ))
+}
+
+fn session_cookie_attributes(mode: AdministratorOriginMode) -> &'static str {
+    match mode {
+        AdministratorOriginMode::ProductionHttps => "; Path=/; HttpOnly; Secure; SameSite=Strict",
+        AdministratorOriginMode::PrivateNetworkHttp
+        | AdministratorOriginMode::LoopbackDevelopmentHttp => "; Path=/; HttpOnly; SameSite=Strict",
+    }
 }
 
 fn require_product_id(value: &str) -> Result<(), Error> {
