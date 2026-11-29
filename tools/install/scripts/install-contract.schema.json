@@ -232,19 +232,10 @@
             "integer-range",
             "integer-order",
             "socket-address",
-            "distinct-sockets",
             "path",
             "root-state-paths",
             "enum",
-            "url",
-            "string-bytes",
-            "string-trim-no-control",
-            "object-value-string-bytes",
-            "complete-string-set",
-            "path-relation",
-            "integer-sum-order",
-            "path-equals",
-            "token-template"
+            "path-relation"
           ]
         },
         "fields": {
@@ -779,14 +770,7 @@
             "schema.schema_revision",
             "schema.schema_sha256",
             "event_id",
-            "resource_device_be",
-            "resource_inode_be",
-            "resource_path",
-            "root",
-            "data_dir",
-            "metadata_policy_revision",
-            "username_sha256",
-            "uuid-v4"
+            "username_sha256"
           ]
         },
         "value": {

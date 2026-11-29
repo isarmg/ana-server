@@ -102,6 +102,18 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def require_auth_rejected(request, path, code, method='GET', body=None, headers=None):
+    try:
+        request(path, method, body, headers)
+    except urllib.error.HTTPError as error:
+        with error:
+            require(error.code == 401, 'Unexpected administrator authentication status after reset')
+            response = json.loads(error.read(16 * 1024))
+        require(response.get('code') == code, 'Unexpected administrator authentication error after reset')
+    else:
+        raise RuntimeError('Old administrator authentication was accepted after reset')
+
+
 def run(*command, input=None):
     # Capture all output: installation/authentication output can contain secrets.
     result = subprocess.run(command, input=input, stdout=subprocess.PIPE,
@@ -376,6 +388,20 @@ def main():
             time.sleep(.5)
         raise RuntimeError('Installed service did not become ready within 60 seconds')
 
+    login_headers = {'Content-Type': 'application/json'}
+
+    def credentials(password):
+        return json.dumps({'username': 'admin', 'password': password}).encode()
+
+    def login(password):
+        status, body = request('/api/v1/auth/login', 'POST', credentials(password), login_headers)
+        session = json.loads(body)
+        SECRETS.append(session.get('csrf_token', ''))
+        SECRETS.extend(cookie.value for cookie in cookies)
+        require(status == 200 and session['authenticated'] is True and session['role'] == 'admin',
+                'Administrator login failed')
+        return session
+
     phase('start-and-ready')
     run('systemctl', 'enable', '--now', *SERVICES)
     ready()
@@ -383,14 +409,7 @@ def main():
     require(all(pid.isdecimal() and int(pid) > 0 for pid in first_pids.values()),
             'No real service process')
     phase('administrator-login-and-business')
-    status, body = request('/api/v1/auth/login', 'POST',
-                           json.dumps({'username': 'admin', 'password': password}).encode(),
-                           {'Content-Type': 'application/json'})
-    session = json.loads(body)
-    SECRETS.append(session.get('csrf_token', ''))
-    SECRETS.extend(cookie.value for cookie in cookies)
-    require(status == 200 and session['authenticated'] is True and session['role'] == 'admin',
-            'Initialized administrator login failed')
+    session = login(password)
     state = adapter.exercise(request, session, SECRETS, require)
     phase('restart-and-persistence')
     run('systemctl', 'restart', *SERVICES)
@@ -406,6 +425,35 @@ def main():
     require(all(property_value('MainPID', unit) == '0' for unit in SERVICES), 'Writer still running after stop')
     adapter.verify_shutdown(root, require)
     run('bash', str(root / 'maintenance.sh'), '--root', str(root), '--json', 'check')
+
+    phase('offline-administrator-reset')
+    replacement = secrets.token_urlsafe(32)
+    SECRETS.append(replacement)
+    reset = json.loads(run('bash', str(root / 'maintenance.sh'), '--root', str(root), '--json',
+                           'admin-reset', '--username', 'admin', input=(replacement + '\n').encode()))
+    require(reset.get('product') == PRODUCT and reset.get('root') == str(root)
+            and reset.get('initialized') is True, 'Packaged password reset failed to verify installed state')
+    require(all(property_value('ActiveState', unit) == 'inactive' and property_value('MainPID', unit) == '0'
+                for unit in SERVICES), 'Offline reset unexpectedly started a writer')
+    adapter.verify_reset_audit(root, require)
+
+    phase('administrator-authentication-after-reset')
+    run('systemctl', 'start', *SERVICES)
+    ready()
+    # Keep the same cookie jar whose session was verified after the earlier restart.
+    require_auth_rejected(request, '/api/v1/auth/session', 'auth.session_required')
+    require_auth_rejected(request, '/api/v1/auth/login', 'auth.invalid_credentials',
+                          'POST', credentials(password), login_headers)
+    renewed = login(replacement)
+    require(renewed['user_id'] == session['user_id'], 'Password reset changed administrator identity')
+    status, body = request('/api/v1/auth/session')
+    require(status == 200 and json.loads(body)['user_id'] == renewed['user_id'],
+            'Replacement administrator session is unusable')
+    run('systemctl', 'stop', *SERVICES)
+    require(all(property_value('MainPID', unit) == '0' for unit in SERVICES), 'Writer still running after reset verification')
+    adapter.verify_shutdown(root, require, expected_stops=3)
+    print('PASS: packaged offline administrator reset revoked the old session and password, preserved identity, and recorded audit events', flush=True)
+
     # Uninstall is deliberately operator-managed in this product. Only remove
     # files whose recorded inode and digest still match this installation.
     phase('operator-uninstall-retaining-data')

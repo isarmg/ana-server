@@ -2,7 +2,7 @@
 use crate::{
     contracts::{ContextData, Database, Parameter, Statement},
     credentials, filesystem,
-    support::sqlite,
+    support::{schema_identity::SchemaIdentity, sqlite},
 };
 use anyhow::{Context, ensure};
 use serde_json::Value;
@@ -138,16 +138,10 @@ async fn check_connection(
                         | "schema.application_version"
                         | "schema.schema_revision"
                         | "schema.schema_sha256"
-                        | "resource_device_be"
-                        | "resource_inode_be"
-                        | "resource_path"
-                        | "root"
-                        | "data_dir"
-                        | "metadata_policy_revision"
                 ),
                 "read-only SQL parameter cannot access mutation inputs"
             );
-            query = match parameter(context, value, &values)? {
+            query = match parameter(&context.contract.schema_identity, value, &values)? {
                 Bound::Text(value) => query.bind(value),
                 Bound::Integer(value) => query.bind(value),
                 Bound::Boolean(value) => query.bind(value),
@@ -276,12 +270,10 @@ struct Parameters {
     administrator_id: String,
     event_id: String,
     now: i64,
-    uuid: String,
 }
 impl Parameters {
     fn new(context: &ContextData, username: &str, hash: &str) -> anyhow::Result<Self> {
         Ok(Self {
-            uuid: uuid::Uuid::new_v4().to_string(),
             username: username.into(),
             password_hash: hash.into(),
             administrator_id: credentials::identifier(&context.contract.credentials)?,
@@ -295,6 +287,7 @@ impl Parameters {
     }
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum Bound {
     Text(String),
     Integer(i64),
@@ -303,11 +296,10 @@ enum Bound {
     Blob(Vec<u8>),
 }
 fn parameter(
-    context: &ContextData,
+    schema: &SchemaIdentity,
     parameter: &Parameter,
     values: &Parameters,
 ) -> anyhow::Result<Bound> {
-    let schema = &context.contract.schema_identity;
     let text = |value: String| -> anyhow::Result<Bound> {
         ensure!(parameter.r#type == "text", "parameter type differs");
         Ok(Bound::Text(value))
@@ -325,7 +317,6 @@ fn parameter(
                 Sha256::digest(values.username.as_bytes()).to_vec(),
             ))
         }
-        "uuid-v4" => text(values.uuid.clone()),
         "password_hash" => text(values.password_hash.clone()),
         "administrator_id" => text(values.administrator_id.clone()),
         "event_id" => text(values.event_id.clone()),
@@ -334,50 +325,7 @@ fn parameter(
         "schema.application_version" => text(schema.application_version.clone()),
         "schema.schema_revision" => integer(i64::try_from(schema.schema_revision)?),
         "schema.schema_sha256" => text(schema.schema_sha256.clone()),
-        "root" => text(context.root.to_str().context("root is not UTF-8")?.into()),
-        "data_dir" => text(
-            context
-                .data_dir
-                .to_str()
-                .context("data path is not UTF-8")?
-                .into(),
-        ),
-        "resource_path" | "resource_device_be" | "resource_inode_be" => {
-            let raw = serde_json::to_value(&context.contract)?;
-            let spec = serde_json::from_value(
-                raw.pointer(
-                    parameter
-                        .value
-                        .as_str()
-                        .context("resource parameter must be a contract pointer")?,
-                )
-                .context("resource pointer is missing")?
-                .clone(),
-            )?;
-            let path = context.path(&spec)?;
-            if parameter.source == "resource_path" {
-                return text(path.to_str().context("resource path is not UTF-8")?.into());
-            }
-            ensure!(
-                parameter.r#type == "blob",
-                "resource identity must be a BLOB"
-            );
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-                .open(path)?;
-            let info = file.metadata()?;
-            Ok(Bound::Blob(
-                if parameter.source == "resource_device_be" {
-                    info.dev()
-                } else {
-                    info.ino()
-                }
-                .to_be_bytes()
-                .to_vec(),
-            ))
-        }
-        "literal" | "metadata_policy_revision" => match (&parameter.r#type[..], &parameter.value) {
+        "literal" => match (&parameter.r#type[..], &parameter.value) {
             ("text", Value::String(value)) => Ok(Bound::Text(value.clone())),
             ("integer", Value::Number(value)) => Ok(Bound::Integer(
                 value.as_i64().context("integer exceeds SQLite range")?,
@@ -399,10 +347,9 @@ async fn statements(
     for statement in statements {
         let mut values = values.clone();
         values.event_id = credentials::identifier(&context.contract.credentials)?;
-        values.uuid = uuid::Uuid::new_v4().to_string();
         let mut query = sqlx::query(sqlx::AssertSqlSafe(statement.sql.as_str()));
         for value in &statement.parameters {
-            query = match parameter(context, value, &values)? {
+            query = match parameter(&context.contract.schema_identity, value, &values)? {
                 Bound::Text(value) => query.bind(value),
                 Bound::Integer(value) => query.bind(value),
                 Bound::Boolean(value) => query.bind(value),
@@ -489,4 +436,65 @@ pub async fn reset(
     }
     connection.close().await?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn binds_current_installation_sources_with_their_sqlite_types() {
+        let fingerprint = "a".repeat(64);
+        let schema = SchemaIdentity::new("ana-server", "v1", 1, &fingerprint).unwrap();
+        let values = Parameters {
+            username: "admin".into(),
+            password_hash: "fixture-hash".into(),
+            administrator_id: "fixture-admin".into(),
+            event_id: "fixture-event".into(),
+            now: 42,
+        };
+        let bind = |source: &str, kind: &str, value| {
+            parameter(
+                &schema,
+                &Parameter {
+                    source: source.into(),
+                    r#type: kind.into(),
+                    value,
+                },
+                &values,
+            )
+        };
+
+        for (source, expected) in [
+            ("username", "admin"),
+            ("password_hash", "fixture-hash"),
+            ("administrator_id", "fixture-admin"),
+            ("event_id", "fixture-event"),
+            ("schema.application", "ana-server"),
+            ("schema.application_version", "v1"),
+            ("schema.schema_sha256", fingerprint.as_str()),
+        ] {
+            assert_eq!(
+                bind(source, "text", Value::Null).unwrap(),
+                Bound::Text(expected.into())
+            );
+        }
+        for (source, expected) in [("now_micros", 42), ("schema.schema_revision", 1)] {
+            assert_eq!(
+                bind(source, "integer", Value::Null).unwrap(),
+                Bound::Integer(expected)
+            );
+        }
+        assert_eq!(
+            bind("username_sha256", "blob", Value::Null).unwrap(),
+            Bound::Blob(Sha256::digest(b"admin").to_vec())
+        );
+        assert!(bind("username_sha256", "text", Value::Null).is_err());
+        assert_eq!(
+            bind("literal", "boolean", Value::Bool(true)).unwrap(),
+            Bound::Boolean(true)
+        );
+        assert_eq!(bind("literal", "null", Value::Null).unwrap(), Bound::Null);
+    }
 }

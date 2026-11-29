@@ -93,4 +93,46 @@ fn rejects_rules_outside_the_ana_server_contract() {
     let rule = rule("distinct-sockets", &["/bind", "/callback"], json!({}));
     let settings = json!({"bind":"127.0.0.1:1234","callback":"127.0.0.1:1235"});
     assert!(validate_rule(&rule, &settings, Path::new("/tmp/contract-root")).is_err());
+
+    let schema: Value =
+        serde_json::from_str(include_str!("../scripts/install-contract.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema["$defs"]["rule"]).unwrap();
+    for kind in [
+        "distinct-sockets",
+        "url",
+        "string-bytes",
+        "string-trim-no-control",
+        "object-value-string-bytes",
+        "complete-string-set",
+        "integer-sum-order",
+        "path-equals",
+        "token-template",
+    ] {
+        assert!(
+            !validator.is_valid(&json!({"kind":kind,"fields":[],"arguments":{}})),
+            "{kind} is outside the current rule set"
+        );
+    }
+}
+
+#[test]
+fn installation_schema_rejects_unused_bind_sources_and_keeps_audit_digest() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../scripts/install-contract.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema["$defs"]["parameter"]).unwrap();
+    for source in [
+        "root",
+        "data_dir",
+        "resource_path",
+        "resource_device_be",
+        "resource_inode_be",
+        "metadata_policy_revision",
+        "uuid-v4",
+    ] {
+        assert!(
+            !validator.is_valid(&json!({"source":source,"type":"text","value":null})),
+            "{source} is outside the current bind sources"
+        );
+    }
+    assert!(validator.is_valid(&json!({"source":"username_sha256","type":"blob","value":null})));
 }

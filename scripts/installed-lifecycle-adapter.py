@@ -1,11 +1,18 @@
 """Ana Server assertions for the installed lifecycle test."""
+from contextlib import closing
+import hashlib
 import json
+from pathlib import Path
 import secrets
+import shutil
+import sqlite3
+import tempfile
 
 PRODUCT = 'ana-server'
 SERVICES = ('ana-server.service',)
 ACCOUNT = 'isarmg-ana-server'
-RETAINED_FILES = ('state/ana-server.sqlite3',)
+DATABASE = 'state/ana-server.sqlite3'
+RETAINED_FILES = (DATABASE,)
 
 
 def configure(config, root, shared, port):
@@ -64,8 +71,29 @@ def persisted(request, session, state, require):
             'Account creation audit event did not survive restart')
 
 
-def verify_shutdown(root, require):
+def verify_shutdown(root, require, expected_stops=2):
     log = root / 'logs' / f'{PRODUCT}.jsonl'
     with log.open() as stream:
         stopped = sum(json.loads(line).get('event') == 'common.runtime.stopped' for line in stream)
-    require(stopped == 2, 'Restart and stop must each complete graceful shutdown')
+    require(stopped == expected_stops, 'Every restart and stop must complete graceful shutdown')
+
+
+def verify_reset_audit(root, require):
+    database = root / DATABASE
+    actions = ('administrator.password_changed', 'administrator.sessions_revoked')
+    # Writers are stopped. Keep any SQLite side effects in a private copy of the fixture.
+    with tempfile.TemporaryDirectory(prefix=f'{PRODUCT}-reset-audit-') as directory:
+        snapshot = Path(directory) / database.name
+        shutil.copyfile(database, snapshot)
+        wal = database.with_suffix(database.suffix + '-wal')
+        if wal.exists():
+            shutil.copyfile(wal, snapshot.with_name(wal.name))
+        with closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as connection:
+            events = connection.execute(
+                'SELECT action, outcome, subject_digest, actor_administrator_id, request_id '
+                'FROM _common_security_audit_events WHERE action IN (?, ?) ORDER BY action LIMIT 3',
+                actions,
+            ).fetchall()
+    subject = hashlib.sha256(b'admin').digest()
+    require(events == [(action, 'success', subject, None, None) for action in actions],
+            'Offline reset did not record both administrator audit events')
