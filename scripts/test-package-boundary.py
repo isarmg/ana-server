@@ -307,6 +307,123 @@ class PackageBoundaryTests(unittest.TestCase):
         download.assert_called_once_with(f"https://api.github.com/repos/isarmg/ana-server/releases/tags/v{version}",
                                          root / "release-api.json", 1024 * 1024)
 
+    def test_upgrade_recovers_only_a_failed_apply(self):
+        upgrade = load_script("upgrade", ROOT / "tools/install/scripts/upgrade.py")
+        product, version = "ana-server", "1.0.2"
+        archive_name = f"{product}-{version}-linux-x86_64.tar.gz"
+        archive_bytes = b"fixture archive"
+        release = {"tag_name": f"v{version}", "assets": [{
+            "name": archive_name, "size": len(archive_bytes),
+            "digest": "sha256:" + hashlib.sha256(archive_bytes).hexdigest(),
+            "browser_download_url": f"https://github.com/isarmg/{product}/releases/download/v{version}/{archive_name}",
+        }]}
+        setup_hash = "a" * 64
+        manifest = {"server": "bin/ana-server", "setup": "libexec/setup", "schema_identity": {"schema_revision": 1},
+                    "services": upgrade.package.SERVICES, "files": [
+                        {"path": "libexec/setup", "sha256": setup_hash},
+                        {"path": "share/systemd/ana-server.service", "sha256": "b" * 64},
+                    ]}
+        source = {**manifest, "identity": {"product": product, "version": "1.0.1"}}
+        target = {**manifest, "identity": {"product": product, "version": version}}
+        support = {"release_upgrade_protocol": "fixed-root-payload-v1", "compiled_target": "x86_64-unknown-linux-gnu",
+                   "products": [{"product": product, "release_upgrade": True, "durable_recovery": True}]}
+        real_bytes = upgrade.package.bytes_regular
+        xssc_bytes = b"fixture XSSC executable"
+        xssc_hash = hashlib.sha256(xssc_bytes).hexdigest()
+
+        for failure, has_journal, expected_events in (
+            (None, True, ["apply", "complete"]),
+            ("apply", True, ["apply", "recover", "complete"]),
+            ("apply", False, ["apply"]),
+            ("complete", True, ["apply", "complete"]),
+            ("output", True, ["apply", "complete"]),
+        ):
+            with self.subTest(failure=failure, has_journal=has_journal), tempfile.TemporaryDirectory() as temporary:
+                workspace = Path(temporary)
+                root, work = workspace / "installed", workspace / "download"
+                for path in (root / "state", root / "config", work):
+                    path.mkdir(parents=True)
+                unpacked = work / "unpacked" / archive_name.removesuffix(".tar.gz")
+                material = work / "download-record.json"
+                plan_path = work / "upgrade-plan.json"
+                # Stub XSSC's root-owned installation authority without touching the host.
+                xssc_parent = SimpleNamespace(lstat=lambda: SimpleNamespace(st_uid=0, st_mode=0o755))
+                xssc = SimpleNamespace(parent=root, parents=(xssc_parent,), absolute=lambda: xssc)
+                args = SimpleNamespace(xssc=xssc, version=version, timeout=17, operation_timeout=59, max_backup_bytes=4096)
+                lock = 42
+                events = []
+                report = {"product": product, "root": str(root), "schema_identity": source["schema_identity"],
+                          "data_dir": str(root / "state"), "state_paths": [str(root / "state"), str(root / "config")],
+                          "bind": "127.0.0.1:8080"}
+
+                def read(path, *args):
+                    if path is xssc:
+                        self.assertEqual(args, (upgrade.package.MAX_FILE_BYTES, (0o755, 0)))
+                        return xssc_bytes
+                    return real_bytes(path, *args)
+
+                def download(_url, destination, _maximum):
+                    content = json.dumps(release).encode() if destination.name == "release-api.json" else archive_bytes
+                    return destination.write_bytes(content)
+
+                def sealed(executable, digest, command, identity, **options):
+                    self.assertIsNone(identity)
+                    if command[-1] == "config-validate":
+                        self.assertEqual((executable, digest, options), (root / "libexec/setup", setup_hash, {"tool_lock_fd": lock}))
+                        return json.dumps(report).encode()
+                    self.assertIs(executable, xssc)
+                    self.assertEqual(digest, xssc_hash)
+                    if command == ["support", "--json"]:
+                        self.assertEqual(options, {"timeout": args.timeout})
+                        return json.dumps(support).encode()
+                    self.assertEqual(options, {"timeout": args.operation_timeout, "tool_lock_fd": lock})
+                    operation = Path(json.loads(plan_path.read_bytes())["work_directory"])
+                    if command == ["--json", "apply-upgrade", "--plan", str(plan_path)]:
+                        verify_unit.assert_called_once_with(root, source, report, args.timeout)
+                        events.append("apply")
+                        if has_journal:
+                            operation.mkdir()
+                            (operation / "upgrade.json").write_text("{}")
+                        if failure == "apply":
+                            raise RuntimeError("fixture apply failure")
+                        return b"\xff" if failure == "output" else b'{"status":"applied"}'
+                    self.assertEqual(command, ["--json", "recover-upgrade", "--work-directory", str(operation)])
+                    self.assertTrue((operation / "upgrade.json").is_file())
+                    events.append("recover")
+                    return b'{"status":"recovered"}'
+
+                def complete(actual_root, record, descriptor, files):
+                    self.assertEqual((actual_root, record, descriptor), (root, material, lock))
+                    expected = {"release-api.json", "release.tar.gz", "upgrade-plan.json"}
+                    expected.update(str((unpacked / path).relative_to(work)) for path in (
+                        upgrade.package.MANIFEST, upgrade.package.CHECKSUM, *[item["path"] for item in target["files"]],
+                    ))
+                    self.assertEqual(files, expected)
+                    events.append("complete")
+                    if failure == "complete":
+                        raise RuntimeError("fixture complete failure")
+
+                with (patch.object(upgrade.package, "verify", side_effect=[source, target]),
+                      patch.object(upgrade.package, "bytes_regular", side_effect=read),
+                      patch.object(upgrade.material_store, "begin", return_value=(material, work)),
+                      patch.object(upgrade.material_store, "complete", side_effect=complete),
+                      patch.object(upgrade, "download", side_effect=download),
+                      patch.object(upgrade, "extract", return_value=unpacked),
+                      patch.object(upgrade, "service_identity", return_value=(1001, 1001)),
+                      patch.object(upgrade, "verify_installed_units") as verify_unit,
+                      patch.object(upgrade, "sealed_setup", side_effect=sealed), redirect_stdout(StringIO()) as stdout):
+                    if failure == "output":
+                        with self.assertRaises(UnicodeDecodeError):
+                            upgrade.locked_run(args, root, lock)
+                    elif failure:
+                        with self.assertRaisesRegex(RuntimeError, f"fixture {failure} failure"):
+                            upgrade.locked_run(args, root, lock)
+                    else:
+                        upgrade.locked_run(args, root, lock)
+                    verify_unit.assert_called_once_with(root, source, report, args.timeout)
+                    self.assertEqual(stdout.getvalue(), "" if failure else '{"status":"applied"}\n')
+                self.assertEqual(events, expected_events)
+
     def test_offline_admin_reset_restores_writers_only_after_its_verified_report(self):
         maintenance = load_script("maintenance", ROOT / "tools/install/scripts/maintenance.py")
         root = Path("/fixture/ana-server")

@@ -218,8 +218,6 @@ def locked_run(args,root,tool_lock_fd=None):
     verify_installed_units(root,source,report,args.timeout)
     try:
         output=sealed_setup(xssc,xssc_digest,['--json','apply-upgrade','--plan',str(plan_path)],None,timeout=args.operation_timeout,tool_lock_fd=tool_lock_fd)
-        material_store.complete(root,material_record,tool_lock_fd,expected_materials)
-        print(output.decode().strip())
     except Exception:
         # XSSC reestablishes its recorded startup inhibition before stopping
         # writers for recovery; restoration still requires loss authorization.
@@ -227,6 +225,8 @@ def locked_run(args,root,tool_lock_fd=None):
             sealed_setup(xssc,xssc_digest,['--json','recover-upgrade','--work-directory',str(operation)],None,timeout=args.operation_timeout,tool_lock_fd=tool_lock_fd)
             material_store.complete(root,material_record,tool_lock_fd,expected_materials)
         raise
+    material_store.complete(root,material_record,tool_lock_fd,expected_materials)
+    print(output.decode().strip())
 
 def main():
     parser=package.MachineParser()
