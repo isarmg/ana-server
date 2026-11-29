@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from contextlib import redirect_stdout
+import errno
 import hashlib
 import importlib.util
 from io import StringIO
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -500,6 +502,64 @@ class PackageBoundaryTests(unittest.TestCase):
                 info = path.lstat()
                 self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)),
                                  (os.geteuid(), os.getegid(), mode))
+
+    def test_installation_rejects_inherited_acl_before_widening_configuration(self):
+        install = load_script("install", ROOT / "tools/install/scripts/install.py")
+        access = "system.posix_acl_access"
+        default = "system.posix_acl_default"
+        # Linux ACL xattr v2. Use a named UID available in the test's user namespace.
+        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in (
+            (1, 7, 0xffffffff), (2, 5, os.geteuid()), (4, 0, 0xffffffff),
+            (16, 5, 0xffffffff), (32, 0, 0xffffffff),
+        ))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "installed"
+            root.mkdir()
+            media = Path(temporary) / "external-media"
+            media.mkdir()
+            try:
+                os.setxattr(root, default, acl)
+                os.setxattr(media, default, acl)
+            except OSError as error:
+                if error.errno == errno.ENOTSUP:
+                    self.skipTest("filesystem does not support POSIX ACLs")
+                raise
+
+            config = root / "config"
+            config.mkdir(mode=0o700)
+            main_config = config / "config.json"
+            fd = os.open(main_config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(b"{}")
+            paths = (config, main_config)
+            initial = [path.lstat() for path in paths]
+            self.assertEqual([stat.S_IMODE(info.st_mode) for info in initial], [0o700, 0o600])
+
+            def require_unchanged_on_refusal():
+                with self.assertRaisesRegex(ValueError, "additional POSIX ACL"):
+                    install.freeze_configuration_permissions(root, os.getegid())
+                for path, before in zip(paths, initial):
+                    now = path.lstat()
+                    self.assertTrue(os.path.samestat(before, now))
+                    self.assertEqual((now.st_mode, now.st_uid, now.st_gid),
+                                     (before.st_mode, before.st_uid, before.st_gid))
+                self.assertEqual(main_config.read_bytes(), b"{}")
+
+            file_acl = os.getxattr(main_config, access)
+            directory_acl = os.getxattr(config, access)
+            require_unchanged_on_refusal()
+            self.assertEqual(os.getxattr(main_config, access), file_acl)
+            os.removexattr(main_config, access)
+            require_unchanged_on_refusal()
+            self.assertEqual(os.getxattr(config, access), directory_acl)
+            os.removexattr(config, access)
+            require_unchanged_on_refusal()
+            self.assertEqual(os.getxattr(config, default), acl)
+            os.removexattr(config, default)
+
+            install.freeze_configuration_permissions(root, os.getegid())
+            self.assertEqual([stat.S_IMODE(path.lstat().st_mode) for path in paths], [0o750, 0o640])
+            self.assertEqual(os.getxattr(media, default), acl)
 
     def test_media_permission_probe_requires_readable_writable_directories(self):
         install = load_script("install", ROOT / "tools/install/scripts/install.py")

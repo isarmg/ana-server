@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Operating-system installation transaction; product state belongs to Rust setup."""
 import argparse
+from contextlib import ExitStack, contextmanager
+import errno
 import fcntl
 import grp
 import getpass
@@ -367,21 +369,56 @@ def verify_empty_private_tree(data, business):
             visit(entry,depth+1)
     if data.exists() or data.is_symlink():visit(data,0)
 
+@contextmanager
+def checked_configuration_entries(config):
+    package.private_chain(config)
+
+    def walk_error(error):
+        raise error
+
+    def identity(info):
+        return (info.st_dev,info.st_ino,info.st_mode,info.st_nlink,info.st_uid,info.st_gid,info.st_ctime_ns)
+
+    paths=[config]
+    for parent,directories,files in os.walk(config,followlinks=False,onerror=walk_error):
+        paths.extend(Path(parent)/name for name in directories+files)
+    administrator_uid=os.geteuid()
+    with ExitStack() as held:
+        entries=[]
+        for path in sorted(paths,key=lambda value:len(value.parts),reverse=True):
+            information=path.lstat()
+            directory=stat.S_ISDIR(information.st_mode)
+            if not directory and (path==config or not stat.S_ISREG(information.st_mode) or information.st_nlink!=1):
+                raise ValueError('configuration contains an unsupported resource')
+            flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK
+            if directory:flags|=os.O_DIRECTORY
+            descriptor=os.open(path,flags)
+            held.callback(os.close,descriptor)
+            stamp=identity(information)
+            opened=os.fstat(descriptor)
+            if identity(opened)!=stamp:
+                raise ValueError('configuration identity changed before checking permissions')
+            if opened.st_uid!=administrator_uid:
+                raise ValueError('configuration must be administrator-owned')
+            attributes=('system.posix_acl_access','system.posix_acl_default') if directory else ('system.posix_acl_access',)
+            for attribute in attributes:
+                try:
+                    os.getxattr(descriptor,attribute)
+                except OSError as error:
+                    if error.errno in (errno.ENODATA,errno.ENOTSUP):continue
+                    raise
+                raise ValueError('configuration contains an additional POSIX ACL')
+            entries.append((path,descriptor,stamp,0o750 if directory else 0o640))
+        if any(identity(path.lstat())!=stamp for path,_,stamp,_ in entries):
+            raise ValueError('configuration identity changed during permission checks')
+        yield [(descriptor,mode) for _,descriptor,_,mode in entries]
+
 def freeze_configuration_permissions(root, service_gid):
     """Give the service group read access to administrator-owned configuration."""
-    config=root/'config'
-    paths=[config]
-    for parent,directories,files in os.walk(config,followlinks=False):
-        for name in directories+files:
-            path=Path(parent)/name
-            information=path.lstat()
-            if not (stat.S_ISDIR(information.st_mode) or stat.S_ISREG(information.st_mode)) or (stat.S_ISREG(information.st_mode) and information.st_nlink!=1):
-                raise ValueError('configuration contains an unsupported resource')
-            paths.append(path)
-    for path in sorted(paths,key=lambda value:len(value.parts),reverse=True):
-        information=path.lstat()
-        os.chown(path,os.geteuid(),service_gid)
-        path.chmod(0o750 if stat.S_ISDIR(information.st_mode) else 0o640)
+    with checked_configuration_entries(root/'config') as permissions:
+        for descriptor,mode in permissions:
+            os.fchown(descriptor,os.geteuid(),service_gid)
+            os.fchmod(descriptor,mode)
 
 def materialize_payload(source, destination, manifest):
     expected={entry['path']:entry for entry in manifest['files']}
@@ -933,6 +970,11 @@ def install(args):
             return package.loads(sealed_setup(setup,setup_digest,[*common,*command],None,
                                               credential,tool_lock_fd=lock))
         config_dir=root/'config'
+        if any(entry['path']==str(config_dir) for entry in journal['created_directories']):
+            # A resumed freeze may already have widened these modes. Validate
+            # ACLs before preparation can change their masks by narrowing them.
+            with checked_configuration_entries(config_dir):
+                pass
         managed_directory(config_dir,journal,journal_path,0o700)
         config=config_dir/'config.json'
         replace_input=journal['phase'] in ('staging','configuration-validated')
