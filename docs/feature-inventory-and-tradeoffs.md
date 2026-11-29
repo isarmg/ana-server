@@ -59,7 +59,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | MED-A-002 | 仅ana-server 安装流程从 stdin 读取初始密码并初始化当前状态；已有身份不会被覆盖 | 安装材料、包内 `setup`、Admin Core | 保障 | 高 | 避免秘密写入配置或环境，避免隐式重置账户 | 空库初始化、已有管理员保持不变 |
 | MED-A-003 | Administrator username 使用 统一的管理员账号规范：登录 candidate 1..64 printable ASCII，经 trim ASCII + lowercase 后必须为 3..64 bytes、首尾字母数字、字符仅 `[a-z0-9._-]` | `normalize_administrator_username`、`require_canonical_administrator_username`、Schema CHECK | 保障 | 中 | 同一身份可用大小写/空白变体绕过限流或唯一约束，跨项目身份语义会漂移 | 大小写/首尾空白正例；`@`、Unicode、内部空白、控制字符、首尾分隔符和超长负例 |
 | MED-A-004 | 管理员密码只接受 当前 Argon2id 策略 | Admin Core、Admin Auth | 保障 | 高 | 产品不能另设 hash 分支 | PHC 参数与口令策略负例 |
-| MED-A-005 | 三个浏览器认证入口精确为 `/api/v1/auth/login`、`/api/v1/auth/session`、`/api/v1/auth/logout` | 管理接口路径常量、`routes.rs` | 保障 | 中 | 路径漂移破坏共享客户端；别名扩大攻击面 | method/path 矩阵，合同外路径拒绝 |
+| MED-A-005 | 三个浏览器认证入口精确为 `/api/v1/auth/login`、`/api/v1/auth/session`、`/api/v1/auth/logout` | 管理接口路径常量、`routes/` | 保障 | 中 | 路径漂移破坏共享客户端；别名扩大攻击面 | method/path 矩阵，合同外路径拒绝 |
 | MED-A-006 | 登录 body 精确 username/password，Session 使用平台五字段合同 | Axum 管理适配层、Contracts | 保障 | 中 | 产品不能重解释认证结果 | strict DTO、401/403、ErrorEnvelope |
 | MED-A-007 | 管理员登录按实际数据库限制每 60 秒 60 次尝试；不识别访客 IP，保留有界请求体读取与 Argon2 并发等待上限 | 管理员认证模块 | 保障 | 高 | 密码验证和请求体不得耗尽服务全局容量 | 共享 Adapter 套件 |
 | MED-A-008 | 未知账户执行当前 dummy hash | 管理员认证模块 | 保障 | 中 | 避免账户存在性时序差异 | dummy verification 测试 |
@@ -69,8 +69,8 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | MED-A-012 | 写管理请求要求单个 CSRF、同源 Origin 与单一 Host/URI authority | Axum 管理适配层 | 保障 | 高 | 禁止跨站和重复头歧义 | Axum 认证回归测试 |
 | MED-A-013 | 反向代理 HTTPS 使用 `__Host-admin-ana-server-session` 和 Secure。直连 HTTP 使用独立的 `admin-http-ana-server-session`，两者均使用 HttpOnly、SameSite=Strict 和 Path=/ | Axum 管理适配层 | 保障 | 低 | 不提供产品 Cookie 别名 | 同一 HTTP 后端验证两种会话 |
 | MED-A-015 | 数据面 accounts 与管理面 _common_administrators 完全分离 | 产品移动授权、管理员会话授权 | 核心 | 高 | 同名账户不共享凭据或权限 | 移动 /v1 与管理 /api/v1 分域 |
-| MED-A-016 | 管理员创建备份账号，默认配额 100 GiB。设备用账号密码登录取得独立令牌，同一账号可以绑定多台手机 | `account_login.rs`、`admin.rs`、`accounts`、`devices` | 核心 | 高 | 账号或设备状态混淆会影响媒体归属 | 密码校验、账号隔离、令牌撤销、多设备登录 |
-| MED-A-017 | 移动接口接受有效设备令牌或 API 密钥。重设账号密码或撤销设备时清除相关凭据 | `auth.rs`、`admin.rs` | 核心 | 高 | 失效凭据仍可能访问图库 | 设备令牌/API 密钥、设备撤销、跨账号访问 |
+| MED-A-016 | 管理员创建备份账号，默认配额 100 GiB。设备用账号密码登录取得独立令牌，同一账号可以绑定多台手机 | `account_login.rs`、`admin/`、`accounts`、`devices` | 核心 | 高 | 账号或设备状态混淆会影响媒体归属 | 密码校验、账号隔离、令牌撤销、多设备登录 |
+| MED-A-017 | 移动接口接受有效设备令牌或 API 密钥。重设账号密码或撤销设备时清除相关凭据 | `auth.rs`、`admin/` | 核心 | 高 | 失效凭据仍可能访问图库 | 设备令牌/API 密钥、设备撤销、跨账号访问 |
 | MED-A-018 | API Key 原值只在创建响应出现一次，库中存 hash/prefix，可列出和撤销 | `api_access.rs`、`api_keys` | 建议保留 | 高 | 自动化/额外客户端只能保存设备 token；明文保存会泄漏 | 创建、列表不含 token、撤销、last_used |
 | MED-A-019 | `/metrics` 使用与其他身份分离的可选 Bearer `METRICS_TOKEN` | `metrics.rs`、Config | 保障 | 中 | 聚合容量可被公开，或监控被迫保存 Administrator Cookie | 无/错/对 token；空配置语义 |
 | MED-A-020 | 登录按实际账号计数，未知账号共用限额。密码校验使用有界工作池 | `login_admission.rs`、`account_login.rs` | 保障 | 高 | 匿名请求可能耗尽校验资源 | 密码失败、账号隔离、工作池容量 |
@@ -81,7 +81,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
-| MED-U-001 | 唯一移动 HTTP base 为 `/v1`，上传 DTO 使用 `deny_unknown_fields` | `crates/protocol`、`routes.rs` | 核心 | 高 | 三端 wire 漂移或歧义 JSON 被接受 | 全 DTO 正反 fixture、合同外 route |
+| MED-U-001 | 唯一移动 HTTP base 为 `/v1`，上传 DTO 使用 `deny_unknown_fields` | `crates/protocol`、`routes/` | 核心 | 高 | 三端 wire 漂移或歧义 JSON 被接受 | 全 DTO 正反 fixture、合同外 route |
 | MED-U-002 | create upload 明确声明 source IDs、media kind、资源 role、文件名、MIME、时间、encoding、总 Hash/size、metadata 和 parts | `CreateUploadRequest` | 核心 | 高 | ana-server 无法重建资产/资源或校验完整性 | 每字段缺失/类型/unknown、完整 round trip |
 | MED-U-003 | 只接受 `plain-v1` storage encoding | `StorageEncoding`、Schema CHECK | 保障 | 高 | 多 encoding 会要求下载、离线检查和恢复分支 | 非当前枚举拒绝；DB CHECK |
 | MED-U-004 | manifest body 最大 1 MiB（最多 4096 块），普通 JSON 最大 256 KiB，metadata 最大 64 KiB | `routes::router`、`validate_upload_request` | 保障 | 中 | 超大 manifest/metadata 可耗尽内存和 DB | 边界、超限、非法 JSON、连接恢复 |
@@ -98,9 +98,9 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | MED-U-015 | final object 与 stage 位于同一受控文件系统，以 no-replace `linkat` 发布同一 inode、核对 device+inode 后 fsync 目标父目录 | `RootedFs::link_no_replace`、`CommitKeys` | 保障 | 高 | 可覆盖 winner、发布错误实体或在崩溃后丢目录项 | `EEXIST`、identity swap、fsync 故障；不是 rename |
 | MED-U-016 | metadata commit 有 blob 唯一竞争重试，最终 resource upsert 幂等 | `commit_metadata_with_race_retry`、unique index | 保障 | 高 | 并发相同内容会报随机冲突或重复 blob | 双 complete、唯一约束 race、返回 deduplicated |
 | MED-U-017 | commit 前再次核对 storage path、quota 和对象身份 | `begin_commit`、`ensure_commit_quota` | 保障 | 高 | 上传期间修改存储策略后仍可越权提交 | path change、quota shrink |
-| MED-U-018 | 服务启动时先协调 未完成 commits、遗留 committed stage 与无引用 blob，之后每 120 秒重复且跳过错过 tick；周期任务不重新 Hash 已完成历史 blob。后台周期与启动共享协调路径，无法证明的未完成状态标 unknown 而非伪成功 | `upload_commit::reconcile_all`、`lib.rs` | 保障 | 高 | 崩溃后的 stage/final/DB 组合或待回收 blob 会永久卡住；反复扫描历史内容会造成随数据量增长的固定负载 | commit_started/finalizing 各物理组合、committed stage 清理、历史资源版本、orphan blob、启动/周期重试；后台协调任务由 xcss runtime 监督并按统一有界停止规则回收 |
+| MED-U-018 | 服务启动时先协调 未完成 commits、遗留 committed stage 与无引用 blob，之后每 120 秒重复且跳过错过 tick；周期任务不重新 Hash 已完成历史 blob。后台周期与启动共享协调路径，无法证明的未完成状态标 unknown 而非伪成功 | `upload_commit::reconcile_all`、`startup.rs` | 保障 | 高 | 崩溃后的 stage/final/DB 组合或待回收 blob 会永久卡住；反复扫描历史内容会造成随数据量增长的固定负载 | commit_started/finalizing 各物理组合、committed stage 清理、历史资源版本、orphan blob、启动/周期重试；后台协调任务由 xcss runtime 监督并按统一有界停止规则回收 |
 | MED-U-019 | rooted filesystem 拒绝绝对路径、`.`/`..`、symlink、特殊文件和账户根逃逸 | `rooted_fs.rs`、`storage.rs` | 保障 | 高 | 上传或下载可越出 `DATA_DIR` | symlink/rename race、FIFO、嵌套账户路径；当前发布会受控创建 hardlink，数据根须独占写权限 |
-| MED-U-020 | account storage paths 全局唯一且不得互相包含，保留 `uploads` 内部目录 | `admin.rs` | 保障 | 高 | 两个账户可能读写同一物理树 | equal/parent/child/reserved、并发管理变更 |
+| MED-U-020 | account storage paths 全局唯一且不得互相包含，保留 `uploads` 内部目录 | `admin/` | 保障 | 高 | 两个账户可能读写同一物理树 | equal/parent/child/reserved、并发管理变更 |
 | MED-U-021 | resource content 按授权 account 打开 blob，流式返回 Content-Length/MIME 和 encoding header | `resource_content` | 核心 | 高 | 无法恢复原始媒体，或可跨账户读取 | own/cross account、missing file、large stream、Content-Length |
 
 ## 5. 图库、同步、审计与业务 API
@@ -109,7 +109,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 |---|---|---|---|---|---|---|
 | MED-L-001 | asset 以 account+device+source_asset_id 唯一，resource 以 asset+source_resource_id 唯一 | Schema unique、upserts | 核心 | 高 | 同一手机媒体重扫会产生重复逻辑对象 | 重扫、不同 device、资源更新 |
 | MED-L-002 | `resources.role` 保存 primary/thumbnail 等媒体资源用途，不是身份权限 | `resources.role`、mobile scanners | 核心 | 中 | 客户端无法选择原图与缩略图；误删为“角色清理”会破坏恢复 | primary/thumbnail manifest；不得用于 auth |
-| MED-L-003 | timeline 使用 source time+UUID 不透明 cursor，limit 1–250，可筛选 trash/favorite/archived/media kind | `library::timeline` | 核心 | 高 | 大媒体库无法稳定分页或筛选 | 相同时间、下一页、坏 cursor、账户绑定 |
+| MED-L-003 | timeline 使用 source time+UUID 不透明 cursor，limit 1–250，可筛选 trash/favorite/archived/media kind | `library/queries.rs` | 核心 | 高 | 大媒体库无法稳定分页或筛选 | 相同时间、下一页、坏 cursor、账户绑定 |
 | MED-L-004 | sync 使用 account 自增 sequence，limit 1–1000，返回 next_sequence/has_more | `account_changes`、`sync_changes` | 核心 | 高 | 客户端只能反复全量读取或漏变更 | 空页、多页、并发变更、跨账户 |
 | MED-L-005 | 收藏/归档为 asset 布尔状态，PATCH 只改变明确提供字段并记录 change/audit | `update_asset` | 建议保留 | 中 | 备份仍在但无法做基础整理 | 单字段/双字段/空 patch、CSRF不适用数据面 token |
 | MED-L-006 | trash/restore 通过明确动作改变 deleted_at；普通列表隐藏 trash | `trash_asset`、`restore_asset` | 建议保留 | 高 | 只能直接永久删或永不删除，误删保护下降 | 重复动作、timeline trashed、change event |
@@ -138,13 +138,13 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | MED-W-002 | 统一完整有序实例列表、详细信息和日志视图；实例列表按 NOCASE/原名/UUID 排序并以每页 50 条正反 keyset 遍历，全局统计来自 SQL 聚合，详情独立按 ID 读取；日志默认显示 UTC 当天，按 UTC 日历日期范围（包含起止当天）和实例筛选；年月日数字直接编辑、回车应用，前后端拒绝非法日期和倒置范围，以每页 50 条正反游标遍历全部审计记录；管理员账号由右上角人物图标进入设置；业务读取失败清除旧数据，安全错误显示 Request ID 和显式重试 | `Application`、`Overview`、`UserDetails`、`Logs` | 建议保留 | 中 | 身份域混淆或失败后仍显示过期状态 | 125 同名实例三页、全局统计、独立详情、创建/删除后复核、超过 200 条同时间日志完整翻页、坏游标、实例过滤与日期边界、失败/重试、账号设置、无内部错误泄漏 |
 | MED-W-003 | 总览聚合 total instance、used/pending/quota 和每实例资源数；在线数由实例列表统一计算 | `/api/v1/admin/overview`、Overview guard | 建议保留 | 中 | 容量和实例状态只能手工查询 | unlimited quota、large safe integer、空库 |
 | MED-W-004 | 管理页创建备份账号、重设密码、编辑配额和撤销设备。已撤销且没有备份记录的设备可以删除 | `AccountSettings`、`Overview`、`UserDetails` | 核心 | 高 | 撤销凭据后仍能访问，或误删有数据的设备 | 账号创建、密码重设、设备撤销和删除、配额 |
-| MED-W-005 | 管理响应在解码为 DTO 时验证必需字段、类型、整数和条数。账号详情和日志再核对请求范围 | `web/src/models.js`、`web/src/api.js` | 保障 | 中 | 漂移或超出请求范围的响应会进入组件 | 缺失/错误类型、超大整数、错误账号或日期；允许额外响应字段 |
+| MED-W-005 | 管理响应在解码为 DTO 时验证必需字段、类型、整数和条数。账号详情和日志再核对请求范围 | `web/src/accounts/models.js`、`web/src/logs/logPage.js`、`web/src/shared/api.js` | 保障 | 中 | 漂移或超出请求范围的响应会进入组件 | 缺失/错误类型、超大整数、错误账号或日期；允许额外响应字段 |
 | MED-W-006 | 界面支持 system/light/dark 主题，认证状态只保存在内存 | Shell 主题选择器 | 可选 | 低 | 私有外观与平台漂移 | 移动明暗主题 WCAG AA、无横向溢出 |
 | MED-W-007 | 样式 tokens/reset/accessibility 提供 focus、reduced motion、forced colors 基线 | CSS imports、`data-xcss-scope` | 保障 | 中 | 基础行为跨项目漂移 | keyboard、focus、high contrast、CSS digest |
-| MED-W-008 | 业务 CSS 仅保留 `.media-*` 布局，导航/表单/弹窗/通知来自共享 UI，字体使用 Maple 同源资产 | `web/src/styles.css`、样式导入 | 建议保留 | 中 | 重复平台样式重新分叉 | 禁止私有字体/token、窄屏、长文本、progress |
+| MED-W-008 | 业务 CSS 仅保留 `.media-*` 布局，导航/表单/弹窗/通知来自共享 UI，字体使用 Maple 同源资产 | `web/src/app/styles.css`、样式导入 | 建议保留 | 中 | 重复平台样式重新分叉 | 禁止私有字体/token、窄屏、长文本、progress |
 | MED-W-009 | 生产 Web 使用 Node 26.7.0 和 npm 锁文件中的 React、Vite 版本 | `.node-version`、`web/package-lock.json` | 开发运维 | 中 | 开发、CI 与发行 bundle 不可复现 | engine、`npm ci`、生产构建 |
 | MED-W-010 | Vite 生成带哈希的 JS、CSS 和字体。发布构建记录实际模块及文件摘要，打包时核对上游归档和许可证 | `web/vite.config.mjs`、`web/frontend-receipt.mjs`、`scripts/build-server.py` | 开发运维 | 高 | 二进制、字体和发行 manifest 混代 | 构建门禁、实际 dist 浏览器测试 |
-| MED-W-011 | 服务端构建自动生成内嵌清单绑定 HTML/JS/CSS/WOFF2/许可证；发行只附清单，HTTP 与校验共用 binary 字节，保留 CSP 和 nosniff | `web_assets.rs`、`admin.rs`、安装工具的 `package.py` | 保障 | 高 | 字体 404、缺少许可证或发布内容漂移 | 全清单实际 HTTP 字节/类型、HEAD/ETag、篡改/重写清单拒绝 |
+| MED-W-011 | 服务端构建自动生成内嵌清单绑定 HTML/JS/CSS/WOFF2/许可证；发行只附清单，HTTP 与校验共用 binary 字节，保留 CSP 和 nosniff | `web_assets.rs`、`admin/`、安装工具的 `package.py` | 保障 | 高 | 字体 404、缺少许可证或发布内容漂移 | 全清单实际 HTTP 字节/类型、HEAD/ETag、篡改/重写清单拒绝 |
 
 ## 8. SQLite、运行锁、离线检查、发布与供应链
 

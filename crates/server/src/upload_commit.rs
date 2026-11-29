@@ -129,7 +129,7 @@ async fn complete_inner(
     let permit = state.completion_admission.try_acquire(device_id)?;
     let state = state.clone();
     // The owned task retains the work permit after an HTTP request is cancelled.
-    crate::routes::run_completion(permit, async move {
+    crate::routes::admission::run_completion(permit, async move {
         complete_work(&state, upload_id, required_account_id, failpoint).await
     })
     .await
@@ -426,8 +426,11 @@ async fn commit_metadata_with_race_retry(
                 {
                     tracing::warn!(upload_id = %ready.upload_id, ?error, "superseded staging cleanup needs retry");
                 }
-                if let Err(error) =
-                    crate::library::reconcile_orphan_blobs(state, Some(ready.account_id)).await
+                if let Err(error) = crate::library::reclamation::reconcile_orphan_blobs(
+                    state,
+                    Some(ready.account_id),
+                )
+                .await
                 {
                     tracing::warn!(upload_id = %ready.upload_id, ?error, "superseded blob cleanup needs retry");
                 }
@@ -1015,7 +1018,7 @@ pub(crate) async fn reconcile_all(state: &AppState) -> Result<ReconcileReport, A
     let commits = reconcile_upload_commits(state)
         .await
         .inspect_err(|error| tracing::warn!(?error, "upload commit recovery scan failed"));
-    let blobs = crate::library::reconcile_orphan_blobs(state, None)
+    let blobs = crate::library::reclamation::reconcile_orphan_blobs(state, None)
         .await
         .inspect_err(|error| tracing::warn!(?error, "orphan blob scan failed"));
     let parts = reconcile_upload_parts(state)

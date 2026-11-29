@@ -4,9 +4,9 @@ import "./styles/design-tokens/reset.css";
 import "./styles/design-tokens/accessibility.css";
 import "./styles/web-fonts/fonts.css";
 import "./styles/admin-ui/styles.css";
-import "./styles.css";
-import "./startup.css";
-import { initialLocale, initialTheme } from "./preferences.js";
+import "./app/styles.css";
+import "./app/startup.css";
+import { initialLocale, initialTheme } from "./app/preferences.js";
 
 const html = document.documentElement;
 const panel = document.getElementById("xcss-startup-error");
@@ -52,7 +52,7 @@ async function loadFonts() {
   await document.fonts.ready;
 }
 
-const app = import("./App.jsx").catch(error => fail("runtime", error));
+const app = import("./app/App.jsx").catch(error => fail("runtime", error));
 const fonts = loadFonts().catch(error => fail("resources", error));
 Promise.all([app, fonts]).then(([application]) => {
   if (html.dataset.xcssStartup !== "pending") return;

@@ -10,9 +10,11 @@
 
 ## 模块与定义来源
 
-管理后台在 `web/src/`。`Overview` 维护实例分页和全局统计，`UserDetails` 按 ID 读取和编辑实例数据，`Logs` 按日期及实例读取日志，`models.js` 校验管理 API 响应。Axum 使用 Vite 生成的 `web/dist` 作为内嵌资源。
+管理后台在 `web/src/`，由 `app/` 组合导航和会话，`auth/`、`accounts/`、`logs/` 分别实现登录、账号与设备管理、日志查询，`shared/` 提供请求和共享组件。Axum 使用 Vite 生成的 `web/dist` 作为内嵌资源。
 
-领域按 config / lifecycle / administration / media / upload / storage 划分。`routes.rs` 与 `admin.rs` 执行入口授权，`library.rs` 管理媒体语义，`upload_commit.rs` 管理持久提交与恢复，`storage.rs` / `rooted_fs.rs` 管理实际文件边界，`database.rs` 管理当前 Schema。 `main.rs` 仅解析 ROOT 并进入运行；`config_definition.rs`、`installation_definition.rs` 和构建导出的契约材料定义当前配置、DDL、凭据与资源；初始化、只读维护和密码重置由包内的独立 setup 辅助程序实施。
+`main.rs` 解析 ROOT，`startup.rs` 组装配置、数据库、存储和 HTTP 运行时。`routes/` 组合路由与入口授权，上传请求和资源读取有各自的处理模块。`admin/` 分管账号、设备、日志和内嵌页面。`library/` 管理图库查询、同步、资产、集合与回收，`upload_commit.rs` 管理持久提交与恢复，`storage.rs` 和 `rooted_fs.rs` 管理实际文件边界。
+
+`database.rs` 管理当前 Schema，`database_tests/` 按业务分组组织真实 SQLite 和 HTTP 测试。`config_definition.rs`、`installation_definition.rs` 和构建导出的契约材料定义当前配置、DDL、凭据与资源。包内的独立 `setup` 工具负责初始化、只读维护和密码重置。
 
 软件身份来自 Cargo，发行配置须与其一致。业务协议来自 `crates/protocol/`，当前 DDL 来自 `schema/`。数据库修订和指纹由 `crates/server/src/database_definition.rs` 定义。管理后台在 `web/src/styles` 维护样式和字体。Cargo 和 npm 依据锁文件下载注册表依赖。
 

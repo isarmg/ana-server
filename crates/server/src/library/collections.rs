@@ -1,0 +1,433 @@
+use ana_protocol::{
+    AlbumRecord, CreateTagRequest, EmptyRequest, SetTagAssetsRequest, SyncAlbumRequest, TagRecord,
+};
+use axum::{
+    Json,
+    extract::{Extension, State},
+    http::StatusCode,
+};
+use sqlx::{Row, SqliteConnection, SqliteExecutor};
+use uuid::Uuid;
+
+use crate::{
+    audit,
+    auth::AuthContext,
+    error::AppError,
+    platform::server_http::{ContractJson, ContractPath},
+    routes::AppState,
+};
+
+const MAX_TAGS_PER_ASSET: i64 = 16;
+
+pub(super) async fn list_albums(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<AlbumRecord>>, AppError> {
+    Ok(Json(load_albums(&state.pool, auth.account_id, None).await?))
+}
+
+async fn load_albums<'e>(
+    executor: impl SqliteExecutor<'e>,
+    account_id: Uuid,
+    album_id: Option<Uuid>,
+) -> Result<Vec<AlbumRecord>, AppError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT a.id, a.source_album_id, a.name,
+               COUNT(visible.id) AS asset_count,
+               (CAST(strftime('%s', a.updated_at) AS INTEGER) * 1000) AS updated_at_ms
+        FROM albums a LEFT JOIN album_assets aa ON aa.album_id = a.id
+        LEFT JOIN assets visible ON visible.id = aa.asset_id
+          AND visible.deleted_at IS NULL
+          AND EXISTS (SELECT 1 FROM resources r WHERE r.asset_id = visible.id)
+        WHERE a.account_id = ?1 AND (?2 IS NULL OR a.id = ?2)
+        GROUP BY a.id ORDER BY a.updated_at DESC, a.id
+        "#,
+    )
+    .bind(account_id)
+    .bind(album_id)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(album_from_row).collect())
+}
+
+pub(super) async fn sync_album(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    ContractJson(request): ContractJson<SyncAlbumRequest>,
+) -> Result<Json<AlbumRecord>, AppError> {
+    validate_name(&request.source_album_id, &request.name)?;
+    if request.source_asset_ids.len() > 10_000 {
+        return Err(AppError::bad_request(
+            "album contains too many assets in one request",
+        ));
+    }
+    let mut transaction = state.pool.begin().await?;
+    let album_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO albums(
+            id, account_id, device_id, source_album_id, name, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+        ON CONFLICT(account_id, device_id, source_album_id) DO UPDATE SET
+            name = excluded.name,
+            updated_at = datetime('now')
+        RETURNING id
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.account_id)
+    .bind(auth.device_id)
+    .bind(&request.source_album_id)
+    .bind(&request.name)
+    .fetch_one(&mut *transaction)
+    .await?;
+    if request.replace_members {
+        sqlx::query("DELETE FROM album_assets WHERE album_id = ?")
+            .bind(album_id)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    if !request.source_asset_ids.is_empty() {
+        sqlx::query(
+            r#"
+            INSERT INTO album_assets(album_id, asset_id, added_at)
+            SELECT ?, a.id, datetime('now')
+            FROM json_each(?) AS member
+            CROSS JOIN assets a
+            WHERE a.account_id = ? AND a.device_id = ? AND a.source_asset_id = member.value
+            ON CONFLICT(album_id, asset_id) DO NOTHING
+            "#,
+        )
+        .bind(album_id)
+        .bind(serde_json::to_string(&request.source_asset_ids)?)
+        .bind(auth.account_id)
+        .bind(auth.device_id)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    audit::record_change(
+        &mut transaction,
+        auth.account_id,
+        "album",
+        album_id,
+        "upsert",
+    )
+    .await?;
+    audit::record_in_transaction(
+        &mut transaction,
+        &auth,
+        "album.sync",
+        Some("album"),
+        Some(album_id),
+    )
+    .await?;
+    let album = load_albums(&mut *transaction, auth.account_id, Some(album_id))
+        .await?
+        .pop()
+        .ok_or_else(|| AppError::not_found("album not found"))?;
+    transaction.commit().await?;
+    Ok(Json(album))
+}
+
+pub(super) async fn list_tags(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<TagRecord>>, AppError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT t.id, t.name, COUNT(visible.id) AS asset_count,
+               (CAST(strftime('%s', t.updated_at) AS INTEGER) * 1000) AS updated_at_ms
+        FROM tags t LEFT JOIN tag_assets ta ON ta.tag_id = t.id
+        LEFT JOIN assets visible ON visible.id = ta.asset_id
+          AND visible.deleted_at IS NULL
+          AND EXISTS (SELECT 1 FROM resources r WHERE r.asset_id = visible.id)
+        WHERE t.account_id = ? GROUP BY t.id ORDER BY t.updated_at DESC
+        "#,
+    )
+    .bind(auth.account_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(rows.into_iter().map(tag_from_row).collect()))
+}
+
+pub(super) async fn create_tag(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    ContractJson(request): ContractJson<CreateTagRequest>,
+) -> Result<(StatusCode, Json<TagRecord>), AppError> {
+    validate_name("tag", &request.name)?;
+    let mut transaction = state.pool.begin().await?;
+    let created = sqlx::query(
+        r#"
+        INSERT INTO tags(id, account_id, name, created_at, updated_at)
+        VALUES (?, ?, ?, datetime('now'), datetime('now'))
+        ON CONFLICT(account_id, name) DO NOTHING
+        RETURNING id, name, 0 AS asset_count,
+                  (CAST(strftime('%s', updated_at) AS INTEGER) * 1000) AS updated_at_ms
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.account_id)
+    .bind(&request.name)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some(row) = created else {
+        // A concurrent creator or a repeated add reuses the same account tag.
+        // Do not emit a second create event or pretend the name was invalid.
+        let row = sqlx::query(
+            "SELECT t.id,t.name,COUNT(a.id) AS asset_count, \
+             CAST(strftime('%s',t.updated_at) AS INTEGER)*1000 AS updated_at_ms \
+             FROM tags t LEFT JOIN tag_assets ta ON ta.tag_id=t.id \
+             LEFT JOIN assets a ON a.id=ta.asset_id AND a.deleted_at IS NULL \
+             AND EXISTS(SELECT 1 FROM resources r WHERE r.asset_id=a.id) \
+             WHERE t.account_id=? AND t.name=? GROUP BY t.id",
+        )
+        .bind(auth.account_id)
+        .bind(&request.name)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let tag = tag_from_row(row);
+        transaction.commit().await?;
+        return Ok((StatusCode::OK, Json(tag)));
+    };
+    let tag = tag_from_row(row);
+    audit::record_change(
+        &mut transaction,
+        auth.account_id,
+        "tag",
+        tag.tag_id,
+        "upsert",
+    )
+    .await?;
+    audit::record_in_transaction(
+        &mut transaction,
+        &auth,
+        "tag.create",
+        Some("tag"),
+        Some(tag.tag_id),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok((StatusCode::CREATED, Json(tag)))
+}
+
+pub(super) async fn set_tag_assets(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    ContractPath(tag_id): ContractPath<Uuid>,
+    ContractJson(request): ContractJson<SetTagAssetsRequest>,
+) -> Result<StatusCode, AppError> {
+    if request.asset_ids.len() > 10_000 {
+        return Err(AppError::bad_request("too many tag assets in one request"));
+    }
+    // Serialize the capacity check with every tag association write.
+    let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tags WHERE id = ? AND account_id = ?)")
+            .bind(tag_id)
+            .bind(auth.account_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+    if !exists {
+        return Err(AppError::not_found("tag not found"));
+    }
+    let mut affected: std::collections::HashSet<Uuid> =
+        sqlx::query_scalar("SELECT asset_id FROM tag_assets WHERE tag_id = ?")
+            .bind(tag_id)
+            .fetch_all(&mut *transaction)
+            .await?
+            .into_iter()
+            .collect();
+    sqlx::query("DELETE FROM tag_assets WHERE tag_id = ?")
+        .bind(tag_id)
+        .execute(&mut *transaction)
+        .await?;
+    for asset_id in &request.asset_ids {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM assets WHERE account_id = ? AND id = ?)",
+        )
+        .bind(auth.account_id)
+        .bind(asset_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        if exists {
+            // Existing members may predate the limit. Retaining one does not
+            // add a tag; repeated IDs in this request do not add one either.
+            if !affected.contains(asset_id) {
+                ensure_tag_capacity(&mut transaction, tag_id, *asset_id).await?;
+            }
+            affected.insert(*asset_id);
+            sqlx::query(
+                "INSERT INTO tag_assets(tag_id, asset_id, added_at) \
+                 VALUES(?, ?, datetime('now')) \
+                 ON CONFLICT(tag_id, asset_id) DO NOTHING",
+            )
+            .bind(tag_id)
+            .bind(asset_id)
+            .execute(&mut *transaction)
+            .await?;
+        }
+    }
+    for asset_id in affected {
+        audit::record_change(
+            &mut transaction,
+            auth.account_id,
+            "asset",
+            asset_id,
+            "upsert",
+        )
+        .await?;
+    }
+    audit::record_change(&mut transaction, auth.account_id, "tag", tag_id, "upsert").await?;
+    audit::record_in_transaction(
+        &mut transaction,
+        &auth,
+        "tag.assets.set",
+        Some("tag"),
+        Some(tag_id),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn add_tag_asset(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    ContractPath((tag_id, asset_id)): ContractPath<(Uuid, Uuid)>,
+    ContractJson(_request): ContractJson<EmptyRequest>,
+) -> Result<StatusCode, AppError> {
+    change_tag_asset(&state, &auth, tag_id, asset_id, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn remove_tag_asset(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    ContractPath((tag_id, asset_id)): ContractPath<(Uuid, Uuid)>,
+    ContractJson(_request): ContractJson<EmptyRequest>,
+) -> Result<StatusCode, AppError> {
+    change_tag_asset(&state, &auth, tag_id, asset_id, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn change_tag_asset(
+    state: &AppState,
+    auth: &AuthContext,
+    tag_id: Uuid,
+    asset_id: Uuid,
+    add: bool,
+) -> Result<(), AppError> {
+    let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let valid: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM tags t, assets a
+            WHERE t.id = ?1 AND t.account_id = ?2
+              AND a.id = ?3 AND a.account_id = ?2
+        )
+        "#,
+    )
+    .bind(tag_id)
+    .bind(auth.account_id)
+    .bind(asset_id)
+    .fetch_one(&mut *transaction)
+    .await?;
+    if !valid {
+        return Err(AppError::not_found("tag or asset not found"));
+    }
+    if add {
+        ensure_tag_capacity(&mut transaction, tag_id, asset_id).await?;
+        sqlx::query(
+            "INSERT INTO tag_assets(tag_id, asset_id, added_at) \
+             VALUES (?, ?, datetime('now')) ON CONFLICT DO NOTHING",
+        )
+        .bind(tag_id)
+        .bind(asset_id)
+        .execute(&mut *transaction)
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM tag_assets WHERE tag_id = ? AND asset_id = ?")
+            .bind(tag_id)
+            .bind(asset_id)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    audit::record_change(
+        &mut transaction,
+        auth.account_id,
+        "asset",
+        asset_id,
+        "upsert",
+    )
+    .await?;
+    audit::record_in_transaction(
+        &mut transaction,
+        auth,
+        if add {
+            "tag.asset.add"
+        } else {
+            "tag.asset.remove"
+        },
+        Some("asset"),
+        Some(asset_id),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn ensure_tag_capacity(
+    connection: &mut SqliteConnection,
+    tag_id: Uuid,
+    asset_id: Uuid,
+) -> Result<(), AppError> {
+    let exceeds_limit: bool = sqlx::query_scalar(
+        r#"
+        SELECT NOT EXISTS(SELECT 1 FROM tag_assets WHERE tag_id = ?1 AND asset_id = ?2)
+           AND (SELECT COUNT(*) FROM tag_assets WHERE asset_id = ?2) >= ?3
+        "#,
+    )
+    .bind(tag_id)
+    .bind(asset_id)
+    .bind(MAX_TAGS_PER_ASSET)
+    .fetch_one(connection)
+    .await?;
+    if exceeds_limit {
+        return Err(AppError::bad_request(format!(
+            "asset cannot have more than {MAX_TAGS_PER_ASSET} tags"
+        )));
+    }
+    Ok(())
+}
+
+fn album_from_row(row: sqlx::sqlite::SqliteRow) -> AlbumRecord {
+    AlbumRecord {
+        album_id: row.get("id"),
+        source_album_id: row.get("source_album_id"),
+        name: row.get("name"),
+        asset_count: row.get::<i64, _>("asset_count") as u64,
+        updated_at_ms: row.get("updated_at_ms"),
+    }
+}
+
+fn tag_from_row(row: sqlx::sqlite::SqliteRow) -> TagRecord {
+    TagRecord {
+        tag_id: row.get("id"),
+        name: row.get("name"),
+        asset_count: row.get::<i64, _>("asset_count") as u64,
+        updated_at_ms: row.get("updated_at_ms"),
+    }
+}
+
+fn validate_name(source_id: &str, name: &str) -> Result<(), AppError> {
+    if source_id.trim().is_empty()
+        || source_id.len() > 1024
+        || name.trim().is_empty()
+        || name.len() > 512
+    {
+        return Err(AppError::bad_request("invalid name"));
+    }
+    Ok(())
+}
