@@ -41,21 +41,51 @@ fn untrusted_material_json_cannot_repeat_fields_or_append_values() {
 }
 
 #[test]
-fn unsupported_installation_payloads_must_be_empty() {
+fn installation_material_accepts_one_database_without_retired_fields() {
     let schema: Value =
         serde_json::from_str(include_str!("../scripts/install-contract.schema.json")).unwrap();
-    for pointer in [
-        "/properties/secrets",
-        "/$defs/database/properties/validation",
+    assert_eq!(schema["properties"]["contract_version"]["const"], 2);
+    assert_eq!(schema["additionalProperties"], false);
+    assert!(schema["properties"].get("secrets").is_none());
+    assert!(schema["properties"].get("media").is_none());
+
+    let mut databases = schema["properties"]["databases"].clone();
+    databases["$schema"] = schema["$schema"].clone();
+    databases["$defs"] = schema["$defs"].clone();
+    let validator = jsonschema::validator_for(&databases).unwrap();
+    let database = json!({
+        "name": "ana-server",
+        "path": {"base":"root","value":"state/ana-server.sqlite3","fallback":null,"suffix":"","encoding":"path"},
+        "ddl": {"path":"share/contracts/current-schema.sql","sha256":"a".repeat(64)},
+        "fingerprint_algorithm": "sqlite-schema-v1",
+        "initialize": [],
+        "reset_administrator": [],
+        "checks": []
+    });
+    assert!(validator.is_valid(&json!([database])));
+    assert!(!validator.is_valid(&json!([])));
+    assert!(!validator.is_valid(&json!([database, database])));
+    for (field, value) in [
+        ("schema_identity", json!({})),
+        ("schema_stamp", Value::Null),
+        ("validation", json!([])),
     ] {
-        let validator = jsonschema::validator_for(schema.pointer(pointer).unwrap()).unwrap();
-        assert!(validator.is_valid(&json!([])));
-        assert!(!validator.is_valid(&json!([null])));
-        assert!(!validator.is_valid(&Value::Null));
+        let mut retired = database.clone();
+        retired[field] = value;
+        assert!(!validator.is_valid(&json!([retired])));
+        assert!(serde_json::from_value::<crate::contracts::Database>(retired).is_err());
     }
-    let validator = jsonschema::validator_for(&schema["properties"]["media"]).unwrap();
-    assert!(validator.is_valid(&Value::Null));
-    assert!(!validator.is_valid(&json!({})));
+
+    let validator = jsonschema::validator_for(&schema["$defs"]["parameter"]).unwrap();
+    assert!(validator.is_valid(&json!({"source":"schema.application","type":"text","value":null})));
+    assert!(
+        !validator
+            .is_valid(&json!({"source":"schema.application","type":"text","value":"ana-server"}))
+    );
+    assert!(
+        validator
+            .is_valid(&json!({"source":"literal","type":"text","value":"server-control-plane"}))
+    );
 }
 
 #[test]

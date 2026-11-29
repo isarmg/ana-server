@@ -1,12 +1,10 @@
 //! Shared server lifecycle and health primitives. Product routers remain outside this crate.
 
 mod http1;
-mod listeners;
 mod shutdown;
 #[cfg(test)]
 mod tasks;
 mod transport;
-pub use listeners::BoundListeners;
 pub use shutdown::{
     LifecycleParticipant, ProcessSignals, ShutdownFailure, ShutdownLimits, ShutdownPhase,
     ShutdownReport,
@@ -519,8 +517,8 @@ pub enum Error {
     Http(#[from] std::io::Error),
     #[error("critical background task stopped unexpectedly")]
     CriticalTaskStopped,
-    #[error("all HTTP listeners stopped unexpectedly")]
-    ListenersStopped,
+    #[error("HTTP listener stopped unexpectedly")]
+    ListenerStopped,
     #[error("product state could not close cleanly")]
     StateCloseFailed,
     #[error(transparent)]
@@ -814,8 +812,7 @@ mod tests {
             .unwrap();
         let handle = runtime.handle();
         handle.shutdown();
-        let listeners = BoundListeners::bind(["127.0.0.1:0".parse().unwrap()]).unwrap();
-        let transport = HttpServer::new(listeners, ProcessSignals::install().unwrap());
+        let transport = test_transport();
         let result = runtime.serve(transport, Router::new()).await;
         let Err(Error::ShutdownIncomplete(failure)) = result else {
             panic!("hard deadline must fail")
@@ -827,7 +824,6 @@ mod tests {
 
     #[tokio::test]
     async fn http_lifecycle_observes_shutdown_requested_before_start() {
-        let listeners = BoundListeners::bind(["127.0.0.1:0".parse().unwrap()]).unwrap();
         let runtime = ServerRuntime::builder("example")
             .register_background_task(
                 "worker",
@@ -842,10 +838,7 @@ mod tests {
         runtime.handle().shutdown();
         let report = tokio::time::timeout(
             Duration::from_secs(2),
-            runtime.serve(
-                HttpServer::new(listeners, ProcessSignals::install().unwrap()),
-                Router::new(),
-            ),
+            runtime.serve(test_transport(), Router::new()),
         )
         .await
         .unwrap()
@@ -856,7 +849,6 @@ mod tests {
 
     #[tokio::test]
     async fn http_lifecycle_propagates_critical_worker_failure() {
-        let listeners = BoundListeners::bind(["127.0.0.1:0".parse().unwrap()]).unwrap();
         let runtime = ServerRuntime::builder("example")
             .register_background_task("failed", TaskCriticality::Critical, |_| async {
                 Err("failure".into())
@@ -865,14 +857,19 @@ mod tests {
             .unwrap();
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            runtime.serve(
-                HttpServer::new(listeners, ProcessSignals::install().unwrap()),
-                Router::new(),
-            ),
+            runtime.serve(test_transport(), Router::new()),
         )
         .await
         .unwrap();
         assert!(matches!(result, Err(Error::CriticalTaskStopped)));
+    }
+
+    fn test_transport() -> HttpServer {
+        HttpServer::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            ProcessSignals::install().unwrap(),
+        )
+        .unwrap()
     }
 
     #[tokio::test]

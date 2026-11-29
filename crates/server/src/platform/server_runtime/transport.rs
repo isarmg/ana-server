@@ -1,9 +1,9 @@
 use crate::platform::server_runtime::http1::{
-    AcceptBackoff, WriteIdleTimeout, accept_with_backoff, log_connection_error,
+    AcceptBackoff, WriteIdleTimeout, accept_with_backoff, create_listener, log_connection_error,
 };
 use crate::platform::server_runtime::{
-    BoundListeners, Error, LifecycleParticipant, ProcessSignals, ServerRuntime, ShutdownFailure,
-    ShutdownLimits, ShutdownPhase, ShutdownReport, request_service, wait_for_shutdown,
+    Error, LifecycleParticipant, ProcessSignals, ServerRuntime, ShutdownFailure, ShutdownLimits,
+    ShutdownPhase, ShutdownReport, request_service, wait_for_shutdown,
 };
 use axum::{body::Body, extract::Request, response::Response};
 use futures_util::{FutureExt, future::FusedFuture};
@@ -11,13 +11,14 @@ use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
     convert::Infallible,
+    net::SocketAddr,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::Semaphore;
+use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tower::{Service, ServiceExt};
 
@@ -40,21 +41,22 @@ impl Default for Http1Limits {
 }
 
 pub struct HttpServer {
-    pub listeners: BoundListeners,
+    listener: TcpListener,
     pub limits: Http1Limits,
     pub shutdown_limits: ShutdownLimits,
     pub signals: ProcessSignals,
     pub participant: Option<Arc<dyn LifecycleParticipant>>,
 }
 impl HttpServer {
-    pub fn new(listeners: BoundListeners, signals: ProcessSignals) -> Self {
-        Self {
-            listeners,
+    /// Bind before opening product state. Acceptance starts in `serve` once the runtime is ready.
+    pub fn bind(address: SocketAddr, signals: ProcessSignals) -> std::io::Result<Self> {
+        Ok(Self {
+            listener: create_listener(address)?,
             signals,
             limits: Http1Limits::default(),
             shutdown_limits: ShutdownLimits::default(),
             participant: None,
-        }
+        })
     }
 }
 
@@ -91,7 +93,6 @@ impl ServerRuntime {
             stop.cancel();
         }
         let force = CancellationToken::new();
-        let listeners = TaskTracker::new();
         let connections = TaskTracker::new();
         let slots = Arc::new(Semaphore::new(limits.max_connections));
         // Initial health checks precede the first accept; no partially ready
@@ -99,16 +100,17 @@ impl ServerRuntime {
         self.refresh_health().await;
         let runtime = self.run_until_shutdown().fuse();
         tokio::pin!(runtime);
-        for listener in server.listeners.listeners.drain(..) {
+        let listener = server.listener;
+        let label = listener.local_addr()?.to_string();
+        let mut accepting = {
             let (stop, force, slots, connections, service) = (
                 stop.clone(),
                 force.clone(),
                 slots.clone(),
                 connections.clone(),
-                request_service(service.clone()),
+                request_service(service),
             );
-            let label = listener.get_ref().local_addr()?.to_string();
-            listeners.spawn(async move {
+            tokio::spawn(async move {
                 let mut backoff = AcceptBackoff::default();
                 while let Some((socket, permit)) = accept_with_backoff(
                     &listener,
@@ -135,22 +137,24 @@ impl ServerRuntime {
                         .await;
                     });
                 }
-            });
-        }
-        listeners.close();
-        let mut listeners_failed = false;
-        tokio::select! {
+            })
+            .fuse()
+        };
+        let stopped = tokio::select! {
             biased;
-            result = server.signals.recv() => { result?; handle.shutdown(); },
-            () = wait_for_shutdown(&mut runtime_shutdown) => {},
-            () = &mut runtime => { handle.shutdown(); },
-            () = listeners.wait() => { listeners_failed = true; handle.shutdown(); },
-        }
+            result = server.signals.recv() => result.map(drop).map_err(Error::from),
+            () = wait_for_shutdown(&mut runtime_shutdown) => Ok(()),
+            () = &mut runtime => Ok(()),
+            _ = &mut accepting => Err(Error::ListenerStopped),
+        };
+        handle.shutdown();
         stop.cancel();
         if let Some(participant) = &server.participant {
             participant.quiesce();
         }
-        listeners.wait().await;
+        if !accepting.is_terminated() {
+            let _ = accepting.await;
+        }
         connections.close();
         let phase = Arc::new(std::sync::Mutex::new(ShutdownPhase::DrainingRequests));
         let phase_worker = phase.clone();
@@ -240,9 +244,7 @@ impl ServerRuntime {
                 _retained: server.participant,
             }));
         }
-        if listeners_failed {
-            return Err(Error::ListenersStopped);
-        }
+        stopped?;
         if !handle.health().await.live {
             return Err(Error::CriticalTaskStopped);
         }
@@ -301,7 +303,6 @@ async fn serve_connection<S>(
 mod tests {
     use super::*;
     use axum::{Router, routing::get};
-    use std::net::SocketAddr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     async fn launch(
@@ -312,17 +313,20 @@ mod tests {
         crate::platform::server_runtime::RuntimeHandle,
         tokio::task::JoinHandle<Result<ShutdownReport, Error>>,
     ) {
-        let listeners = BoundListeners::bind([
-            "127.0.0.1:0".parse().unwrap(),
-            "127.0.0.2:0".parse().unwrap(),
-        ])
-        .unwrap();
-        let address = listeners.addresses()[0];
-        let mut server = HttpServer::new(listeners, ProcessSignals::install().unwrap());
+        let mut server = test_server();
+        let address = server.listener.local_addr().unwrap();
         server.limits = limits;
         let runtime = ServerRuntime::builder("fixture").build().unwrap();
         let handle = runtime.handle();
         (address, handle, tokio::spawn(runtime.serve(server, router)))
+    }
+
+    fn test_server() -> HttpServer {
+        HttpServer::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            ProcessSignals::install().unwrap(),
+        )
+        .unwrap()
     }
 
     struct ScopeParticipant(crate::platform::server_runtime::WorkScope);
@@ -376,8 +380,7 @@ mod tests {
             .build()
             .unwrap();
         let handle = runtime.handle();
-        let listeners = BoundListeners::bind(["127.0.0.1:0".parse().unwrap()]).unwrap();
-        let mut server = HttpServer::new(listeners, ProcessSignals::install().unwrap());
+        let mut server = test_server();
         server.participant = Some(Arc::new(ScopeParticipant(scope)));
         server.shutdown_limits = ShutdownLimits {
             grace: Duration::from_secs(1),
@@ -406,8 +409,7 @@ mod tests {
         });
         let runtime = ServerRuntime::builder("fixture").build().unwrap();
         runtime.handle().shutdown();
-        let listeners = BoundListeners::bind(["127.0.0.1:0".parse().unwrap()]).unwrap();
-        let mut server = HttpServer::new(listeners, ProcessSignals::install().unwrap());
+        let mut server = test_server();
         server.participant = Some(Arc::new(ScopeParticipant(scope.clone())));
         let Err(Error::ShutdownIncomplete(failure)) = runtime.serve(server, Router::new()).await
         else {
@@ -431,8 +433,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn requests_have_correlation_without_peer_identity_and_idle_bind_does_not_reserve_capacity()
-     {
+    async fn requests_have_correlation_without_peer_identity() {
         let app = Router::new().route(
             "/",
             get(|request: axum::extract::Request| async move {
@@ -456,8 +457,8 @@ mod tests {
             app,
         )
         .await;
-        for ip in ["127.0.0.1", "127.0.0.2", "127.0.0.1"] {
-            let response = request(SocketAddr::new(ip.parse().unwrap(), address.port()), b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Forwarded-For: 203.0.113.1\r\nX-Request-ID: socket-test\r\n\r\n").await;
+        for _ in 0..2 {
+            let response = request(address, b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Forwarded-For: 203.0.113.1\r\nX-Request-ID: socket-test\r\n\r\n").await;
             let response = String::from_utf8(response).unwrap();
             assert!(response.starts_with("HTTP/1.1 200"));
             assert!(response.contains("socket-test"));
@@ -503,8 +504,7 @@ mod tests {
         while !headers.ends_with(b"\r\n\r\n") {
             headers.push(first.read_u8().await.unwrap());
         }
-        let other = SocketAddr::new("127.0.0.2".parse().unwrap(), address.port());
-        let mut second = tokio::net::TcpStream::connect(other).await.unwrap();
+        let mut second = tokio::net::TcpStream::connect(address).await.unwrap();
         second
             .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             .await

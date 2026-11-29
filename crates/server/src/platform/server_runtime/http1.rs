@@ -2,7 +2,6 @@
 //! No filesystem, authentication, operation, or product-state semantics live here.
 
 use crate::platform::log::{CommonEvent, LogRecord};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     future::Future,
     io::{self, IoSlice},
@@ -13,8 +12,8 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf, unix::AsyncFd},
-    net::TcpStream,
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore},
     time::sleep,
 };
@@ -177,7 +176,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for WriteIdleTimeout<T> {
 }
 
 pub(crate) async fn accept_with_backoff(
-    listener: &AsyncFd<StdTcpListener>,
+    listener: &TcpListener,
     service: &str,
     listener_addr: &str,
     shutdown: &CancellationToken,
@@ -185,45 +184,7 @@ pub(crate) async fn accept_with_backoff(
     backoff: &mut AcceptBackoff,
 ) -> Option<(TcpStream, OwnedSemaphorePermit)> {
     loop {
-        let readiness = tokio::select! {
-            biased;
-            _ = shutdown.cancelled() => return None,
-            result = listener.readable() => result,
-        };
-        let mut readiness = match readiness {
-            Ok(readiness) => readiness,
-            Err(err) => {
-                if !wait_after_accept_error(service, listener_addr, shutdown, backoff, &err).await {
-                    return None;
-                }
-                continue;
-            }
-        };
-
-        // AsyncFd deliberately keeps a successful readiness observation cached
-        // so callers can drain an fd. We cannot drain a listener before owning
-        // capacity, however: waiting for a permit on that stale cache would let
-        // an idle listener starve another bind. Recheck the kernel's level state
-        // without accepting; clear only the stale observation.
-        match listener_is_readable(listener.get_ref()) {
-            Ok(true) => {}
-            Ok(false) => {
-                readiness.clear_ready();
-                continue;
-            }
-            Err(err) => {
-                drop(readiness);
-                if !wait_after_accept_error(service, listener_addr, shutdown, backoff, &err).await {
-                    return None;
-                }
-                continue;
-            }
-        }
-
-        // Wait for a global slot only after this listener has a connection
-        // ready. An idle bind therefore cannot reserve capacity from another
-        // address, while every socket accepted into userspace already owns the
-        // permit that bounds its lifetime.
+        // Leave pending connections in the kernel backlog until capacity is available.
         let connection_permit = tokio::select! {
             biased;
             _ = shutdown.cancelled() => return None,
@@ -231,38 +192,13 @@ pub(crate) async fn accept_with_backoff(
                 permit.expect("the connection semaphore is never closed")
             }
         };
-        if shutdown.is_cancelled() {
-            return None;
-        }
-
-        let accepted = match readiness.try_io(|listener| listener.get_ref().accept()) {
-            Ok(result) => result,
-            Err(_) => continue,
+        let accepted = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return None,
+            result = listener.accept() => result,
         };
-        drop(readiness);
         match accepted {
             Ok((stream, _)) => {
-                if let Err(err) = stream.set_nonblocking(true) {
-                    drop(connection_permit);
-                    if !wait_after_accept_error(service, listener_addr, shutdown, backoff, &err)
-                        .await
-                    {
-                        return None;
-                    }
-                    continue;
-                }
-                let stream = match TcpStream::from_std(stream) {
-                    Ok(stream) => stream,
-                    Err(err) => {
-                        drop(connection_permit);
-                        if !wait_after_accept_error(service, listener_addr, shutdown, backoff, &err)
-                            .await
-                        {
-                            return None;
-                        }
-                        continue;
-                    }
-                };
                 backoff.reset();
                 if shutdown.is_cancelled() {
                     return None;
@@ -277,13 +213,6 @@ pub(crate) async fn accept_with_backoff(
             }
         }
     }
-}
-
-fn listener_is_readable(listener: &StdTcpListener) -> io::Result<bool> {
-    let mut descriptors = [PollFd::new(listener, PollFlags::IN)];
-    let no_wait = Timespec::default();
-    let ready = poll(&mut descriptors, Some(&no_wait)).map_err(io::Error::from)?;
-    Ok(ready > 0 && !descriptors[0].revents().is_empty())
 }
 
 async fn wait_after_accept_error(
@@ -451,7 +380,7 @@ fn find_io_error<'a>(
     None
 }
 
-pub(crate) fn create_listener(addr: SocketAddr) -> io::Result<AsyncFd<StdTcpListener>> {
+pub(crate) fn create_listener(addr: SocketAddr) -> io::Result<TcpListener> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
     if addr.is_ipv6() {
@@ -462,8 +391,7 @@ pub(crate) fn create_listener(addr: SocketAddr) -> io::Result<AsyncFd<StdTcpList
     socket.listen(1024 /* Default backlog */)?;
     let std_listener = StdTcpListener::from(socket);
     std_listener.set_nonblocking(true)?;
-    let listener = AsyncFd::new(std_listener)?;
-    Ok(listener)
+    TcpListener::from_std(std_listener)
 }
 
 #[cfg(test)]

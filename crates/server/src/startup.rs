@@ -45,8 +45,7 @@ pub(crate) fn build_state(
 pub async fn serve(config: Config) -> Result<()> {
     initialize_logging(&config.log_level)?;
     let signals = crate::platform::server_runtime::ProcessSignals::install()?;
-    let listeners = crate::platform::server_runtime::BoundListeners::bind([config.bind])?;
-    let transport = crate::platform::server_runtime::HttpServer::new(listeners, signals);
+    let transport = crate::platform::server_runtime::HttpServer::bind(config.bind, signals)?;
     let (directory, database_path) = runtime_validation::open_runtime_inputs(&config)?;
     let _common_lock = directory.try_instance_lock()?;
     let _runtime_lock = runtime_lock::RuntimeLock::acquire(&database_path, &config.storage_dir)?;

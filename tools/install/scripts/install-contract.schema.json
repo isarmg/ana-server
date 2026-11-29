@@ -9,14 +9,12 @@
     "config",
     "credentials",
     "databases",
-    "secrets",
     "resources",
-    "writers",
-    "media"
+    "writers"
   ],
   "properties": {
     "contract_version": {
-      "const": 1
+      "const": 2
     },
     "identity": {
       "$ref": "#/$defs/identity"
@@ -61,13 +59,11 @@
     },
     "databases": {
       "type": "array",
-      "maxItems": 16,
+      "minItems": 1,
+      "maxItems": 1,
       "items": {
         "$ref": "#/$defs/database"
       }
-    },
-    "secrets": {
-      "const": []
     },
     "resources": {
       "$ref": "#/$defs/resources"
@@ -103,13 +99,10 @@
           }
         }
       }
-    },
-    "media": {
-      "type": "null"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:ana-server:install-contract:1",
+  "$id": "urn:ana-server:install-contract:2",
   "description": "Generated current Ana Server installation contract with assets bound to the verified package inventory.",
   "$defs": {
     "path": {
@@ -564,13 +557,10 @@
         "name",
         "path",
         "ddl",
-        "schema_identity",
         "fingerprint_algorithm",
         "initialize",
         "reset_administrator",
-        "checks",
-        "validation",
-        "schema_stamp"
+        "checks"
       ],
       "properties": {
         "name": {
@@ -583,9 +573,6 @@
         },
         "ddl": {
           "$ref": "#/$defs/asset"
-        },
-        "schema_identity": {
-          "$ref": "#/$defs/schema_identity"
         },
         "fingerprint_algorithm": {
           "const": "sqlite-schema-v1"
@@ -610,19 +597,6 @@
           "items": {
             "$ref": "#/$defs/check"
           }
-        },
-        "validation": {
-          "const": []
-        },
-        "schema_stamp": {
-          "anyOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "#/$defs/schema_identity"
-            }
-          ]
         }
       }
     },
@@ -831,6 +805,20 @@
             "null",
             "blob"
           ]
+        }
+      },
+      "if": {
+        "properties": {
+          "source": {
+            "pattern": "^schema\\."
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "value": {
+            "type": "null"
+          }
         }
       }
     }

@@ -180,7 +180,6 @@ pub(crate) fn emit(
     config["rules"] = crate::config_definition::current_rules();
     config["cases"] = json!(config_cases(&config["defaults"]));
     material["config"] = config;
-    material["secrets"] = json!([]);
     let state = crate::config_definition::data_path_spec();
     let instance = data_file(".state-instance.lock");
     let database_lock = data_file(".ana-server.sqlite3.ana-server.lock");
@@ -194,7 +193,6 @@ pub(crate) fn emit(
     blobs["suffix"] = json!("blobs");
     material["resources"] = json!({"state_paths":[state,storage,root_path("config")],"writable_paths":[state,storage,storage_lock,root_path("logs"),root_path("run")],"readonly_paths":[root_path("config/config.json")],"shared_paths":[],"business_paths":[storage],"business_directories":[uploads,blobs],"config_write_paths":[],"private_directories":[state,root_path("logs"),root_path("run")],"runtime_locks":[{"path":instance,"kind":"file"},{"path":database_lock,"kind":"file"},{"path":storage_lock,"kind":"file"}]});
     material["writers"] = json!([{"role":"server","service":format!("{PRODUCT}.service"),"configuration_paths":[root_path("config/config.json")]}]);
-    material["media"] = Value::Null;
     for (path, bytes) in [
         (
             "crates/server/src/database_definition.rs",

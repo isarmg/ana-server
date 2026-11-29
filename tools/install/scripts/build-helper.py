@@ -153,7 +153,7 @@ def build(args):
         raise ValueError('helper source snapshot differs from declared product identity')
     before=tomllib.loads((ROOT/'Cargo.lock').read_text())
     contract=package.loads(package.bytes_regular(args.stage/'share/contracts/install.json'))
-    if contract.get('contract_version')!=1 or contract.get('identity')!=identity:
+    if contract.get('contract_version')!=2 or contract.get('identity')!=identity:
         raise ValueError('generated current definitions differ from product release identity')
     with tempfile.TemporaryDirectory(prefix='ana-server-installer-build-') as temporary:
         private=Path(temporary);snapshot=private/'product';snapshot.mkdir()

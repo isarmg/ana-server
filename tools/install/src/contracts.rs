@@ -40,7 +40,7 @@ model!(Parameter {
 });
 model!(Statement { sql:String, parameters:Vec<Parameter>, expected_changes:Option<u64> });
 model!(Check { name:String, sql:String, expect:String, parameters:Vec<Parameter> });
-model!(Database { name:String, path:PathSpec, ddl:Asset, schema_identity:SchemaIdentity, schema_stamp:Option<SchemaIdentity>, fingerprint_algorithm:String, initialize:Vec<Statement>, reset_administrator:Vec<Statement>, checks:Vec<Check>, validation:[(); 0] });
+model!(Database { name:String, path:PathSpec, ddl:Asset, fingerprint_algorithm:String, initialize:Vec<Statement>, reset_administrator:Vec<Statement>, checks:Vec<Check> });
 model!(Username {
     normalization: String,
     minimum_bytes: usize,
@@ -70,8 +70,7 @@ model!(RuntimeLock {
 });
 model!(Resources { state_paths:Vec<PathSpec>, writable_paths:Vec<PathSpec>, readonly_paths:Vec<PathSpec>, shared_paths:Vec<PathSpec>, business_paths:Vec<PathSpec>, config_write_paths:Vec<PathSpec>, private_directories:Vec<PathSpec>, business_directories:Vec<PathSpec>, runtime_locks:Vec<RuntimeLock> });
 model!(Writer { role:String, service:String, configuration_paths:Vec<PathSpec> });
-// Keep the serialized keys of the generated material with no optional payloads.
-model!(Contract { contract_version:u32, identity:ReleaseIdentity, schema_identity:SchemaIdentity, authority_sources:Vec<Source>, config:Config, credentials:Credentials, databases:Vec<Database>, secrets:[(); 0], resources:Resources, writers:Vec<Writer>, media:() });
+model!(Contract { contract_version:u32, identity:ReleaseIdentity, schema_identity:SchemaIdentity, authority_sources:Vec<Source>, config:Config, credentials:Credentials, databases:[Database; 1], resources:Resources, writers:Vec<Writer> });
 model!(Payload {
     path: String,
     mode: String,
@@ -242,15 +241,14 @@ impl ContextData {
         );
         let contract: Contract = serde_json::from_value(raw)?;
         ensure!(
-            contract.contract_version == 1
+            contract.contract_version == 2
                 && contract.identity == manifest.identity
-                && contract.schema_identity == manifest.schema_identity,
+                && contract.schema_identity == manifest.schema_identity
+                && contract.schema_identity.application == contract.identity.product,
             "installation material identity differs"
         );
         ensure!(
-            !contract.authority_sources.is_empty()
-                && !contract.databases.is_empty()
-                && !contract.writers.is_empty(),
+            !contract.authority_sources.is_empty() && !contract.writers.is_empty(),
             "installation material lacks required current definitions"
         );
         for database in &contract.databases {

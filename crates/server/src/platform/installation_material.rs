@@ -1,7 +1,7 @@
 //! Pure build-time assembly of current shared installation definitions.
 //!
 //! Products bind these fragments to their release and add their owned database,
-//! configuration, secrets and resources. This module performs no filesystem
+//! configuration and resources. This module performs no filesystem
 //! access and executes neither a server nor an installation operation.
 
 use crate::platform::{
@@ -37,6 +37,7 @@ pub fn common(
     identity.validate()?;
     schema.validate()?;
     if identity.target != "x86_64-unknown-linux-gnu"
+        || schema.application != identity.product
         || schema.schema_revision > crate::platform::contracts::MAX_SAFE_JSON_INTEGER
         || !matches!(profile, None | Some("server-control-plane"))
     {
@@ -46,18 +47,10 @@ pub fn common(
     let mut initialize = vec![statement(
         crate::platform::schema_identity::PRODUCT_METADATA_INSERT_SQL,
         vec![
-            parameter("schema.application", json!(schema.application), "text"),
-            parameter(
-                "schema.application_version",
-                json!(schema.application_version),
-                "text",
-            ),
-            parameter(
-                "schema.schema_revision",
-                json!(schema.schema_revision),
-                "integer",
-            ),
-            parameter("schema.schema_sha256", json!(schema.schema_sha256), "text"),
+            parameter("schema.application", Value::Null, "text"),
+            parameter("schema.application_version", Value::Null, "text"),
+            parameter("schema.schema_revision", Value::Null, "integer"),
+            parameter("schema.schema_sha256", Value::Null, "text"),
         ],
         Some(1),
     )];
@@ -146,9 +139,9 @@ pub fn common(
         "cases":cases
     });
     Ok(json!({
-        "contract_version":1,"identity":identity,"schema_identity":schema,
+        "contract_version":2,"identity":identity,"schema_identity":schema,
         "authority_sources": authority_sources(), "credentials":credentials,
-        "database": {"schema_identity":schema,"schema_stamp":schema,"fingerprint_algorithm":"sqlite-schema-v1","initialize":initialize,"reset_administrator":reset,"checks":checks,"validation":[]},
+        "database": {"fingerprint_algorithm":"sqlite-schema-v1","initialize":initialize,"reset_administrator":reset,"checks":checks},
         "definitions": {"administrator":definition,"envelope":crate::platform::secret_envelope::envelope_contract(),"platform":{"generation":platform_db::PLATFORM_GENERATION,"schema_revision":platform_db::PLATFORM_SCHEMA_REVISION,"ddl":platform_db::PLATFORM_METADATA_DDL,"insert_sql":platform_db::PLATFORM_METADATA_INSERT_SQL,"check_sql":platform_db::PLATFORM_METADATA_CHECK_SQL}}
     }))
 }

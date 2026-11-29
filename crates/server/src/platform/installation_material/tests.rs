@@ -4,6 +4,7 @@ use sqlx::{Executor, Row, SqliteConnection};
 async fn execute(
     connection: &mut SqliteConnection,
     descriptors: &Value,
+    schema: &SchemaIdentity,
     hash: &str,
     now: i64,
 ) -> Result<(), sqlx::Error> {
@@ -25,11 +26,11 @@ async fn execute(
                     query = query.bind(Sha256::digest(b"admin").to_vec());
                     continue;
                 }
-                "literal"
-                | "schema.application"
-                | "schema.application_version"
-                | "schema.schema_revision"
-                | "schema.schema_sha256" => item["value"].clone(),
+                "literal" => item["value"].clone(),
+                "schema.application" => json!(schema.application),
+                "schema.application_version" => json!(schema.application_version),
+                "schema.schema_revision" => json!(schema.schema_revision),
+                "schema.schema_sha256" => json!(schema.schema_sha256),
                 other => panic!("unexpected exported source {other}"),
             };
             query = match item["type"].as_str().unwrap() {
@@ -85,12 +86,23 @@ async fn generated_statements_initialize_reset_revoke_and_preserve_identity_atom
         state_contract_sha256: "b".repeat(64),
     };
     let material = common(&identity, &schema, Some("server-control-plane")).unwrap();
+    let exported_schema: SchemaIdentity =
+        serde_json::from_value(material["schema_identity"].clone()).unwrap();
+    assert_eq!(exported_schema, schema);
+    assert!(
+        material["database"]["initialize"][0]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|parameter| parameter["value"].is_null())
+    );
     let original_password = "original fixture password";
     let original_hash = admin_auth::hash_password(original_password).unwrap();
     connection.execute("BEGIN IMMEDIATE").await.unwrap();
     execute(
         &mut connection,
         &material["database"]["initialize"],
+        &exported_schema,
         &original_hash,
         10,
     )
@@ -124,9 +136,15 @@ async fn generated_statements_initialize_reset_revoke_and_preserve_identity_atom
     invalid[2]["sql"] = json!("INSERT INTO absent_audit_table(value) VALUES(?)");
     connection.execute("BEGIN IMMEDIATE").await.unwrap();
     assert!(
-        execute(&mut connection, &invalid, &replacement, 30)
-            .await
-            .is_err()
+        execute(
+            &mut connection,
+            &invalid,
+            &exported_schema,
+            &replacement,
+            30
+        )
+        .await
+        .is_err()
     );
     connection.execute("ROLLBACK").await.unwrap();
     let stored: String = sqlx::query_scalar("SELECT password_hash FROM _common_administrators")
@@ -138,6 +156,7 @@ async fn generated_statements_initialize_reset_revoke_and_preserve_identity_atom
     execute(
         &mut connection,
         &material["database"]["reset_administrator"],
+        &exported_schema,
         &replacement,
         30,
     )
@@ -170,7 +189,7 @@ async fn generated_statements_initialize_reset_revoke_and_preserve_identity_atom
 }
 
 #[test]
-fn unsupported_profile_and_unsafe_schema_integer_are_rejected() {
+fn unsupported_profile_and_schema_identity_are_rejected() {
     let identity = ReleaseIdentity {
         product: "fixture".into(),
         version: "1.0.0".into(),
@@ -180,6 +199,9 @@ fn unsupported_profile_and_unsafe_schema_integer_are_rejected() {
     };
     let mut schema = SchemaIdentity::new("fixture", "current", 1, "a".repeat(64)).unwrap();
     assert!(common(&identity, &schema, Some("retired-profile")).is_err());
+    schema.application = "other-product".into();
+    assert!(common(&identity, &schema, Some("server-control-plane")).is_err());
+    schema.application = identity.product.clone();
     schema.schema_revision = crate::platform::contracts::MAX_SAFE_JSON_INTEGER + 1;
-    assert!(common(&identity, &schema, None).is_err());
+    assert!(common(&identity, &schema, Some("server-control-plane")).is_err());
 }

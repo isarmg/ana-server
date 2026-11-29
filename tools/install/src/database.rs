@@ -2,7 +2,7 @@
 use crate::{
     contracts::{ContextData, Database, Parameter, Statement},
     credentials, filesystem,
-    support::{schema_identity::SchemaIdentity, sqlite},
+    support::sqlite,
 };
 use anyhow::{Context, ensure};
 use serde_json::Value;
@@ -114,15 +114,7 @@ async fn check_connection(
         database.fingerprint_algorithm == "sqlite-schema-v1",
         "unsupported schema fingerprint algorithm"
     );
-    let fingerprint = match &database.schema_stamp {
-        Some(stamp) => {
-            sqlite::require_current_schema(connection, stamp)
-                .await?
-                .schema_sha256
-        }
-        None => sqlite::schema_fingerprint(&mut *connection).await?,
-    };
-    database.schema_identity.verify_fingerprint(&fingerprint)?;
+    sqlite::require_current_schema(connection, &context.contract.schema_identity).await?;
     let integrity: String = sqlx::query_scalar("PRAGMA integrity_check(1)")
         .fetch_one(&mut *connection)
         .await?;
@@ -134,9 +126,9 @@ async fn check_connection(
             .is_none(),
         "database foreign key check failed"
     );
+    let values = Parameters::default();
     for check in &database.checks {
         let mut query = sqlx::query(sqlx::AssertSqlSafe(check.sql.as_str()));
-        let values = Parameters::readonly(database);
         for value in &check.parameters {
             ensure!(
                 matches!(
@@ -277,44 +269,18 @@ async fn check_administrator(
     Ok(())
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Parameters {
     username: String,
     password_hash: String,
     administrator_id: String,
     event_id: String,
     now: i64,
-    schema: SchemaIdentity,
     uuid: String,
 }
 impl Parameters {
-    fn readonly(database: &Database) -> Self {
-        Self {
-            username: String::new(),
-            password_hash: String::new(),
-            administrator_id: String::new(),
-            event_id: String::new(),
-            now: 0,
-            uuid: String::new(),
-            schema: database
-                .schema_stamp
-                .as_ref()
-                .unwrap_or(&database.schema_identity)
-                .clone(),
-        }
-    }
-    fn new(
-        context: &ContextData,
-        database: &Database,
-        username: &str,
-        hash: &str,
-    ) -> anyhow::Result<Self> {
+    fn new(context: &ContextData, username: &str, hash: &str) -> anyhow::Result<Self> {
         Ok(Self {
-            schema: database
-                .schema_stamp
-                .as_ref()
-                .unwrap_or(&database.schema_identity)
-                .clone(),
             uuid: uuid::Uuid::new_v4().to_string(),
             username: username.into(),
             password_hash: hash.into(),
@@ -341,6 +307,7 @@ fn parameter(
     parameter: &Parameter,
     values: &Parameters,
 ) -> anyhow::Result<Bound> {
+    let schema = &context.contract.schema_identity;
     let text = |value: String| -> anyhow::Result<Bound> {
         ensure!(parameter.r#type == "text", "parameter type differs");
         Ok(Bound::Text(value))
@@ -363,10 +330,10 @@ fn parameter(
         "administrator_id" => text(values.administrator_id.clone()),
         "event_id" => text(values.event_id.clone()),
         "now_micros" => integer(values.now),
-        "schema.application" => text(values.schema.application.clone()),
-        "schema.application_version" => text(values.schema.application_version.clone()),
-        "schema.schema_revision" => integer(i64::try_from(values.schema.schema_revision)?),
-        "schema.schema_sha256" => text(values.schema.schema_sha256.clone()),
+        "schema.application" => text(schema.application.clone()),
+        "schema.application_version" => text(schema.application_version.clone()),
+        "schema.schema_revision" => integer(i64::try_from(schema.schema_revision)?),
+        "schema.schema_sha256" => text(schema.schema_sha256.clone()),
         "root" => text(context.root.to_str().context("root is not UTF-8")?.into()),
         "data_dir" => text(
             context
@@ -465,7 +432,7 @@ pub async fn initialize(
     let mut connection = open(&path, false).await?;
     connection.execute("PRAGMA journal_mode=MEMORY").await?;
     connection.execute("BEGIN IMMEDIATE").await?;
-    let values = Parameters::new(context, database, username, hash)?;
+    let values = Parameters::new(context, username, hash)?;
     let result = async {
         let ddl = String::from_utf8(context.asset(&database.ddl)?)?;
         sqlx::raw_sql(sqlx::AssertSqlSafe(ddl.as_str()))
@@ -493,7 +460,7 @@ pub async fn reset(
 ) -> anyhow::Result<()> {
     let mut connection = open(&context.path(&database.path)?, false).await?;
     connection.execute("BEGIN IMMEDIATE").await?;
-    let mut values = Parameters::new(context, database, username, hash)?;
+    let mut values = Parameters::new(context, username, hash)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(
         context.contract.credentials.administrator_query.as_str(),
     ))
