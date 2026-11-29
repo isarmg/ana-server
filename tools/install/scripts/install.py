@@ -960,6 +960,9 @@ def install(args):
         for destination in covered_paths(report['writable_paths']):
             if root.is_relative_to(destination) or any(destination.is_relative_to(root/name) or (root/name).is_relative_to(destination) for name in ('bin','libexec','share','maintenance')):
                 raise ValueError('writable directory overlaps immutable payload or tool control')
+            if destination in private_files:
+                # The sealed helper creates and validates these files.
+                continue
             if destination in business:
                 if not destination.exists(): managed_directory(destination,journal,journal_path,0o700,identity)
                 package.private_chain(destination)

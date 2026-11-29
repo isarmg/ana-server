@@ -327,6 +327,8 @@ def main():
     base = Path(tempfile.mkdtemp(prefix=PRODUCT + '-install-smoke-', dir=parent))
     base.chmod(0o755)
     root, package, shared = base / 'installed', base / 'package', base / 'shared'
+    shared_parent = base.lstat()
+    storage_lock = shared.with_name(f'.{shared.name}.ana-server.lock')
     INSTALL_ROOT = root
     package.mkdir(mode=0o700)
     package = extract_package(archive, package)
@@ -337,6 +339,8 @@ def main():
         port = reservation.getsockname()[1]
     config = json.loads((package / 'share/config/config.json.example').read_text())
     adapter.configure(config, root, shared, port)
+    # Exercise storage outside ROOT while leaving the database at its default location.
+    config['storage_dir'] = str(shared)
     require(config.get('development') is False and config.get('bind') == f'127.0.0.1:{port}',
             'Adapter must use production mode on loopback')
     config_path = base / 'input.json'
@@ -356,6 +360,26 @@ def main():
     identity = pwd.getpwnam(ACCOUNT)
     require(identity.pw_uid != 0 and all(property_value('User', unit) == ACCOUNT for unit in SERVICES), 'Service identity is incorrect')
     verify_config_permissions(root, identity.pw_gid)
+
+    def verify_external_storage_lock(expected=None):
+        parent_now = base.lstat()
+        require(os.path.samestat(parent_now, shared_parent)
+                and (parent_now.st_uid, parent_now.st_gid, parent_now.st_mode)
+                == (shared_parent.st_uid, shared_parent.st_gid, shared_parent.st_mode),
+                'External storage parent identity, ownership or mode changed')
+        media = shared.lstat()
+        require(stat.S_ISDIR(media.st_mode) and stat.S_IMODE(media.st_mode) == 0o700
+                and (media.st_uid, media.st_gid) == (identity.pw_uid, identity.pw_gid),
+                'External storage directory ownership or mode differs')
+        lock = storage_lock.lstat()
+        require(stat.S_ISREG(lock.st_mode) and lock.st_nlink == 1 and stat.S_IMODE(lock.st_mode) == 0o600
+                and (lock.st_uid, lock.st_gid) == (identity.pw_uid, identity.pw_gid),
+                'External storage lock must be one service-owned regular file with mode 0600')
+        inode = (lock.st_dev, lock.st_ino)
+        require(expected is None or inode == expected, 'External storage lock was replaced')
+        return inode
+
+    external_lock_inode = verify_external_storage_lock()
     print('PASS: verified exact release archive; real installer initialized state and left service stopped', flush=True)
     proxy, client_tls = tls_frontend(base, port)
     origin = f'https://127.0.0.1:{proxy.server_port}'
@@ -405,6 +429,7 @@ def main():
     phase('start-and-ready')
     run('systemctl', 'enable', '--now', *SERVICES)
     ready()
+    verify_external_storage_lock(external_lock_inode)
     first_pids = {unit: property_value('MainPID', unit) for unit in SERVICES}
     require(all(pid.isdecimal() and int(pid) > 0 for pid in first_pids.values()),
             'No real service process')
@@ -414,6 +439,7 @@ def main():
     phase('restart-and-persistence')
     run('systemctl', 'restart', *SERVICES)
     ready()
+    verify_external_storage_lock(external_lock_inode)
     restarted_pids = {unit: property_value('MainPID', unit) for unit in SERVICES}
     require(all(pid.isdecimal() and int(pid) > 0 and pid != first_pids[unit]
                 for unit, pid in restarted_pids.items()),
@@ -424,7 +450,13 @@ def main():
     run('systemctl', 'disable', '--now', *SERVICES)
     require(all(property_value('MainPID', unit) == '0' for unit in SERVICES), 'Writer still running after stop')
     adapter.verify_shutdown(root, require)
-    run('bash', str(root / 'maintenance.sh'), '--root', str(root), '--json', 'check')
+    checked = json.loads(run('bash', str(root / 'maintenance.sh'), '--root', str(root), '--json', 'check'))
+    require(checked.get('initialized') is True and checked.get('data_dir') == str(root / 'state')
+            and {'path': str(storage_lock), 'kind': 'file'} in checked['runtime_locks']
+            and {str(shared), str(storage_lock)}.issubset(checked['writable_paths'])
+            and all(not base.is_relative_to(path) for path in checked['writable_paths']),
+            'Offline check failed to confirm the exact external storage and lock paths')
+    verify_external_storage_lock(external_lock_inode)
 
     phase('offline-administrator-reset')
     replacement = secrets.token_urlsafe(32)
