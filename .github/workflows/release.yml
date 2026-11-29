@@ -35,6 +35,7 @@ jobs:
         with:
           key: ${{ hashFiles('VENDOR.sha256') }}
       - name: Install pinned wasm-bindgen CLI
+        working-directory: ${{ runner.temp }}
         run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
       - run: cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config ana-server-web-build.json --mode development --web-only
       - run: ./scripts/check-workflow-supply-chain.sh
@@ -70,11 +71,13 @@ jobs:
         with:
           key: release-ana-server-${{ hashFiles('VENDOR.sha256') }}
       - name: Install pinned wasm-bindgen CLI
+        working-directory: ${{ runner.temp }}
         run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
       - name: Install pinned package audit and SBOM tools
+        working-directory: ${{ runner.temp }}
         run: |
-          cargo install cargo-audit --version 0.22.2 --locked
-          cargo install cargo-cyclonedx --version 0.5.9 --locked
+          cargo +1.99.0 install cargo-audit --version 0.22.2 --locked
+          cargo +1.99.0 install cargo-cyclonedx --version 0.5.9 --locked
       - name: Build and verify the server package
         run: |
           mkdir -p "$RUNNER_TEMP/release-output"

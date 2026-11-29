@@ -65,6 +65,7 @@ jobs:
       - name: Verify browser test dependencies
         run: npm run check:dependencies --prefix web
       - name: Install pinned wasm-bindgen CLI
+        working-directory: ${{ runner.temp }}
         run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
       - run: cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config ana-server-web-build.json --mode development --web-only
       - name: Validate browser Rust source and contracts
@@ -165,6 +166,7 @@ jobs:
           key: ana-server-inventory-tools-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-audit-0.22.2-cyclonedx-0.5.9-${{ steps.release_environment.outputs.fingerprint }}-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Prepare inventory tools for the bundled installer
         id: install_tools
+        working-directory: ${{ runner.temp }}
         shell: bash
         env:
           INVENTORY_CACHE_HIT: ${{ steps.inventory_cache.outputs.cache-hit }}
@@ -173,8 +175,8 @@ jobs:
           tools="$RUNNER_TEMP/install-inventory-tools"
           if [[ "$INVENTORY_CACHE_HIT" != true ]]; then
             [[ ! -e "$tools" && ! -L "$tools" ]]
-            cargo install --locked --registry crates-io --root "$tools" cargo-audit --version 0.22.2
-            cargo install --locked --registry crates-io --root "$tools" cargo-cyclonedx --version 0.5.9
+            cargo +1.99.0 install --locked --registry crates-io --root "$tools" cargo-audit --version 0.22.2
+            cargo +1.99.0 install --locked --registry crates-io --root "$tools" cargo-cyclonedx --version 0.5.9
             (cd "$tools" && sha256sum bin/cargo-audit bin/cargo-cyclonedx > SHA256SUMS)
           fi
           (cd "$tools" && sha256sum --check SHA256SUMS)
@@ -187,6 +189,7 @@ jobs:
           path: ${{ runner.temp }}/install-inventory-tools
           key: ${{ steps.inventory_cache.outputs.cache-primary-key }}
       - name: Install pinned wasm-bindgen CLI
+        working-directory: ${{ runner.temp }}
         run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
       - name: Build the source-bound release Server once
         id: release_binary

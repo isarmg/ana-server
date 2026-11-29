@@ -14,7 +14,7 @@
 
 ```sh
 rustup toolchain install 1.99.0 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
-cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
+(cd "$(mktemp -d)" && cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked)
 cargo +1.99.0 run --locked --manifest-path tools/web-build/Cargo.toml -- build --product-root .
 ```
 
