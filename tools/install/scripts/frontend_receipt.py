@@ -9,7 +9,6 @@ import re
 import stat
 import tarfile
 import time
-import tomllib
 import urllib.request
 
 import release_sbom as sbom
@@ -102,6 +101,27 @@ def output_inventory(entries,compiled=False):
     return result
 
 
+def verified_outputs(distribution, receipt, compiled):
+    sbom.fields(receipt, ['format_version', 'distribution', 'modules', 'outputs'])
+    if type(receipt['format_version']) is not int or receipt['format_version'] != 1 or receipt['distribution'] != 'dist':
+        raise ValueError('rendered Web inventory differs from the Vite distribution contract')
+    sbom.fields(compiled, ['format', 'files'])
+    if compiled['format'] != 'web-assets-v1':
+        raise ValueError('current compiled Web receipt is unavailable')
+    recorded = output_inventory(receipt['outputs'])
+    if any(name.endswith(('.wasm', '.wasm.gz')) for name in recorded):
+        raise ValueError('retired WebAssembly output is present in the admin distribution')
+    if not any(name.endswith('.js') for name in recorded) or 'index.html' not in recorded:
+        raise ValueError('rendered Web output is missing its page or script')
+    if recorded != sbom.files(distribution):
+        raise ValueError('rendered outputs differ from the actual compiled Web files')
+    if recorded != output_inventory(compiled['files'], compiled=True) or any(
+        item.get('size') != (distribution / item['path']).stat().st_size for item in compiled['files']
+    ):
+        raise ValueError('rendered Web output is not present in the actual compiled Server')
+    return recorded
+
+
 def vendor_inventory(root):
     """Source inventories have no release-control filename exclusions."""
     root=sbom.physical_directory(root)
@@ -163,19 +183,17 @@ class Packages:
         """Bind vendored inputs to the exact reviewed files in this checkout."""
         sbom.fields(source,['format','package','version','origin','base_revision','source_directory','files'])
         revision=source['base_revision']
-        integrated=self.root/path==self.source_root/INTEGRATED_XCSS
-        package_name,source_directory=('@xcss/web','web') if integrated else ('xcss-web','web/xcss-web')
         if (type(source['format'])is not int or source['format']!=1
                 or source['origin']!='https://github.com/isarmg/xcss'
-                or source['package']!=package_name or source['source_directory']!=source_directory
+                or self.root/path!=self.source_root/INTEGRATED_XCSS
+                or source['package']!='@xcss/web' or source['source_directory']!='web'
                 or not isinstance(revision,str) or not re.fullmatch('[0-9a-f]{40}',revision)):
             raise ValueError('runtime Git vendor differs from the current xcss source contract')
         sbom.text(source['version'])
         if not isinstance(source['files'],dict) or not 1<=len(source['files'])<=MAX_MODULES:
             raise ValueError('runtime Git vendor requires a bounded exact source inventory')
         expected={sbom.relative(name):sbom.sha(value) for name,value in source['files'].items()}
-        marker='web-fonts/provenance.json' if integrated else 'Cargo.toml'
-        if not {'LICENSE',marker}<=expected.keys():
+        if not {'LICENSE','web-fonts/provenance.json'}<=expected.keys():
             raise ValueError('runtime Git vendor lacks its provenance or original license')
         actual=vendor_inventory(self.root/path);actual.pop('SOURCE.json',None)
         if actual!=expected:
@@ -187,22 +205,13 @@ class Packages:
             raise ValueError('runtime source snapshots exceed their aggregate bound')
         if any(hashlib.sha256(content).hexdigest()!=expected[name] for name,content in files.items()):
             raise ValueError('runtime source snapshot changed while reading')
-        if integrated:
-            if not isinstance(self.source_revision,str) or not re.fullmatch('[0-9a-f]{40}',self.source_revision):
-                raise ValueError('integrated XCSS requires the exact product source revision')
-            package={'name':package_name,'version':source['version'],'license':'Apache-2.0'}
-            source_url=f'https://github.com/isarmg/ana-server/tree/{self.source_revision}/{INTEGRATED_XCSS}'
-            kind='integrated'
-        else:
-            package=tomllib.loads(files['Cargo.toml'].decode())['package']
-            if package.get('name')!=source['package'] or package.get('version')!=source['version']:
-                raise ValueError('runtime vendor identity differs from the imported crate')
-            package={key:sbom.text(package[key]) for key in ('name','version','license')}
-            source_url=source['origin']+'/tree/'+revision+'/'+source_directory
-            kind='git'
+        if not isinstance(self.source_revision,str) or not re.fullmatch('[0-9a-f]{40}',self.source_revision):
+            raise ValueError('integrated XCSS requires the exact product source revision')
+        package={'name':'@xcss/web','version':source['version'],'license':'Apache-2.0'}
+        source_url=f'https://github.com/isarmg/ana-server/tree/{self.source_revision}/{INTEGRATED_XCSS}'
         inventory=json.dumps(expected,sort_keys=True,separators=(',',':')).encode()
         self.vendors[path]={**package,'archive_files':{name:name for name in files}}
-        self.loaded[path]={'package':package,'files':files,'kind':kind,
+        self.loaded[path]={'package':package,'files':files,'kind':'integrated',
                           'source':{'url':source_url,'sha256':hashlib.sha256(inventory).hexdigest()}}
         return self.vendors[path]
 
@@ -413,45 +422,11 @@ def rendered_components(source_root,root,stage,data,recorded,target_files,source
 
 def generate(source_root,stage,metadata,binary):
     source_root=Path(source_root).resolve(strict=True);stage=Path(stage).resolve(strict=True)
-    specification=sbom.load(source_root/'ana-server-web-build.json')
-    directory=specification['web']['directory']
-    if directory!='.':sbom.relative(directory)
-    root=(source_root/directory).resolve(strict=True)
-    if not root.is_relative_to(source_root):raise ValueError('runtime Web build root escaped the source')
-    data=sbom.load(metadata);sbom.fields(data,['format_version','distribution','modules','outputs'],['rust'])
-    if type(data['format_version'])is not int or data['format_version']!=1:
-        raise ValueError('rendered Web inventory has an unsupported version')
-    distribution=root/sbom.relative(data['distribution'])
-    actual=sbom.files(distribution)
-    recorded=output_inventory(data['outputs'])
-    if recorded!=actual:
-        raise ValueError('rendered outputs differ from the actual compiled Web files')
+    root=sbom.physical_directory(source_root/'web')
+    data=sbom.load(metadata)
     compiled=sbom.load(stage/'share/web-assets.json')
-    sbom.fields(compiled,['format','files'])
-    if compiled['format']!='web-assets-v1':raise ValueError('current compiled Web receipt is unavailable')
-    compiled_files=output_inventory(compiled['files'],compiled=True)
-    compiled_hashes=set(compiled_files.values())
-    if recorded!=compiled_files or any('size' in item and item['size']!=(distribution/item['path']).stat().st_size for item in compiled['files']):
-        raise ValueError('rendered Web output is not present in the actual compiled Server')
-    integrated=source_root/INTEGRATED_XCSS/'SOURCE.json'
-    if integrated.is_relative_to(root) and integrated.is_file():
-        vendor_receipt='assets/vendor-sources.json'
-        vendor_key=integrated.relative_to(root).as_posix()
-        if vendor_receipt not in recorded or sbom.load(distribution/vendor_receipt).get(vendor_key)!=sbom.load(integrated):
-            raise ValueError('integrated XCSS source inventory differs from the actual compiled Server')
-    if any(name.endswith('.wasm') for name in recorded):
-        if 'rust' not in data:
-            raise ValueError('compiled WASM has no actual Rust runtime graph receipt')
-        provenance='assets/ana-server-web-build.json'
-        if provenance not in recorded:
-            raise ValueError('compiled WASM has no embedded Rust build provenance')
-        embedded=sbom.load(distribution/provenance).get('rust_runtime')
-        if embedded!={key:value for key,value in data['rust'].items() if key!='outputs'}:
-            raise ValueError('Rust runtime receipt differs from the compiled Server provenance')
-        from wasm_receipt import generate as wasm_inventory
-        wasm_inventory(data['rust'],source_root,stage,recorded,binary)
-    elif 'rust' in data:
-        raise ValueError('Rust runtime receipt has no actual WASM output')
+    recorded=verified_outputs(root/'dist',data,compiled)
+    compiled_hashes=set(recorded.values())
     target={'path':sbom.relative(binary),'sha256':sbom.digest(stage/binary),'archive_entry':None}
     source_revision=sbom.load(stage/'share/contracts/install.json')['identity']['source_revision']
     components,packages=rendered_components(source_root,root,stage,data,recorded,lambda names:[target],source_revision)

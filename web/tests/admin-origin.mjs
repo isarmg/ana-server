@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
+import { adminFixtureHost } from "./preview.mjs";
 
 export async function checkAdminOrigin(browser, previewUrl, session, secure) {
-  const origin = `${secure ? "https" : "http"}://admin.ana.invalid`;
+  const origin = `${secure ? "https" : "http"}://${adminFixtureHost}`;
   const cookieName = secure ? "__Host-admin-ana-server-session" : "admin-http-ana-server-session";
   const cookie = `${cookieName}=${"B".repeat(43)}`;
   const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`;

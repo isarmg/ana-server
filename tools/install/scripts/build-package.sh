@@ -38,7 +38,6 @@ stage=pathlib.Path(sys.argv[2]);identity=package.loads(pathlib.Path(sys.argv[3])
 source=pathlib.Path(sys.argv[4]);metadata=pathlib.Path(os.environ['ANA_SERVER_FRONTEND_METADATA_FILE'])
 frontend_receipt.generate(source,stage,metadata,'bin/'+identity['product'])
 dependency_boms=[stage/'share/server-sbom.cdx.json',stage/'share/setup-sbom.cdx.json']
-if (stage/'share/wasm-sbom.cdx.json').exists():dependency_boms.append(stage/'share/wasm-sbom.cdx.json')
 release_sbom.finalize(stage,dependency_boms,
                      stage/'share/external-components.json',identity['product'],identity['version'],
                      identity['source_revision'],identity['target'],build_input_root=source)

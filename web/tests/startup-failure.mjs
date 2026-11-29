@@ -1,19 +1,105 @@
-import { chromium, firefox } from "@playwright/test";
-import { preview } from "../../tools/web-build/test-preview.mjs";
-import { verifyStartupFailures, verifyStartupTimeout } from "../xcss-web/vendor/xcss-web/tests/startup-failures.mjs";
+import assert from "node:assert/strict";
+import { chromium, firefox, expect } from "@playwright/test";
+import { previewAdmin } from "./preview.mjs";
 
-const server = await preview({ preview: { host: "127.0.0.1", port: 0, strictPort: true } });
+const font = /\.woff2(?:\?|$)/u;
+const application = /\/assets\/App-[^/]+\.js(?:\?|$)/u;
+
+async function testPage(context) {
+  const page = await context.newPage();
+  await page.route("**/api/**", route => route.fulfill({
+    status: 401,
+    contentType: "application/problem+json",
+    body: JSON.stringify({ status: 401, code: "auth.required" }),
+  }));
+  await page.clock.install();
+  return page;
+}
+
+async function checkStartupFailure(browser, url, name, pattern, response) {
+  const context = await browser.newContext({ locale: "en-US" });
+  try {
+    const page = await testPage(context);
+    let documents = 0;
+    let blocked = 0;
+    page.on("request", request => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+    });
+    const reject = route => {
+      blocked++;
+      return route.fulfill(response);
+    };
+    await page.route(pattern, reject);
+    await page.goto(url, { waitUntil: "commit" });
+    const html = page.locator("html");
+    const panel = page.locator("#xcss-startup-error");
+    const signIn = page.getByRole("button", { name: "Sign in", exact: true });
+    await expect(panel).toBeVisible({ timeout: 30_000 });
+    await expect(panel).toHaveAttribute("role", "alert");
+    await expect(panel).toBeFocused();
+    await expect(html).toHaveAttribute("data-xcss-startup", "failed");
+    await expect(html).toHaveAttribute("data-xcss-fonts", "failed");
+    await expect(signIn).toHaveCount(0);
+    assert.ok(blocked > 0, `The ${name} fixture reached a real resource request`);
+
+    const failedRequests = blocked;
+    await page.clock.runFor(120_000);
+    assert.equal(blocked, failedRequests, "No automatic asset retry after a startup failure");
+    assert.equal(documents, 1, "No automatic reload after a startup failure");
+    await expect(panel).toHaveCount(1);
+    await page.unroute(pattern, reject);
+    const reload = panel.getByRole("button", { name: "Reload page", exact: true });
+    await reload.focus();
+    await reload.press("Enter");
+    await expect(signIn).toBeVisible({ timeout: 30_000 });
+    await expect(html).toHaveAttribute("data-xcss-startup", "ready");
+    await expect(html).toHaveAttribute("data-xcss-fonts", "ready");
+    await expect(panel).toHaveCount(0);
+    assert.equal(documents, 2, "One keyboard activation reloads the page once");
+    console.log(`${browser.browserType().name()}: ${name} failure visible, no automatic retries, keyboard reload recovered`);
+  } finally { await context.close(); }
+}
+
+async function checkStartupTimeout(browser, url) {
+  const context = await browser.newContext({ locale: "en-US" });
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  try {
+    const page = await testPage(context);
+    await page.route(font, async route => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(url, { waitUntil: "commit" });
+    const html = page.locator("html");
+    await expect(html).toHaveAttribute("data-xcss-startup", "pending", { timeout: 30_000 });
+    await page.clock.runFor(30_001);
+    const panel = page.locator("#xcss-startup-error");
+    await expect(panel).toBeVisible();
+    await expect(panel).toHaveAttribute("data-stage", "timeout");
+    release();
+    await page.evaluate(() => document.fonts.ready);
+    await page.clock.runFor(1_000);
+    await expect(html).toHaveAttribute("data-xcss-startup", "failed");
+    await expect(html).toHaveAttribute("data-xcss-fonts", "failed");
+    await expect(panel).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
+    console.log(`${browser.browserType().name()}: bounded font wait, late completion preserves the visible failure`);
+  } finally { release(); await context.close(); }
+}
+
+const unavailable = { status: 503, contentType: "text/plain", body: "resource unavailable fixture" };
+const invalidModule = { status: 200, contentType: "text/javascript", body: "export const =" };
+const server = await previewAdmin();
+const url = new URL("/admin/?lang=en", server.origin).href;
 try {
   for (const engine of [chromium, firefox]) {
     const browser = await engine.launch();
     try {
-      const url = new URL("admin/?lang=en", server.resolvedUrls.local[0]).href;
-      const prepare = page => page.route("**/api/**", route => route.fulfill({
-        status: 401, contentType: "application/problem+json",
-        body: JSON.stringify({ status: 401, code: "auth.required" }),
-      }));
-      await verifyStartupFailures(browser, url, prepare);
-      await verifyStartupTimeout(browser, url, prepare);
+      await checkStartupFailure(browser, url, "font", font, unavailable);
+      await checkStartupFailure(browser, url, "application module", application, unavailable);
+      await checkStartupFailure(browser, url, "invalid application module", application, invalidModule);
+      await checkStartupTimeout(browser, url);
     } finally { await browser.close(); }
   }
 } finally { await server.close(); }

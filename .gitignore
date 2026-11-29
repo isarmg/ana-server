@@ -1,5 +1,4 @@
 /target/
-/.cargo-vendor-*/
 /.env
 /data/
 /server-data/
@@ -23,9 +22,3 @@
 DerivedData/
 __pycache__/
 *.py[cod]
-
-# Generated xcss-web/WASM browser artifacts
-/web/pkg/
-/web/xcss-web/target/
-
-/tools/web-build/target/

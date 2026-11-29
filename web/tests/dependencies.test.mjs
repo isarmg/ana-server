@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
 import manifest from "../package.json" with { type: "json" };
 import lock from "../package-lock.json" with { type: "json" };
 
@@ -8,23 +6,20 @@ assert.equal(lock.name, manifest.name);
 assert.equal(lock.version, manifest.version);
 assert.equal(lock.packages[""].name, manifest.name);
 assert.equal(lock.packages[""].version, manifest.version);
-assert.deepEqual(lock.packages[""].devDependencies, manifest.devDependencies);
-for (const section of ["dependencies", "optionalDependencies", "peerDependencies"]) {
-  assert.deepEqual(manifest[section] ?? {}, {}, `Unexpected npm runtime ${section}`);
-  assert.deepEqual(lock.packages[""][section] ?? {}, {}, `Unexpected locked npm runtime ${section}`);
+for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+  assert.deepEqual(lock.packages[""][section] ?? {}, manifest[section] ?? {}, `Lock differs in ${section}`);
 }
-const vendor = new URL("./vendor/", import.meta.url);
-const archives = new Set();
+
+for (const name of Object.keys(manifest.dependencies ?? {})) {
+  const dependency = lock.packages[`node_modules/${name}`];
+  assert.ok(dependency && !dependency.dev, `Runtime package is missing from the production graph: ${name}`);
+}
+
 for (const [path, dependency] of Object.entries(lock.packages)) {
   if (!path) continue;
-  assert.equal(dependency.dev, true, `Unexpected npm runtime package ${path}`);
-  const name = path.slice("node_modules/".length).replace(/^@/, "").replaceAll("/", "-");
-  const archive = `${name}-${dependency.version}.tgz`;
-  assert.match(archive, /^[a-zA-Z0-9_.-]+\.tgz$/);
-  assert.equal(dependency.resolved, `file:tests/vendor/${archive}`);
-  const content = readFileSync(new URL(archive, vendor));
-  const integrity = `sha512-${createHash("sha512").update(content).digest("base64")}`;
-  assert.equal(integrity, dependency.integrity, `Invalid vendored npm archive ${archive}`);
-  archives.add(archive);
+  const source = new URL(dependency.resolved);
+  assert.equal(source.origin, "https://registry.npmjs.org", `Unexpected package registry for ${path}`);
+  assert.equal(source.username + source.password + source.search + source.hash, "", `Non-canonical source for ${path}`);
+  assert.match(source.pathname, /\.tgz$/u, `Missing published archive for ${path}`);
+  assert.match(dependency.integrity ?? "", /^sha512-[A-Za-z0-9+/]{86}==$/u, `Missing npm archive integrity for ${path}`);
 }
-assert.deepEqual(new Set(readdirSync(vendor).filter(name => name.endsWith(".tgz"))), archives);

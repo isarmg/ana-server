@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 import tomllib
@@ -173,15 +172,18 @@ def build(args):
                 if path.is_absolute() or '..' in path.parts or not (member.isdir() or member.isfile()):
                     raise ValueError('immutable product source contains unsupported paths or links')
             tar.extractall(snapshot,filter='data')
-        helper=snapshot/'tools/install'
+        helper=private/'helper';helper.mkdir()
+        for name in ('Cargo.toml','Cargo.lock','rust-toolchain.toml'):shutil.copyfile(ROOT/name,helper/name)
+        shutil.copytree(ROOT/'src',helper/'src')
+        shutil.copytree(ROOT/'foundation',helper/'foundation',ignore=shutil.ignore_patterns('target'))
         product_path=snapshot/'crates/server'
-        vendor=snapshot/'vendor'
+        (helper/'scripts').mkdir()
+        shutil.copyfile(ROOT/'scripts/install-contract.schema.json',helper/'scripts/install-contract.schema.json')
         environment=build_environment()
         target=Path(environment.get('CARGO_TARGET_DIR',str(source/'target'))).absolute()
         environment['CARGO_TARGET_DIR']=str(target)
-        subprocess.run([sys.executable,'-I','-B',str(snapshot/'tools/sync_vendor.py'),'--check'],
-                       cwd=snapshot,env=environment,stdin=subprocess.DEVNULL,check=True)
         sbom.tools(environment)
+        sbom.vendor(helper,environment)
         isolated_cargo=private/'cargo-home';isolated_cargo.mkdir(mode=0o700)
         environment['CARGO_HOME']=str(isolated_cargo)
         environment['CARGO_NET_OFFLINE']='true'
@@ -192,17 +194,16 @@ def build(args):
         (args.stage/'share').mkdir(parents=True,exist_ok=True)
         shutil.copyfile(helper/'Cargo.lock',args.stage/'share/setup-Cargo.lock')
         local_sources=[(helper,revision)]
-        sbom.inventory(helper,helper/'Cargo.toml','ana-server-installer',None,environment,
-                       args.stage,'setup',local_sources,vendor=vendor)
-        sbom.inventory(snapshot,product_path/'Cargo.toml',args.product,None,environment,
-                       args.stage,'server',[(snapshot,revision)],vendor=vendor)
+        sbom.inventory(helper,helper/'Cargo.toml','ana-server-installer',None,environment,args.stage,'setup',local_sources)
+        product_environment=build_environment()
+        sbom.vendor(snapshot,product_environment)
+        product_environment['CARGO_HOME']=str(isolated_cargo)
+        product_environment['CARGO_NET_OFFLINE']='true'
+        sbom.inventory(snapshot,product_path/'Cargo.toml',args.product,None,product_environment,args.stage,'server',[(snapshot,revision)])
         for manifest in (helper/'Cargo.lock',snapshot/'Cargo.lock'):
             subprocess.run(['cargo','audit','--deny','yanked','--file',str(manifest)],cwd=ROOT,check=True,env=build_environment())
         ensure_external_receipt(args.stage)
-        native=[
-            sqlite_receipt.record(helper,args.stage,'setup','libexec/setup',vendor=vendor),
-            sqlite_receipt.record(snapshot,args.stage,'server',f'bin/{args.product}',vendor=vendor),
-        ]
+        native=[sqlite_receipt.record(helper,args.stage,'setup','libexec/setup'),sqlite_receipt.record(snapshot,args.stage,'server',f'bin/{args.product}')]
         sqlite_receipt.merge(args.stage,native,[(args.stage/'share/setup-sbom.cdx.json','libexec/setup'),(args.stage/'share/server-sbom.cdx.json',f'bin/{args.product}')])
         licenses=args.stage/'share/licenses';licenses.mkdir(exist_ok=True)
         shutil.copyfile(ROOT/'LICENSE-APACHE',licenses/'ANA-SERVER-INSTALLER-LICENSE-APACHE')

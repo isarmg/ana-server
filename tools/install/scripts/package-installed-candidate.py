@@ -82,7 +82,8 @@ def binary_digest(binary):
 
 def validate_build(binary, materials, product, version, revision):
     for name in (f'{product}-identity.json', f'{product}-schema.json', f'{product}-state-contract.json',
-                 f'{product}-web-assets.json', 'contracts/install.json', 'frontend.json'):
+                 f'{product}-web-assets.json', f'{product}-build-identity.json',
+                 'contracts/install.json', 'frontend.json'):
         if name not in materials:
             raise ValueError('candidate is missing exact build metadata: ' + name)
     receipt = package.loads(package.bytes_regular(Path(str(binary) + '.web-build.json'), 16 * 1024 * 1024))
@@ -92,6 +93,15 @@ def validate_build(binary, materials, product, version, revision):
             or not isinstance(receipt.get('identity'), dict) or not isinstance(identity, dict)
             or any(receipt['identity'].get(key) != value or identity.get(key) != value for key, value in expected.items())):
         raise ValueError('candidate build and package identities differ from the source product/version/revision/target')
+    inventory = materials[f'{product}-web-assets.json']
+    build_identity = materials[f'{product}-build-identity.json']
+    if (receipt.get('inventory_sha256') != hashlib.sha256(inventory).hexdigest()
+            or receipt.get('identity_sha256') != hashlib.sha256(build_identity).hexdigest()
+            or receipt.get('frontend_sha256') != hashlib.sha256(materials['frontend.json']).hexdigest()
+            or receipt.get('inventory') != package.loads(inventory)
+            or receipt['identity'] != package.loads(build_identity)
+            or receipt['identity'].get('web_assets_sha256') != receipt['inventory_sha256']):
+        raise ValueError('candidate build receipt differs from its compiled Web metadata')
     digest = receipt.get('binary_sha256')
     if not isinstance(digest, str) or re.fullmatch('[0-9a-f]{64}', digest) is None:
         raise ValueError('candidate Server requires an exact build digest')

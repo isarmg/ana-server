@@ -913,7 +913,7 @@ pub(crate) async fn web_page(State(state): State<AppState>, request: Request) ->
 
 fn secure_page(response: &mut Response) {
     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-            "default-src 'self'; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+            "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     ));
 }
 
@@ -1038,32 +1038,34 @@ mod tests {
                 "font referenced by the actual index and CSS must be embedded: {path}"
             );
         }
+        let script = html
+            .split("src=\"")
+            .skip(1)
+            .filter_map(|attribute| attribute.split('"').next())
+            .find(|url| url.ends_with(".js"))
+            .expect("administrator entry script");
+        let script = script
+            .strip_prefix("/admin/")
+            .expect("same-origin script URL");
         assert!(
             crate::web_assets::ASSETS
                 .iter()
-                .any(|asset| asset.path.ends_with(".wasm")),
-            "management WebAssembly must be embedded"
+                .any(|asset| asset.path == script)
         );
         for asset in crate::web_assets::ASSETS {
             let path = asset.path;
             let bytes = asset.bytes;
-            if !path.ends_with(".woff2") && !path.ends_with(".txt") && !path.ends_with(".wasm") {
+            if !path.ends_with(".woff2") && !path.ends_with(".txt") {
                 continue;
             }
             if path.ends_with(".woff2") {
                 assert!(font_paths.contains(path));
                 assert!(bytes.starts_with(b"wOF2"));
-            } else if path.ends_with(".wasm") {
-                assert!(bytes.starts_with(b"\0asm"));
             } else {
                 let license = std::str::from_utf8(bytes).unwrap();
                 match path.rsplit('/').next().unwrap() {
                     "OFL.txt" | "NORMAL-LICENSE.txt" | "CJK-LICENSE.txt" => {
                         assert!(license.contains("SIL OPEN FONT LICENSE"));
-                    }
-                    "LICENSE-xcss-web-core-MIT.txt" | "LICENSE-xcss-web-macro-MIT.txt" => {
-                        assert!(license.contains("MIT License"));
-                        assert!(license.contains("Permission is hereby granted, free of charge"));
                     }
                     "LICENSE-xcss-Apache-2.0.txt" => {
                         assert!(license.contains("Apache License"));
@@ -1083,14 +1085,12 @@ mod tests {
         let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
             .to_str()
             .unwrap();
-        // Keep JavaScript evaluation and inline styles disabled while allowing
-        // the xcss-web WASM module and generated corner SVG Blob images.
         assert_eq!(
             policy.split(';').map(str::trim).collect::<Vec<_>>(),
             [
                 "default-src 'self'",
                 "style-src 'self'",
-                "script-src 'self' 'wasm-unsafe-eval'",
+                "script-src 'self'",
                 "connect-src 'self'",
                 "img-src 'self' data: blob:",
                 "font-src 'self'",

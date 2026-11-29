@@ -116,16 +116,10 @@ def main()->None:
         if not target.is_absolute():
             raise ValueError("CARGO_TARGET_DIR must be absolute")
         env=build_environment()
-        env.update({
-            "CARGO_TARGET_DIR":str(target),
-            "ANA_SERVER_BUILD_METADATA_DIR":str(metadata),
-            "ANA_SERVER_BUILD_TOOLS_DIR":str(installer),
-            "ANA_SERVER_FRONTEND_METADATA_FILE":str(metadata/"frontend.json"),
-        })
-        run(["cargo","+1.99.0","run","--quiet","--locked","--manifest-path",
-             str(source/"tools/web-build/Cargo.toml"),"--","server","--product-root",str(source),
-             "--config","ana-server-web-build.json","--mode","release","--source-revision",revision],
-            cwd=source,env=env)
+        env["CARGO_TARGET_DIR"]=str(target)
+        subprocess.run([sys.executable,"-I","-B",str(source/"scripts/build-server.py"),
+                        "--metadata",str(metadata),"--source-revision",revision],
+                       cwd=source,env=env,stdin=subprocess.DEVNULL,check=True)
         delivery=work/"delivery"
         run([sys.executable,"-I","-B",str(installer/"scripts/package-installed-candidate.py"),str(source),
              str(target/TARGET/"release"/PRODUCT),str(metadata),str(delivery)],cwd=source,env=env)

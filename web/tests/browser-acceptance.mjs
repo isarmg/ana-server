@@ -5,7 +5,7 @@ import { checkWebLanguage } from "./language.mjs";
 import assert from "node:assert/strict";
 import { chromium, firefox, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { preview } from '../../tools/web-build/test-preview.mjs';
+import { previewAdmin } from "./preview.mjs";
 
 const session = { authenticated: true, user_id: "A".repeat(43), username: "admin", role: "admin", csrf_token: "A".repeat(43) };
 async function assertLogControlsLayout(page) {
@@ -71,9 +71,8 @@ async function openAccountForm(page) {
   await page.getByLabel("密码（至少 12 字节）", { exact: true }).fill("a sample backup password");
 }
 
-const server = await preview({ preview: { host: "127.0.0.1", port: 0, strictPort: true } });
-const address = server.httpServer.address();
-assert.ok(address && typeof address === "object");
+const server = await previewAdmin();
+const adminUrl = new URL("/admin/", server.origin);
 try {
   for (const engine of [chromium, firefox]) {
     const browser = await engine.launch();
@@ -217,11 +216,8 @@ try {
         throw new Error(`Unexpected API request ${method} ${path}`);
       });
 
-      const wasmReady = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(".wasm") && response.status() === 200);
-      await page.goto(`http://127.0.0.1:${address.port}/admin/`);
-      await wasmReady;
-      await expect(page.locator("html")).toHaveAttribute("data-xcss-runtime", "xcss-web", { timeout: 30_000 });
-      await expect(page.getByRole("button", { name: "账号列表", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await page.goto(adminUrl.href);
+      await expect(page.getByRole("button", { name: "账号列表", exact: true })).toHaveAttribute("aria-pressed", "true", { timeout: 30_000 });
       const statistics = page.getByRole("table", { name: "账号统计" });
       await expect(page.locator("h2").filter({ hasText: /^(账号|账号列表|统计)$/ })).toHaveCount(0);
       await page.setViewportSize({ width: 1838, height: 900 });
@@ -385,15 +381,25 @@ try {
       const secondInstance = instance({id:"018f1f4b-7a5d-7b5f-8d31-000000000002", name:"备用设备"});
       createdAccount.instances.push(secondInstance);
       createdAccount.device_count = 2;
-      await page.goto(`http://127.0.0.1:${address.port}/admin/#details/${createdAccount.id}`);
+      await page.goto(new URL(`#details/${createdAccount.id}`, adminUrl).href);
       await page.getByRole("link", { name: "设备日志: 备用设备", exact: true }).click();
       await expect(page.getByText("设备：备用设备", {exact:true})).toBeVisible();
-      await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(0);
+      const scopedLogs = page.getByRole("table", { name: "备份日志记录", exact: true });
+      await expect(scopedLogs).toBeVisible();
+      await expect(scopedLogs.locator("tbody tr")).toHaveCount(0);
       await page.getByRole("button", {name:"日志", exact:true}).click();
       assert.equal(new URL(page.url()).hash, `#logs/${createdAccount.id}/${secondInstance.id}`);
+      const beforeInvalidScope = logQueries.length;
+      const userResolved = page.waitForResponse(response => response.status() === 200 &&
+        new URL(response.url()).pathname === `/api/v1/admin/users/${createdAccount.id}`);
+      await page.goto(new URL(`#logs/${createdAccount.id}/`, adminUrl).href);
+      await userResolved;
+      await expect(page.getByText("设备：未选择设备", { exact: true })).toBeVisible();
+      await expect(scopedLogs).toHaveCount(0);
+      assert.equal(logQueries.length, beforeInvalidScope, "An invalid device scope must not query logs");
       createdAccount.instances.pop();
       createdAccount.device_count = 1;
-      await page.goto(`http://127.0.0.1:${address.port}/admin/#details/018f1f4b-7a5d-7b5f-8d31-123456789abe`);
+      await page.goto(new URL("#details/018f1f4b-7a5d-7b5f-8d31-123456789abe", adminUrl).href);
       await expect(page.getByRole("button", { name: "详细信息", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(page.getByRole("form", { name: "编辑备份账号 新账号", exact: true })).toBeVisible();
       await page.getByRole("button", {name: "日志", exact:true}).click();
@@ -403,10 +409,10 @@ try {
       await expect(page.getByRole("table")).not.toContainText(instanceId);
       await page.getByRole("button", {name:"全部设备", exact:true}).click();
       await expect(page.getByText("设备：全部设备", {exact:true})).toBeVisible();
-      await page.goto(`http://127.0.0.1:${address.port}/admin/#details/018f1f4b-7a5d-7b5f-8d31-123456789abe`);
+      await page.goto(new URL("#details/018f1f4b-7a5d-7b5f-8d31-123456789abe", adminUrl).href);
       await expect(page.getByRole("button", {name:"详细信息", exact:true})).toBeEnabled();
       await checkWebLanguage(page, { routes: [["details/018f1f4b-7a5d-7b5f-8d31-123456789abe", "Details"], ["accounts", "Account list"], ["logs", "Logs"]], names: ["新账号", "新设备", "验收备份账户"] });
-      await page.goto(`http://127.0.0.1:${address.port}/admin/#details/018f1f4b-7a5d-7b5f-8d31-123456789abe`);
+      await page.goto(new URL("#details/018f1f4b-7a5d-7b5f-8d31-123456789abe", adminUrl).href);
       await page.getByRole("button", { name: "撤销设备", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
       await page.getByRole("button", { name: "删除设备", exact: true }).click();
@@ -470,8 +476,8 @@ try {
       console.log(`${engine.name()}: 125 same-name accounts and 225 same-time logs, bounded bidirectional pages, global statistics, independent details, lifecycle changes, response budget, language and WCAG passed`);
       await context.close();
       for (const secure of [false, true]) {
-        await checkAdminOrigin(browser, server.resolvedUrls.local[0], session, secure);
+        await checkAdminOrigin(browser, server.origin, session, secure);
       }
     } finally { await browser.close(); }
   }
-} finally { await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve())); }
+} finally { await server.close(); }

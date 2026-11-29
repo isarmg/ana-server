@@ -7,18 +7,20 @@
     "node": ">=26.7.0 <27"
   },
   "scripts": {
-    "dev": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- serve --product-root .. --debug --bind 127.0.0.1:5173",
-    "typecheck": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- check --product-root ..",
-    "test:unit": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- test --product-root ..",
+    "dev": "vite --host 127.0.0.1",
     "check:dependencies": "node tests/dependencies.test.mjs",
-    "build": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- build --product-root ..",
+    "build": "vite build",
     "test:browser": "npm run build && node tests/browser-acceptance.mjs",
-    "build:server": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- server --product-root .. --config ana-server-web-build.json --mode development",
-    "preview": "cargo +1.99.0 run --quiet --locked --manifest-path ../tools/web-build/Cargo.toml -- preview --product-root .. --bind 127.0.0.1:4173",
+    "preview": "vite preview --host 127.0.0.1",
     "test:startup": "node tests/startup-failure.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.13.0",
-    "@playwright/test": "1.63.0"
+    "@playwright/test": "1.63.0",
+    "vite": "8.4.0"
   }
 }

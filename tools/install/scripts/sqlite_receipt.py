@@ -13,7 +13,7 @@ def sha(path):
     return sbom.digest(path)
 
 
-def record(source,stage,label,target=None,*,vendor,files=None,inventory_relative="share"):
+def record(source,stage,label,target=None,*,files=None,inventory_relative="share"):
     source=Path(source).resolve(strict=True);stage=Path(stage).resolve(strict=True)
     sbom.relative(inventory_relative)
     if not re.fullmatch("[a-zA-Z0-9_-]+",label):raise ValueError("SQLite inventory label is invalid")
@@ -37,8 +37,8 @@ def record(source,stage,label,target=None,*,vendor,files=None,inventory_relative
     packages=[item for item in lock['package'] if item['name']=='libsqlite3-sys' and item['version']==selected['version'] and item.get('source')==selected['source']]
     if len(packages)!=1 or not re.fullmatch('[0-9a-f]{64}',packages[0].get('checksum','')):
         raise ValueError('SQLite wrapper archive is not checksum-bound')
-    origin=sbom.physical_directory(Path(selected['manifest_path']).parent)
-    if not origin.is_relative_to(sbom.physical_directory(vendor)):
+    origin=Path(selected['manifest_path']).parent
+    if not origin.is_relative_to(source/'ana-vendor'):
         raise ValueError('SQLite receipt requires the actual private vendored build source')
     checksums=package.loads(bounded(origin/'.cargo-checksum.json',1024*1024))
     if checksums['package']!=packages[0]['checksum']:

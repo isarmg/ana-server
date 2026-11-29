@@ -29,9 +29,6 @@ jobs:
         with:
           toolchain: 1.99.0
           components: rustfmt,clippy
-          targets: wasm32-unknown-unknown
-      - name: Verify vendored Cargo sources
-        run: python3 tools/sync_vendor.py --check
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .node-version
@@ -56,26 +53,15 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             target
-          key: ana-server-source-rust-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-x86_64-unknown-linux-gnu-${{ steps.source_environment.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'VENDOR.sha256', 'tools/web-build/Cargo.lock', 'tools/web-build/src/**', 'web/rust-web.toml', 'web/vendor/**', 'web/xcss-web/vendor/**', 'web/xcss-web/Cargo.lock', '**/Cargo.toml', '**/build.rs', '.cargo/**', 'rust-toolchain.toml', 'tools/install/Cargo.lock', 'web/package-lock.json', 'ana-server-web-build.json', '.github/workflows/ci.yml') }}
+          key: ana-server-source-rust-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.source_environment.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'tools/install/Cargo.lock', '**/Cargo.toml', '**/build.rs', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
       - name: Recompile first-party checks from the current checkout
         run: |
           cargo clean --package ana-server --package ana-protocol
           cargo clean --package ana-server --package ana-protocol --target x86_64-unknown-linux-gnu
-      - run: npm ci --prefix web --offline --ignore-scripts --no-audit
-      - name: Verify browser test dependencies
+      - run: npm ci --prefix web --ignore-scripts --no-audit
+      - name: Verify locked Web dependencies
         run: npm run check:dependencies --prefix web
-      - name: Install pinned wasm-bindgen CLI
-        working-directory: ${{ runner.temp }}
-        run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
-      - run: cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config ana-server-web-build.json --mode development --web-only
-      - name: Validate browser Rust source and contracts
-        run: |
-          cargo +1.99.0 fmt --manifest-path tools/web-build/Cargo.toml -- --check
-          cargo +1.99.0 clippy --manifest-path tools/web-build/Cargo.toml --locked --all-targets -- -D warnings
-          cargo +1.99.0 fmt --manifest-path web/xcss-web/Cargo.toml -- --check
-          cargo +1.99.0 clippy --manifest-path web/xcss-web/Cargo.toml --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
-          cargo +1.99.0 test --manifest-path web/xcss-web/Cargo.toml --locked
-          cargo +1.99.0 test --locked --manifest-path tools/web-build/Cargo.toml
+      - run: npm run build --prefix web
       - name: Install browser acceptance engines
         working-directory: web
         run: npx playwright install --with-deps chromium firefox
@@ -121,9 +107,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install exact Rust toolchain
-        run: rustup toolchain install 1.99.0 --profile minimal --target wasm32-unknown-unknown
-      - name: Verify vendored Cargo sources
-        run: python3 tools/sync_vendor.py --check
+        run: rustup toolchain install 1.99.0 --profile minimal
       - name: Install exact Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -153,7 +137,7 @@ jobs:
             ~/.cargo/registry/index
             target
           # No fallback keys. Only a successful main push saves this cache.
-          key: ana-server-installed-release-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-${{ env.SERVER_TARGET }}-${{ steps.release_environment.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'VENDOR.sha256', 'tools/web-build/Cargo.lock', 'tools/web-build/src/**', 'web/rust-web.toml', 'web/vendor/**', 'web/xcss-web/vendor/**', 'web/xcss-web/Cargo.lock', '**/Cargo.toml', '**/build.rs', '.cargo/**', 'rust-toolchain.toml', 'tools/install/Cargo.lock', 'web/package-lock.json', 'ana-server-web-build.json', '.github/workflows/ci.yml') }}
+          key: ana-server-installed-release-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.SERVER_TARGET }}-${{ steps.release_environment.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'tools/install/Cargo.lock', '**/Cargo.toml', '**/build.rs', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
       - name: Discard cached first-party candidate products
         run: |
           cargo clean --package ana-server --release --target "$SERVER_TARGET"
@@ -188,17 +172,9 @@ jobs:
         with:
           path: ${{ runner.temp }}/install-inventory-tools
           key: ${{ steps.inventory_cache.outputs.cache-primary-key }}
-      - name: Install pinned wasm-bindgen CLI
-        working-directory: ${{ runner.temp }}
-        run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
       - name: Build the source-bound release Server once
         id: release_binary
-        env:
-          ANA_SERVER_BUILD_TOOLS_DIR: ${{ github.workspace }}/tools/install
-          ANA_SERVER_BUILD_METADATA_DIR: ${{ runner.temp }}/install-metadata
-          ANA_SERVER_FRONTEND_METADATA_FILE: ${{ runner.temp }}/install-metadata/frontend.json
-          ANA_SERVER_SOURCE_REVISION: ${{ github.sha }}
-        run: cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config ana-server-web-build.json --mode release --source-revision "$GITHUB_SHA"
+        run: python3 -I -B scripts/build-server.py --metadata "$RUNNER_TEMP/install-metadata" --source-revision "$GITHUB_SHA"
       - name: Save successfully compiled release dependencies
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release_cache.outputs.cache-hit != 'true' && steps.release_binary.outcome == 'success' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4

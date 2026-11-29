@@ -6,15 +6,15 @@
 
 根 `Cargo.toml` 是多包 workspace；所有依赖版本与 Rust lint 在根声明。`crates/server/` 保存 Server 源码、构建入口和业务测试；`crates/protocol/` 保存 `ana-protocol` 唯一业务协议源码。内部包继承 workspace 依赖和 `unsafe_code = "forbid"`，不各自维护公共版本。
 
-`web/` 保存管理界面；`config/` 保存示例；`schema/` 保存当前 DDL 和生成定义；`scripts/` 保存构建、检查与打包；主机安装和服务模板位于 `tools/install/`；`docs/` 保存设计、任务说明和发行记录。Server workspace 使用根 `Cargo.lock`；浏览器 crate 与 Rust Web 构建器分别维护 `web/xcss-web/Cargo.lock` 和 `tools/web-build/Cargo.lock`。同类目录保持相同职责，不按产品名或语言重新命名；目录迁移必须同时校验包含路径、CI 与实际归档来源。
+`web/` 保存 React 管理界面。`config/` 保存配置示例，`schema/` 保存当前 DDL 和生成定义，`scripts/` 保存构建、检查与打包入口。主机安装和服务模板位于 `tools/install/`。服务端、安装工具和 Web 分别维护根 `Cargo.lock`、`tools/install/Cargo.lock` 和 `web/package-lock.json`。
 
 ## 模块与定义来源
 
-管理 Web 的 Rust 实现在 `web/xcss-web/src/lib.rs`：`Overview` 维护有界实例页及服务器全局统计，`Details`/`UserDetails` 维护按 ID 读取的单实例编辑与授权，`Logs` 维护日期和实例作用域。`common.rs` 提供 `Pagination`、`PageNav`、日期控件与有界请求，`contracts.rs` 和 `models.rs` 校验响应并绑定查询身份；`Application` 组合导航和当前视图。
+管理后台在 `web/src/`。`Overview` 维护实例分页和全局统计，`UserDetails` 按 ID 读取和编辑实例数据，`Logs` 按日期及实例读取日志，`models.js` 校验管理 API 响应。Axum 使用 Vite 生成的 `web/dist` 作为内嵌资源。
 
 领域按 config / lifecycle / administration / media / upload / storage 划分。`routes.rs` 与 `admin.rs` 执行入口授权，`library.rs` 管理媒体语义，`upload_commit.rs` 管理持久提交与恢复，`storage.rs` / `rooted_fs.rs` 管理实际文件边界，`database.rs` 管理当前 Schema。 `main.rs` 仅解析 ROOT 并进入运行；`config_definition.rs`、`installation_definition.rs` 和构建导出的契约材料定义当前配置、DDL、凭据与资源；初始化、只读维护和密码重置由包内的独立 setup 辅助程序实施。
 
-软件身份来自 Cargo，发行配置须与其一致；业务协议来自 `crates/protocol/`，当前 DDL 来自 `schema/`。数据库修订和指纹由 `crates/server/src/database_definition.rs` 定义。Rust 基础库、Web 依赖和构建器均使用仓库内源码，来源发布材料保留原始导入记录。
+软件身份来自 Cargo，发行配置须与其一致；业务协议来自 `crates/protocol/`，当前 DDL 来自 `schema/`。数据库修订和指纹由 `crates/server/src/database_definition.rs` 定义。XCSS 基础库、样式、字体和许可证随源码维护。Cargo 和 npm 依据锁文件下载第三方包。
 
 ## 运行与安全边界
 

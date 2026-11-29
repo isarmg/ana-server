@@ -52,7 +52,7 @@ class PackageBoundaryTests(unittest.TestCase):
             self.assertNotEqual((copied.stat().st_dev,copied.stat().st_ino),
                                 (original.stat().st_dev,original.stat().st_ino))
             self.assertEqual(copied.stat().st_nlink,1)
-            self.assertEqual((private/"build").stat().st_mode&0o777,0o755)
+            self.assertTrue((private/"build").stat().st_mode & 0o100)
             distribution=private/"web/dist";distribution.mkdir()
             (distribution/"index.html").write_text("Owned rendered output\n")
             self.assertEqual(distribution.relative_to(private/"web").as_posix(),"dist")
@@ -168,19 +168,29 @@ class PackageBoundaryTests(unittest.TestCase):
             binary.write_bytes(reviewed)
             product, version, revision = candidate.PRODUCT, "1.0.1", "a" * 40
             identity = {"product": product, "version": version, "source_revision": revision, "target": candidate.TARGET}
+            inventory = b'{"format":"web-assets-v1","files":[]}'
+            inventory_hash = hashlib.sha256(inventory).hexdigest()
+            build_identity = {**identity, "format": "ana-server-build-v1", "web_assets_sha256": inventory_hash}
+            build_identity_bytes = json.dumps(build_identity).encode()
             receipt = {"format": "ana-server-web-build-receipt-v1",
                        "binary_sha256": hashlib.sha256(reviewed).hexdigest(),
-                       "identity": identity.copy()}
+                       "identity": build_identity.copy(), "inventory": json.loads(inventory),
+                       "inventory_sha256": inventory_hash,
+                       "identity_sha256": hashlib.sha256(build_identity_bytes).hexdigest(),
+                       "frontend_sha256": hashlib.sha256(b"{}").hexdigest()}
             path = Path(str(binary) + ".web-build.json")
             path.write_text(json.dumps(receipt))
             materials = {name: b"{}" for name in (
                 f"{product}-schema.json", f"{product}-state-contract.json",
-                f"{product}-web-assets.json", "contracts/install.json", "frontend.json",
+                "contracts/install.json", "frontend.json",
             )}
             materials[f"{product}-identity.json"] = json.dumps(identity).encode()
+            materials[f"{product}-build-identity.json"] = build_identity_bytes
+            materials[f"{product}-web-assets.json"] = inventory
             digest, _ = candidate.validate_build(binary, materials, product, version, revision)
             candidate.stage_server(binary, staged, digest)
             self.assertEqual(staged.read_bytes(), reviewed)
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o755)
             with self.assertRaises(FileExistsError):
                 candidate.stage_server(binary, staged, digest)
             self.assertEqual(staged.read_bytes(), reviewed)
@@ -195,6 +205,10 @@ class PackageBoundaryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "identities differ"):
                     candidate.validate_build(binary, materials, product, version, revision)
                 receipt["identity"][field] = identity[field]
+            path.write_text(json.dumps(receipt))
+            materials["frontend.json"] = b'{"replacement":true}'
+            with self.assertRaisesRegex(ValueError, "Web metadata"):
+                candidate.validate_build(binary, materials, product, version, revision)
 
     def test_bundled_installer_requires_the_reviewed_checkout(self):
         with tempfile.TemporaryDirectory() as temporary:

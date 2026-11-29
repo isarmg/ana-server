@@ -1,5 +1,0 @@
-[source.crates-io]
-replace-with = "repository-vendor"
-
-[source.repository-vendor]
-directory = "vendor"
