@@ -101,11 +101,9 @@ pub async fn content(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let object = load_object(&state, auth.account_id, id).await?;
-    let mut file = state
+    let (file, size) = state
         .storage
-        .open_blob(&object.account_path, &object.storage_path)
-        .await?;
-    let size = file.metadata().await?.len();
+        .open_blob(&object.account_path, &object.storage_path)?;
     if u64::try_from(object.stored_size).ok() != Some(size) {
         return Err(AppError::conflict("stored resource size mismatch"));
     }
@@ -139,6 +137,7 @@ pub async fn content(
             }
             value => {
                 let (start, length) = value.and_then(Result::ok).unwrap_or((0, size));
+                let mut file = tokio::fs::File::from_std(file);
                 file.seek(std::io::SeekFrom::Start(start)).await?;
                 let mut r = Body::from_stream(ReaderStream::new(file.take(length))).into_response();
                 if value.is_some() {
@@ -241,12 +240,9 @@ pub async fn preview(
         let bytes = if let Some(bytes) = cached {
             bytes
         } else {
-            let file = state
+            let (file, _) = state
                 .storage
-                .open_blob(&object.account_path, &object.storage_path)
-                .await?
-                .into_std()
-                .await;
+                .open_blob(&object.account_path, &object.storage_path)?;
             let bytes = run_preview_worker(permit, move || -> Result<Bytes, String> {
                 use image::ImageDecoder;
                 let mut reader = image::ImageReader::new(std::io::BufReader::new(file))

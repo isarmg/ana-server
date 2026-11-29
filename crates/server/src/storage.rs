@@ -495,13 +495,13 @@ impl LocalStorage {
         Ok(stages)
     }
 
-    pub async fn open_blob(
+    pub(crate) fn open_blob(
         &self,
         configured_account_path: &str,
         storage_path: &str,
-    ) -> Result<fs::File, AppError> {
+    ) -> Result<(std::fs::File, u64), AppError> {
         let key = scoped_blob_key(configured_account_path, storage_path)?;
-        Ok(self.files.open_read(key.as_path())?)
+        Ok(self.files.open_read_std(key.as_path())?)
     }
 
     pub async fn remove_blob(
@@ -1110,7 +1110,6 @@ mod tests {
         ] {
             let open_error = storage
                 .open_blob("blobs/account-a", invalid_object)
-                .await
                 .expect_err("reject invalid object key on open");
             assert_eq!(open_error.status, StatusCode::BAD_REQUEST);
             let remove_error = storage
@@ -1153,7 +1152,6 @@ mod tests {
         assert!(
             storage
                 .open_blob("blobs/account-a", "blobs/account-a/direct-link")
-                .await
                 .is_err(),
             "direct blob symlink was opened"
         );
@@ -1183,7 +1181,6 @@ mod tests {
         assert!(
             storage
                 .open_blob("blobs/account-a", "blobs/account-a/secret.bin")
-                .await
                 .is_err(),
             "symlink swap escaped DATA_DIR"
         );
@@ -1246,7 +1243,6 @@ mod tests {
         assert!(
             storage
                 .open_blob("blobs/account", "blobs/account-other/blob.bin")
-                .await
                 .is_err(),
             "cross-account read must fail"
         );
@@ -1294,12 +1290,13 @@ mod tests {
         assert!(!Path::new(&object_key).is_absolute());
         assert_eq!(stored_size, content.len() as u64);
 
-        let mut blob = storage
+        let (blob, size) = storage
             .open_blob(account_path, &object_key)
-            .await
             .expect("open rooted blob");
+        assert_eq!(size, stored_size);
         let mut restored = Vec::new();
-        blob.read_to_end(&mut restored)
+        fs::File::from_std(blob)
+            .read_to_end(&mut restored)
             .await
             .expect("read rooted blob");
         assert_eq!(restored, content);
@@ -1308,7 +1305,7 @@ mod tests {
             .await
             .expect("remove rooted blob");
         assert!(
-            storage.open_blob(account_path, &object_key).await.is_err(),
+            storage.open_blob(account_path, &object_key).is_err(),
             "removed blob remained readable"
         );
     }

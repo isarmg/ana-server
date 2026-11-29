@@ -5,7 +5,7 @@ mod platform {
     use rustix::{
         fd::OwnedFd,
         fs::{
-            AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, ResolveFlags, flock, fstat,
+            AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, ResolveFlags, Stat, flock, fstat,
             fsync, linkat, mkdirat, open, openat2, statat, unlinkat,
         },
         io::{Errno, dup},
@@ -120,10 +120,11 @@ mod platform {
         }
 
         pub(crate) fn open_read(&self, path: &Path) -> std::io::Result<tokio::fs::File> {
-            self.open_read_std(path).map(tokio::fs::File::from_std)
+            let (file, _) = self.open_read_std(path)?;
+            Ok(tokio::fs::File::from_std(file))
         }
 
-        pub(crate) fn open_read_std(&self, path: &Path) -> std::io::Result<File> {
+        pub(crate) fn open_read_std(&self, path: &Path) -> std::io::Result<(File, u64)> {
             validate_relative(path)?;
             self.run_before_operation_hook();
             let fd = openat2(
@@ -134,8 +135,11 @@ mod platform {
                 self.inner.resolve,
             )
             .map_err(std::io::Error::from)?;
-            require_regular(&fd)?;
-            Ok(File::from(fd))
+            let stat = require_regular(&fd)?;
+            let size = u64::try_from(stat.st_size).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "negative file size")
+            })?;
+            Ok((File::from(fd), size))
         }
 
         pub(crate) fn open_lock_file(&self, path: &Path) -> std::io::Result<File> {
@@ -429,12 +433,12 @@ mod platform {
         Ok(())
     }
 
-    fn require_regular(fd: &OwnedFd) -> std::io::Result<()> {
+    fn require_regular(fd: &OwnedFd) -> std::io::Result<Stat> {
         let metadata = fstat(fd).map_err(std::io::Error::from)?;
         if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile {
             return Err(unsafe_entry("object is not a regular file"));
         }
-        Ok(())
+        Ok(metadata)
     }
 
     fn invalid_path(message: &'static str) -> std::io::Error {
@@ -478,7 +482,7 @@ mod platform {
             Err(unsupported())
         }
 
-        pub(crate) fn open_read_std(&self, _path: &Path) -> std::io::Result<std::fs::File> {
+        pub(crate) fn open_read_std(&self, _path: &Path) -> std::io::Result<(std::fs::File, u64)> {
             Err(unsupported())
         }
 

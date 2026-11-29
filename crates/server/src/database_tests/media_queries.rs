@@ -1,6 +1,93 @@
 use super::*;
 
 #[tokio::test]
+async fn timeline_paginates_account_scoped_live_and_trashed_assets_at_equal_dates() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, device) = seed_account(&pool, "blobs/timeline-cursor", "timeline-cursor").await;
+    let (foreign_account, foreign_device) =
+        seed_account(&pool, "blobs/timeline-foreign", "timeline-foreign").await;
+    let token = "timeline-cursor-token";
+    sqlx::query("UPDATE devices SET token_hash=? WHERE id=?")
+        .bind(sha2::Sha256::digest(token.as_bytes()).to_vec())
+        .bind(device)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut transaction = pool.begin().await.unwrap();
+    for owner in [account, foreign_account] {
+        sqlx::query(
+            "INSERT INTO blobs(id,account_id,plaintext_size,stored_size,storage_path,part_manifest,content_blake3,storage_encoding,created_at) \
+             VALUES(?1,?1,1,1,'test-object','[]',?2,'plain-v1',datetime('now'))",
+        )
+        .bind(owner)
+        .bind(blake3::hash(b"one fixture resource").to_hex().to_string())
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    }
+    let deleted = Some("2025-01-01 00:00:00");
+    for (owner, source_device, id, time, deleted_at) in [
+        (account, device, 1, 2000, None),
+        (account, device, 2, 2000, None),
+        (account, device, 3, 1000, None),
+        (account, device, 4, 2000, deleted),
+        (account, device, 5, 2000, deleted),
+        (account, device, 6, 1000, deleted),
+        (account, device, 7, 2000, None), // A pending asset has no resources yet.
+        (foreign_account, foreign_device, 8, 2000, None),
+        (foreign_account, foreign_device, 9, 2000, deleted),
+    ] {
+        let asset = Uuid::from_u128(id);
+        sqlx::query(
+            "INSERT INTO assets(id,account_id,device_id,source_asset_id,media_kind,source_created_at_ms,deleted_at,created_at,updated_at) \
+             VALUES(?,?,?,?,'photo',?,?,datetime('now'),datetime('now'))",
+        )
+        .bind(asset)
+        .bind(owner)
+        .bind(source_device)
+        .bind(asset.to_string())
+        .bind(time)
+        .bind(deleted_at)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        if id != 7 {
+            sqlx::query(
+                "INSERT INTO resources(id,asset_id,blob_id,source_resource_id,role,filename,mime_type,created_at) \
+                 VALUES(?1,?1,?2,'source','primary','test.jpg','image/jpeg',datetime('now'))",
+            )
+            .bind(asset)
+            .bind(owner)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        }
+    }
+    transaction.commit().await.unwrap();
+
+    let app = test_router(state.clone()).await;
+    for (trashed, expected_pages) in [(false, [2, 1, 3]), (true, [5, 4, 6])] {
+        let base = format!("/v1/timeline?limit=1&trashed={trashed}");
+        let mut path = base.clone();
+        for (index, expected) in expected_pages.into_iter().enumerate() {
+            let page = get_json(&app, &path, token).await;
+            let items = page["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["asset_id"], Uuid::from_u128(expected).to_string());
+            if index + 1 == expected_pages.len() {
+                assert!(page["next_cursor"].is_null());
+            } else {
+                path = format!("{base}&cursor={}", page["next_cursor"].as_str().unwrap());
+            }
+        }
+    }
+    drop(app);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
 async fn repeat_backup_does_not_resurrect_trashed_media() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
@@ -841,4 +928,26 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
             .as_ref(),
         bytes
     );
+
+    let blob_path: String = sqlx::query_scalar("SELECT storage_path FROM blobs WHERE id=?")
+        .bind(existing_blob)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    tokio::fs::write(workspace.data().join(blob_path), b"truncated")
+        .await
+        .unwrap();
+    for method in [Method::GET, Method::HEAD] {
+        send(
+            &app,
+            authorized_request(method.clone(), &path, "token-gallery", Body::empty()),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        let mut conditional = authorized_request(method, &path, "token-gallery", Body::empty());
+        conditional
+            .headers_mut()
+            .insert(header::IF_NONE_MATCH, etag.clone());
+        send(&app, conditional, StatusCode::CONFLICT).await;
+    }
 }
