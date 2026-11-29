@@ -151,11 +151,6 @@ const ENVIRONMENT: &[EnvMapping<'static>] = &[
         kind: EnvValueKind::String,
     },
     EnvMapping {
-        variable: "ANA_SERVER_ADMINISTRATOR_HTTP",
-        path: "/administrator_http",
-        kind: EnvValueKind::Boolean,
-    },
-    EnvMapping {
         variable: "ANA_SERVER_DEVELOPMENT",
         path: "/development",
         kind: EnvValueKind::Boolean,
@@ -361,28 +356,12 @@ mod unified_configuration_tests {
     }
 
     #[test]
-    fn legacy_administrator_http_still_loads_and_is_omitted_from_defaults() {
+    fn configuration_rejects_removed_administrator_http_field() {
         let defaults = Settings::default();
-        let file = br#"{"bind":"10.112.0.1:8080","administrator_http":false}"#;
-        let environment = xcss::config::read_environment(ENVIRONMENT, |name| {
-            (name == "ANA_SERVER_ADMINISTRATOR_HTTP").then(|| "true".into())
-        })
-        .unwrap();
-        let loaded = xcss::config::resolve_validated(
-            &defaults,
-            Some(file),
-            &environment,
-            &[],
-            validate_intrinsic,
-        )
-        .unwrap();
-        assert!(!loaded.value.development);
-        assert_eq!(loaded.value.bind, "10.112.0.1:8080".parse().unwrap());
-        let material = xcss::configuration_contract::generate::<Settings>().unwrap();
-        assert!(material["defaults"].get("administrator_http").is_none());
-        assert_eq!(
-            material["schema"]["properties"]["administrator_http"]["type"],
-            "boolean"
+        let file = br#"{"administrator_http":false}"#;
+        assert!(
+            xcss::config::resolve_validated(&defaults, Some(file), &[], &[], validate_intrinsic)
+                .is_err()
         );
     }
 }

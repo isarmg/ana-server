@@ -55,9 +55,9 @@ fn config_cases(defaults: &Value) -> Vec<Value> {
         ("unknown-log-level", "log_level", json!("invalid"), false),
         ("invalid-bind", "bind", json!("invalid"), false),
         (
-            "invalid-administrator-http",
+            "removed-administrator-http",
             "administrator_http",
-            json!("true"),
+            json!(false),
             false,
         ),
         ("data-required", "data_dir", Value::Null, false),
@@ -110,7 +110,6 @@ fn config_cases(defaults: &Value) -> Vec<Value> {
     let mut wireguard = defaults.clone();
     wireguard["bind"] = json!("10.112.0.1:8080");
     cases.push(json!({"name":"wireguard-administrator-http","value":wireguard,"valid":true}));
-    cases.push(json!({"name":"legacy-administrator-http","value":{"administrator_http":false},"valid":true}));
 
     for case in &cases {
         let mut value = defaults.clone();
