@@ -2,7 +2,7 @@
 """Exercise the exact release archive on a disposable GitHub-hosted Linux VM.
 
 No fixture switches, rebuilding, production hosts or persistent credentials.
-Failed installations are left for VM disposal rather than guessing cleanup authority.
+Failed installation files are left for VM disposal rather than guessing cleanup authority.
 """
 import argparse
 import importlib.util
@@ -36,6 +36,7 @@ ACCOUNT = None
 SECRETS = []
 STAGE = 'preflight'
 INSTALL_ROOT = None
+FIXTURE_IDENTITY = None
 
 
 def diagnostic(event, **fields):
@@ -114,14 +115,15 @@ def require_auth_rejected(request, path, code, method='GET', body=None, headers=
         raise RuntimeError('Old administrator authentication was accepted after reset')
 
 
-def run(*command, input=None):
+def run(*command, input=None, expected_exit=0):
     # Capture all output: installation/authentication output can contain secrets.
     result = subprocess.run(command, input=input, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, timeout=180, check=False)
-    if result.returncode != 0:
+    if result.returncode != expected_exit:
         diagnostic('command_failed', command=list(command), exit_code=result.returncode,
                    stdout=result.stdout.decode(errors='replace'), stderr=result.stderr.decode(errors='replace'))
-    require(result.returncode == 0, f'{Path(command[0]).name} failed at {STAGE} (exit {result.returncode})')
+    require(result.returncode == expected_exit,
+            f'{Path(command[0]).name} exited {result.returncode} at {STAGE}, expected {expected_exit}')
     return result.stdout
 
 
@@ -285,6 +287,34 @@ def authority_preflight():
                 'Existing systemd registration must be preserved')
 
 
+def remove_fixture_identity(identity):
+    def matching_group():
+        try:
+            group = grp.getgrnam(ACCOUNT)
+        except KeyError:
+            return False
+        require(group.gr_gid == identity.pw_gid and not group.gr_mem,
+                'Group identity changed; refusing cleanup')
+        return True
+
+    try:
+        account = pwd.getpwnam(ACCOUNT)
+    except KeyError:
+        pass
+    else:
+        require(account == identity and matching_group(), 'Account identity changed; refusing cleanup')
+        run('userdel', ACCOUNT)
+    if matching_group():
+        run('groupdel', ACCOUNT)
+
+
+def verify_directory_unchanged(path, before):
+    current = path.lstat()
+    require(os.path.samestat(current, before)
+            and (current.st_uid, current.st_gid, current.st_mode) == (before.st_uid, before.st_gid, before.st_mode),
+            f'Existing directory identity, ownership or mode changed: {path.name}')
+
+
 def remove_recorded_units(root):
     """Validate the complete exact unit authority before removing any file."""
     journal = json.loads((root / 'maintenance/install.json').read_text())
@@ -308,7 +338,7 @@ def remove_recorded_units(root):
 
 
 def main():
-    global INSTALL_ROOT, PRODUCT, SERVICES, ACCOUNT
+    global INSTALL_ROOT, FIXTURE_IDENTITY, PRODUCT, SERVICES, ACCOUNT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--adapter', type=Path, required=True)
     parser.add_argument('archive', type=Path)
@@ -326,8 +356,11 @@ def main():
     verify_install_parent(parent)
     base = Path(tempfile.mkdtemp(prefix=PRODUCT + '-install-smoke-', dir=parent))
     base.chmod(0o755)
-    root, package, shared = base / 'installed', base / 'package', base / 'shared'
-    shared_parent = base.lstat()
+    storage_parent = base / 'external-media-parent'
+    storage_parent.mkdir(mode=0o711)
+    storage_parent.chmod(0o711)
+    root, package, shared = base / 'installed', base / 'package', storage_parent / 'media'
+    shared_parent = storage_parent.lstat()
     storage_lock = shared.with_name(f'.{shared.name}.ana-server.lock')
     INSTALL_ROOT = root
     package.mkdir(mode=0o700)
@@ -348,29 +381,25 @@ def main():
     config_path.chmod(0o600)
     password = secrets.token_urlsafe(32)
     SECRETS.append(password)
-    phase('install-and-initialize')
-    result = json.loads(run('bash', str(package / 'install.sh'), '--package', str(package),
-                           '--root', str(root), '--config', str(config_path), '--username', 'admin',
-                           '--json', input=(password + '\n').encode()))
-    require(result['status'] == 'installed' and result['services_started'] is False
-            and result['state_checked'] is True and result['permissions_verified'] is True,
-            'Installer did not confirm initialized, verified, stopped installation')
-    require(all(property_value('ActiveState', unit) == 'inactive' and property_value('MainPID', unit) == '0' for unit in SERVICES),
-            'Fresh install unexpectedly started')
-    identity = pwd.getpwnam(ACCOUNT)
-    require(identity.pw_uid != 0 and all(property_value('User', unit) == ACCOUNT for unit in SERVICES), 'Service identity is incorrect')
-    verify_config_permissions(root, identity.pw_gid)
+
+    # The existing uploads fixture needs the actual service GID before installation.
+    run('useradd', '--system', '--user-group', '--home-dir', '/nonexistent',
+        '--no-create-home', '--shell', '/usr/sbin/nologin', ACCOUNT)
+    identity = FIXTURE_IDENTITY = pwd.getpwnam(ACCOUNT)
+    shared.mkdir(mode=0o700)
+    os.chown(shared, identity.pw_uid, identity.pw_gid)
+    shared.chmod(0o700)
+    media_before = shared.lstat()
+    uploads = shared / 'uploads'
+    uploads.mkdir(mode=0o750)
+    os.chown(uploads, 0, identity.pw_gid)
+    uploads.chmod(0o750)
+    expected_uploads = uploads.lstat()
 
     def verify_external_storage_lock(expected=None):
-        parent_now = base.lstat()
-        require(os.path.samestat(parent_now, shared_parent)
-                and (parent_now.st_uid, parent_now.st_gid, parent_now.st_mode)
-                == (shared_parent.st_uid, shared_parent.st_gid, shared_parent.st_mode),
-                'External storage parent identity, ownership or mode changed')
-        media = shared.lstat()
-        require(stat.S_ISDIR(media.st_mode) and stat.S_IMODE(media.st_mode) == 0o700
-                and (media.st_uid, media.st_gid) == (identity.pw_uid, identity.pw_gid),
-                'External storage directory ownership or mode differs')
+        verify_directory_unchanged(storage_parent, shared_parent)
+        verify_directory_unchanged(shared, media_before)
+        verify_directory_unchanged(uploads, expected_uploads)
         lock = storage_lock.lstat()
         require(stat.S_ISREG(lock.st_mode) and lock.st_nlink == 1 and stat.S_IMODE(lock.st_mode) == 0o600
                 and (lock.st_uid, lock.st_gid) == (identity.pw_uid, identity.pw_gid),
@@ -379,8 +408,39 @@ def main():
         require(expected is None or inode == expected, 'External storage lock was replaced')
         return inode
 
+    installation = ('bash', str(package / 'install.sh'), '--package', str(package), '--root', str(root),
+                    '--config', str(config_path), '--username', 'admin', '--json')
+    install_password = (password + '\n').encode()
+    phase('reject-unwritable-existing-media')
+    failure = json.loads(run(*installation, input=install_password, expected_exit=1))
+    require(failure.get('error', {}).get('code') == 'INSTALLATION_FAILED'
+            and installation_observation(root)['installation_phase'] == 'initialized',
+            'Unwritable uploads must fail after state verification and before publishing')
+    require(all(not os.path.lexists(root / name) for name in ('bin', 'libexec', 'share')),
+            'Failed installation published executable payload')
+    units = Path('/etc/systemd/system')
+    for unit in SERVICES:
+        require(not os.path.lexists(units / unit) and not os.path.lexists(units / (unit + '.d/state.conf'))
+                and property_value('MainPID', unit) == '0', 'Failed installation published or started a service')
     external_lock_inode = verify_external_storage_lock()
-    print('PASS: verified exact release archive; real installer initialized state and left service stopped', flush=True)
+    database = root / adapter.DATABASE
+    initialized_database = database.lstat()
+
+    uploads.chmod(0o770)
+    expected_uploads = uploads.lstat()
+    phase('resume-after-external-permission-fix')
+    result = json.loads(run(*installation, input=install_password))
+    require(result['status'] == 'installed' and result['services_started'] is False
+            and result['state_checked'] is True and result['permissions_verified'] is True,
+            'Installer did not confirm initialized, verified, stopped installation')
+    require(os.path.samestat(database.lstat(), initialized_database), 'Installation retry replaced the verified database')
+    verify_external_storage_lock(external_lock_inode)
+    require(all(property_value('ActiveState', unit) == 'inactive' and property_value('MainPID', unit) == '0' for unit in SERVICES),
+            'Fresh install unexpectedly started')
+    require(identity.pw_uid != 0 and pwd.getpwnam(ACCOUNT) == identity
+            and all(property_value('User', unit) == ACCOUNT for unit in SERVICES), 'Service identity is incorrect')
+    verify_config_permissions(root, identity.pw_gid)
+    print('PASS: real installer rejected unwritable external uploads before publication and resumed with the same state', flush=True)
     proxy, client_tls = tls_frontend(base, port)
     origin = f'https://127.0.0.1:{proxy.server_port}'
     # Disable proxy use explicitly; every HTTP request stays on loopback.
@@ -454,7 +514,7 @@ def main():
     require(checked.get('initialized') is True and checked.get('data_dir') == str(root / 'state')
             and {'path': str(storage_lock), 'kind': 'file'} in checked['runtime_locks']
             and {str(shared), str(storage_lock)}.issubset(checked['writable_paths'])
-            and all(not base.is_relative_to(path) for path in checked['writable_paths']),
+            and all(not storage_parent.is_relative_to(path) for path in checked['writable_paths']),
             'Offline check failed to confirm the exact external storage and lock paths')
     verify_external_storage_lock(external_lock_inode)
 
@@ -504,16 +564,8 @@ def main():
         shutil.rmtree(root / name)
     require(all(stat.S_ISREG(path.lstat().st_mode) and archive_digest(path) == digest
                 for path, digest in retained.items()), 'Operator uninstall changed retained state')
-    require(pwd.getpwnam(ACCOUNT) == identity, 'Account identity changed; refusing cleanup')
-    run('userdel', ACCOUNT)
-    try:
-        remaining_group = grp.getgrnam(ACCOUNT)
-    except KeyError:
-        pass
-    else:
-        require(remaining_group.gr_gid == identity.pw_gid and not remaining_group.gr_mem,
-                'Group identity changed; refusing cleanup')
-        run('groupdel', ACCOUNT)
+    remove_fixture_identity(identity)
+    FIXTURE_IDENTITY = None
     proxy.shutdown()
     proxy.server_close()
     # This exact fresh /var/lib child is the only data tree disposed by the test.
@@ -535,3 +587,12 @@ if __name__ == '__main__':
                 diagnostic('installation_journal_unavailable')
         print(f'Installed lifecycle FAILED: {type(error).__name__}: {error}', file=sys.stderr)
         sys.exit(1)
+    finally:
+        if FIXTURE_IDENTITY is not None:
+            try:
+                require(all(property_value('MainPID', unit) == '0' and
+                            property_value('ActiveState', unit) in ('inactive', 'failed') for unit in SERVICES),
+                        'Refusing to remove a fixture identity with a live service')
+                remove_fixture_identity(FIXTURE_IDENTITY)
+            except Exception as error:
+                diagnostic('fixture_identity_cleanup_failed', error_type=type(error).__name__, message=str(error))

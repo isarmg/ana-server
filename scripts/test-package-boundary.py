@@ -474,7 +474,8 @@ class PackageBoundaryTests(unittest.TestCase):
             report = {"state_paths": [str(state), str(config), str(media)],
                       "writable_paths": [str(state), str(media), str(media_lock)], "readonly_paths": [str(main_config)],
                       "business_paths": [str(media)], "private_directories": [str(state)],
-                      "private_files": [str(state / "ana-server.sqlite3")],
+                      "business_directories": [str(media / "uploads"), str(media / "blobs")],
+                      "private_files": [str(state / "ana-server.sqlite3"), str(media_lock)],
                       "shared_paths": [], "config_write_paths": []}
             self.assertEqual(install.validate_resource_paths(report, config), {state, media, media_lock})
 
@@ -484,6 +485,9 @@ class PackageBoundaryTests(unittest.TestCase):
                 ("writable_paths", [str(config)], "cannot include configuration"),
                 ("writable_paths", [str(main_config)], "cannot include configuration"),
                 ("writable_paths", [str(media), str(root)], "cannot include configuration"),
+                ("business_directories", [str(media)], "below declared media storage"),
+                ("business_directories", [str(config)], "below declared media storage"),
+                ("business_directories", [str(media_lock)], "below declared media storage"),
             ):
                 with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, message):
                     install.validate_resource_paths({**report, field: value}, config)
@@ -496,6 +500,52 @@ class PackageBoundaryTests(unittest.TestCase):
                 info = path.lstat()
                 self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)),
                                  (os.geteuid(), os.getegid(), mode))
+
+    def test_media_permission_probe_requires_readable_writable_directories(self):
+        install = load_script("install", ROOT / "tools/install/scripts/install.py")
+
+        def probe(*paths):
+            command = install.permission_probe_command((os.geteuid(), os.getegid()),
+                                                       write_directories=[str(path) for path in paths])
+            spec = json.loads(command[-1])
+            spec['identity']['groups'] = os.getgroups()
+            return subprocess.run([sys.executable, *command[1:-1], json.dumps(spec)],
+                                  capture_output=True, check=False, timeout=10)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            media = Path(temporary) / 'external-media'
+            uploads, blobs = media / 'uploads', media / 'blobs'
+            for path in (media, uploads, blobs):
+                path.mkdir(mode=0o700)
+            marker = uploads / 'preserved'
+            marker.write_bytes(b'original bytes')
+            modes = {path: path.stat().st_mode for path in (media, uploads, blobs)}
+            result = probe(media, uploads, blobs)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertEqual(json.loads(result.stdout)['status'], 'permissions_verified')
+            self.assertEqual({path: path.stat().st_mode for path in modes}, modes)
+            self.assertEqual(set(media.iterdir()), {uploads, blobs})
+            self.assertEqual(list(uploads.iterdir()), [marker])
+            self.assertEqual(list(blobs.iterdir()), [])
+
+            alias = media / 'alias'
+            alias.symlink_to(blobs, target_is_directory=True)
+            for path in (marker, alias):
+                with self.subTest(path=path):
+                    self.assertNotEqual(probe(path).returncode, 0)
+            self.assertEqual(marker.read_bytes(), b'original bytes')
+
+            if os.geteuid() != 0:
+                for mode in (0o300, 0o500):
+                    with self.subTest(mode=oct(mode)):
+                        uploads.chmod(mode)
+                        try:
+                            result = probe(uploads)
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn(b'PermissionError', result.stderr)
+                        finally:
+                            uploads.chmod(0o700)
+                        self.assertEqual(list(uploads.iterdir()), [marker])
 
     def test_current_upgrade_archive_extracts_verified_modes_under_private_umask(self):
         upgrade = load_script("upgrade", ROOT / "tools/install/scripts/upgrade.py")

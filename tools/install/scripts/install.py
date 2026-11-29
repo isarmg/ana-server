@@ -455,25 +455,38 @@ def open_safe(value,flags,mode=0,*,dir_fd=None):
         number=ctypes.get_errno()
         raise OSError(number,os.strerror(number))
     return descriptor
+def probe_directory(parent, rename):
+    name=nonce
+    descriptor=open_safe(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
+    try:
+        before=os.fstat(descriptor)
+        try:
+            message=b'ana-server permission verification'
+            if os.write(descriptor,message)!=len(message):raise RuntimeError('incomplete permission probe write')
+            os.fsync(descriptor)
+            if rename:
+                renamed=nonce+'-renamed'
+                os.rename(name,renamed,src_dir_fd=parent,dst_dir_fd=parent)
+                name=renamed
+        finally:
+            after=os.stat(name,dir_fd=parent,follow_symlinks=False)
+            if not os.path.samestat(before,after):raise RuntimeError('probe identity changed')
+            os.unlink(name,dir_fd=parent)
+    finally:os.close(descriptor)
 # BENEATH | NO_MAGICLINKS | NO_SYMLINKS is the actual runtime requirement;
 # ENOSYS is a deployment failure, never an invitation to use open/openat.
 descriptor=open_safe('/',os.O_RDONLY|os.O_DIRECTORY);os.close(descriptor)
 for value in spec['read_files']:
     descriptor=open_safe(value,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     os.close(descriptor)
-for value in spec['write_paths']:
-    parent=open_safe(value,os.O_PATH)
+write_paths=set(spec['write_paths'])
+write_directories=set(spec['write_directories'])
+for value in dict.fromkeys(spec['write_directories']+spec['write_paths']):
+    flags=os.O_RDONLY|os.O_DIRECTORY if value in write_directories else os.O_PATH
+    parent=open_safe(value,flags)
     try:
         if stat.S_ISDIR(os.fstat(parent).st_mode):
-            original=nonce;renamed=nonce+'-renamed'
-            descriptor=open_safe(original,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
-            before=os.fstat(descriptor)
-            try:os.write(descriptor,b'ana-server permission verification');os.fsync(descriptor)
-            finally:os.close(descriptor)
-            os.rename(original,renamed,src_dir_fd=parent,dst_dir_fd=parent)
-            after=os.stat(renamed,dir_fd=parent,follow_symlinks=False)
-            if (before.st_dev,before.st_ino)!=(after.st_dev,after.st_ino):raise RuntimeError('probe identity changed')
-            os.unlink(renamed,dir_fd=parent)
+            probe_directory(parent,value in write_paths)
         else:
             descriptor=open_safe(value,os.O_WRONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
             os.close(descriptor)
@@ -505,21 +518,24 @@ print(json.dumps({'status':'permissions_verified','uid':os.geteuid(),'gid':os.ge
                   'groups':os.getgroups(),'openat2':'safe_paths_verified','sandbox_security':security}))
 '''
 
-def verify_installation_permissions(root,manifest,report,identity,journal):
+def permission_probe_command(identity, *, read_files=(), write_paths=(), write_directories=(), deny_paths=(), sandbox=False):
+    uid,gid=identity
+    spec={'read_files':read_files,'write_paths':write_paths,'write_directories':write_directories,
+          'deny_paths':deny_paths,'identity':{'uid':uid,'gid':gid,'groups':[gid] if sandbox else []},
+          'sandbox':sandbox}
+    return ['/usr/bin/python3','-I','-B','-c',PERMISSION_PROBE,json.dumps(spec)]
+
+def verify_installation_permissions(root,manifest,report,identity,journal,media_directories):
     """Check effective UID permissions and the final systemd filesystem sandbox."""
     files=[root/manifest['server'],root/manifest['setup'],root/'config/config.json']
     readonly={Path(value) for value in report['readonly_paths']}
     protected={root,root/'bin',root/'libexec',root/'share',root/'maintenance'}|readonly
     for value in readonly:
         if value.is_file():files.append(value)
-    spec={'read_files':[str(path) for path in files],
-          'write_paths':report['writable_paths'],
-          'deny_paths':[str(path) for path in sorted(protected)],
-          'identity':{'uid':identity[0],'gid':identity[1],
-                      'groups':[]},
-          'sandbox':False}
-    probe=['/usr/bin/python3','-I','-B','-c',PERMISSION_PROBE,json.dumps(spec)]
-    process(probe,identity=identity)
+    probe_paths={'read_files':[str(path) for path in files],
+                 'write_paths':report['writable_paths'],
+                 'deny_paths':[str(path) for path in sorted(protected)]}
+    process(permission_probe_command(identity,**probe_paths),identity=identity)
     for service in manifest['services']:
         unit=SYSTEM_UNIT_DIRECTORY/service['name']
         dropin=unit.with_name(unit.name+'.d')/'state.conf'
@@ -562,8 +578,7 @@ def verify_installation_permissions(root,manifest,report,identity,journal):
         command=['/usr/bin/systemd-run','--quiet','--wait','--pipe','--collect','--unit',probe_unit,
                  '--property=Type=exec','--property=Restart=no']
         command.extend('--property='+name+'='+value for name,value in properties.items())
-        sandbox_spec={**spec,'identity':{'uid':identity[0],'gid':identity[1],'groups':[identity[1]]},'sandbox':True}
-        command.extend(['/usr/bin/python3','-I','-B','-c',PERMISSION_PROBE,json.dumps(sandbox_spec)])
+        command.extend(permission_probe_command(identity,write_directories=media_directories,sandbox=True,**probe_paths))
         try:process(command)
         except BaseException:
             # A timed-out systemd-run client does not stop its transient service.
@@ -739,7 +754,7 @@ def validate_resource_paths(report, config_dir):
         raise ValueError('installation report must declare no shared paths')
     if report.get('config_write_paths')!=[]:
         raise ValueError('installation report must declare no configuration writes')
-    for name in ('state_paths','writable_paths','readonly_paths','business_paths',
+    for name in ('state_paths','writable_paths','readonly_paths','business_paths','business_directories',
                  'private_directories','private_files'):
         if not isinstance(report.get(name),list) or len(report[name])>128 or len(set(report[name]))!=len(report[name]):
             raise ValueError('declared product path report is incomplete or invalid')
@@ -747,6 +762,11 @@ def validate_resource_paths(report, config_dir):
             selected_path=safe_path(Path(value))
             if not selected_path.is_absolute() or selected_path==Path('/') or '..' in selected_path.parts:
                 raise ValueError('invalid declared product path')
+    business={Path(value) for value in report['business_paths']}
+    for value in report['business_directories']:
+        path=Path(value)
+        if not any(path!=parent and path.is_relative_to(parent) for parent in business):
+            raise ValueError('business directory must be below declared media storage')
     writable={Path(value) for value in report['writable_paths']}
     if any(path.is_relative_to(config_dir) or config_dir.is_relative_to(path) for path in writable):
         raise ValueError('runtime writable paths cannot include configuration')
@@ -1002,6 +1022,8 @@ def install(args):
                             fresh=True,unit_directory=SYSTEM_UNIT_DIRECTORY)
         installation_startup(journal,root,manifest)
         verify_installation_state(helper,journal,phase,config,report,username=args.username,password=password)
+        media_directories=[*report['business_paths'],*report['business_directories']]
+        process(permission_probe_command(identity,write_directories=media_directories),identity=identity)
         freeze_configuration_permissions(root,identity[1])
         # No final program/resource is published until generated state passed check.
         if journal['phase']=='initialized': phase('publish-intent')
@@ -1040,7 +1062,7 @@ def install(args):
         process(['/usr/bin/systemctl','daemon-reload'])
         phase('units-installed')
         installation_startup(journal,root,manifest)
-        verify_installation_permissions(root,manifest,report,identity,journal)
+        verify_installation_permissions(root,manifest,report,identity,journal,media_directories)
         phase('permissions-verified')
         from writer_control import restore_startup
         restore_startup(Path(journal['startup_record']),120)

@@ -48,10 +48,12 @@ impl RuntimeLock {
             };
             let resolve =
                 ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_SYMLINKS;
+            // Relative lookups and inode checks only need a directory anchor.
+            // The service can traverse an external storage parent without reading it.
             let parent_fd = openat2(
                 &filesystem_root,
                 relative_parent,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
                 Mode::empty(),
                 resolve,
             )
