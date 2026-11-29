@@ -432,14 +432,9 @@ impl LocalStorage {
         let directory = self.upload_dir(upload_id);
         Ok(self
             .files
-            .list_regular_files(&directory)?
+            .list_matching_regular_files(&directory, is_upload_part_name)?
             .into_iter()
-            .filter_map(move |name| {
-                let name = name.to_str()?;
-                let index = name.strip_suffix(".part")?;
-                (index.len() == 8 && index.bytes().all(|byte| byte.is_ascii_digit()))
-                    .then(|| directory.join(name))
-            }))
+            .map(move |name| directory.join(name)))
     }
 
     pub(crate) fn has_upload_parts(&self, upload_id: Uuid) -> Result<bool, AppError> {
@@ -464,10 +459,11 @@ impl LocalStorage {
         let mut removed = 0;
         for upload_id in self.upload_directories()? {
             let directory = self.upload_dir(upload_id?);
-            for name in self.files.list_regular_files(&directory)? {
-                if name.to_str().is_some_and(is_upload_temporary_name)
-                    && self.files.remove_file(&directory.join(name))?
-                {
+            for name in self
+                .files
+                .list_matching_regular_files(&directory, is_upload_temporary_name)?
+            {
+                if self.files.remove_file(&directory.join(name))? {
                     removed += 1;
                 }
             }
@@ -482,13 +478,10 @@ impl LocalStorage {
         let account = StorageKey::parse(configured_path)?;
         let directory = account.as_path().join("staging");
         let mut stages = Vec::new();
-        for name in self.files.list_regular_files(&directory)? {
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if !is_commit_stage_name(name) {
-                continue;
-            }
+        for name in self
+            .files
+            .list_matching_regular_files(&directory, is_commit_stage_name)?
+        {
             let upload_id = Uuid::parse_str(&name[7..43]).map_err(|_| invalid_storage_key())?;
             stages.push((upload_id, path_to_key(&directory.join(name))?));
         }
@@ -579,6 +572,11 @@ async fn hash_file(files: &RootedFs, path: &Path) -> Result<String, AppError> {
         hasher.update(&buffer[..read]);
     }
     Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn is_upload_part_name(name: &str) -> bool {
+    name.strip_suffix(".part")
+        .is_some_and(|index| index.len() == 8 && index.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn is_upload_temporary_name(name: &str) -> bool {
@@ -857,6 +855,46 @@ mod tests {
             names.iter().all(|name| !name.ends_with(".tmp")),
             "temporary parts were not cleaned: {names:?}"
         );
+    }
+
+    #[test]
+    fn cleanup_lists_only_regular_candidates_from_the_opened_directory() {
+        let root = TestRoot::new();
+        let outside = TestRoot::new();
+        let uploads = root.path.join("uploads");
+        let moved = root.path.join("moved-uploads");
+        std::fs::create_dir_all(&uploads).unwrap();
+        std::fs::create_dir(&outside.path).unwrap();
+        std::fs::write(uploads.join("00000000.part"), b"kept").unwrap();
+        std::fs::write(uploads.join("00000001.part"), b"disappears").unwrap();
+        std::fs::write(outside.path.join("00000002.part"), b"outside").unwrap();
+        symlink(
+            outside.path.join("00000002.part"),
+            uploads.join("00000002.part"),
+        )
+        .unwrap();
+        std::fs::create_dir(uploads.join("00000003.part")).unwrap();
+        std::fs::write(uploads.join("commit.lock"), b"ignore").unwrap();
+
+        let files = RootedFs::new(&root.path).unwrap();
+        let mut swapped = false;
+        let names = files
+            .list_matching_regular_files(Path::new("uploads"), |name| {
+                if !is_upload_part_name(name) {
+                    return false;
+                }
+                if !swapped {
+                    std::fs::rename(&uploads, &moved).unwrap();
+                    symlink(&outside.path, &uploads).unwrap();
+                    swapped = true;
+                }
+                if name == "00000001.part" {
+                    std::fs::remove_file(moved.join(name)).unwrap();
+                }
+                true
+            })
+            .unwrap();
+        assert_eq!(names, ["00000000.part"]);
     }
 
     #[tokio::test]

@@ -150,18 +150,21 @@ pub(crate) async fn overview(
     let (predicate, order) = match cursor.as_ref() {
         None => ("", "ASC"),
         Some(cursor) if cursor.before => (
-            "WHERE (a.display_name COLLATE NOCASE,a.display_name,a.id) < (?1 COLLATE NOCASE,?1,?2)",
+            "WHERE (display_name COLLATE NOCASE,display_name,id) < (?1 COLLATE NOCASE,?1,?2)",
             "DESC",
         ),
         Some(_) => (
-            "WHERE (a.display_name COLLATE NOCASE,a.display_name,a.id) > (?1 COLLATE NOCASE,?1,?2)",
+            "WHERE (display_name COLLATE NOCASE,display_name,id) > (?1 COLLATE NOCASE,?1,?2)",
             "ASC",
         ),
     };
     // Names are not unique. Preserve SQLite NOCASE/name/UUID order in every
     // direction, including when the anchor is removed between requests.
+    let order_by =
+        format!("ORDER BY display_name COLLATE NOCASE {order},display_name {order},id {order}");
+    // Select the page first so the media and device aggregates run only for its accounts.
     let sql = format!(
-        "{USER_SELECT} {predicate} ORDER BY a.display_name COLLATE NOCASE {order},a.display_name {order},a.id {order} LIMIT 50"
+        "{USER_SELECT} WHERE a.id IN (SELECT id FROM accounts {predicate} {order_by} LIMIT 50) {order_by}"
     );
     let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
     if let Some(cursor) = cursor.as_ref() {

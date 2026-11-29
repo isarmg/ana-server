@@ -447,7 +447,9 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
             &format!("page-{index}"),
         )
         .await;
-        sqlx::query("UPDATE accounts SET display_name='same',quota_bytes=? WHERE id=?")
+        let display_name = if index % 2 == 0 { "same" } else { "SAME" };
+        sqlx::query("UPDATE accounts SET display_name=?,quota_bytes=? WHERE id=?")
+            .bind(display_name)
             .bind(if index == 0 { 0_i64 } else { 100_000_000 })
             .bind(account_id)
             .execute(&pool)
@@ -460,10 +462,10 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
                 .await
                 .unwrap();
         }
-        accounts.push((account_id, device_id));
+        accounts.push((account_id, device_id, display_name));
     }
-    accounts.sort_by_key(|(id, _)| *id);
-    let (last_account, last_device) = *accounts.last().unwrap();
+    accounts.sort_by_key(|(id, _, name)| (*name, *id));
+    let (last_account, last_device, _) = *accounts.last().unwrap();
     let stored = b"stored outside the first page";
     let upload =
         seed_received_upload(&state, last_account, last_device, stored, "page-stored").await;
@@ -500,6 +502,13 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
     let first =
         json_body(send(&app, get("/api/v1/admin/overview".into()), StatusCode::OK).await).await;
     assert!(first["previous_cursor"].is_null());
+    assert!(
+        first["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|user| user["used_bytes"] == 0 && user["pending_bytes"] == 0)
+    );
     let mut page = first.clone();
     let mut ids = Vec::new();
     for index in 0..3 {
@@ -548,8 +557,8 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
     }
     assert_eq!(
         ids,
-        accounts.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-        "equal names need a stable UUID tiebreaker, with no missing or duplicate accounts"
+        accounts.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(),
+        "NOCASE ties keep exact-name order, then stable UUID order"
     );
     assert!(page["next_cursor"].is_null());
     let target = accounts[124].0;
@@ -566,6 +575,7 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
     assert_eq!(detail["instances"].as_array().unwrap().len(), 1);
     assert_eq!(detail["used_bytes"], stored.len());
     assert_eq!(detail["pending_bytes"], pending.len());
+    assert_eq!(page["users"].as_array().unwrap().last(), Some(&detail));
     send(
         &app,
         json_request(

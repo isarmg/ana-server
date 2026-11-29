@@ -207,10 +207,11 @@ mod platform {
             })))
         }
 
-        pub(crate) fn list_regular_files(
+        pub(crate) fn list_matching_regular_files(
             &self,
             directory: &Path,
-        ) -> std::io::Result<Vec<std::ffi::OsString>> {
+            mut matches_name: impl FnMut(&str) -> bool,
+        ) -> std::io::Result<Vec<String>> {
             validate_relative(directory)?;
             self.run_before_operation_hook();
             let fd = match self.open_directory(directory, false) {
@@ -218,23 +219,24 @@ mod platform {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
                 Err(error) => return Err(error),
             };
+            let mut directory = Dir::new(fd).map_err(std::io::Error::from)?;
             let mut entries = Vec::new();
-            for entry in Dir::new(fd).map_err(std::io::Error::from)? {
+            while let Some(entry) = directory.read() {
                 let entry = entry.map_err(std::io::Error::from)?;
                 let name = entry.file_name();
-                if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                let Ok(candidate) = name.to_str() else {
+                    continue;
+                };
+                if !matches_name(candidate) {
                     continue;
                 }
-                let metadata = statat(
-                    &self.inner.root,
-                    directory.join(std::ffi::OsStr::from_bytes(name.to_bytes())),
-                    AtFlags::SYMLINK_NOFOLLOW,
-                )
-                .map_err(std::io::Error::from)?;
+                let metadata = match statat(directory.fd()?, name, AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(metadata) => metadata,
+                    Err(Errno::NOENT) => continue,
+                    Err(error) => return Err(error.into()),
+                };
                 if FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile {
-                    entries.push(std::ffi::OsString::from(std::ffi::OsStr::from_bytes(
-                        name.to_bytes(),
-                    )));
+                    entries.push(candidate.to_owned());
                 }
             }
             Ok(entries)
@@ -505,10 +507,11 @@ mod platform {
             Err(unsupported())
         }
 
-        pub(crate) fn list_regular_files(
+        pub(crate) fn list_matching_regular_files(
             &self,
             _directory: &Path,
-        ) -> std::io::Result<Vec<std::ffi::OsString>> {
+            _matches_name: impl FnMut(&str) -> bool,
+        ) -> std::io::Result<Vec<String>> {
             Err(unsupported())
         }
 
