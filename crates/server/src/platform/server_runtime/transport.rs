@@ -352,25 +352,33 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn shutdown_polls_a_paused_health_probe_while_draining_product_requests() {
+        use crate::platform::server_runtime::HEALTH_REFRESH_INTERVAL;
+        use futures_util::poll;
+        use std::sync::atomic::AtomicUsize;
+        use tokio::sync::Notify;
+
         let scope = crate::platform::server_runtime::WorkScope::new();
         let checking = scope.clone();
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (entered, mut entry) = tokio::sync::mpsc::channel(1);
+        let probes = Arc::new(AtomicUsize::new(0));
+        let calls = probes.clone();
+        let release_initial = Arc::new(Notify::new());
+        let initial = release_initial.clone();
         let runtime = ServerRuntime::builder("fixture")
             .register_health_check(
                 "scoped",
                 crate::platform::server_runtime::health_check(move || {
                     let scope = checking.clone();
                     let calls = calls.clone();
-                    let entered = entered.clone();
+                    let initial = initial.clone();
                     async move {
                         let Some(_request) = scope.enter_request().await else {
                             return false;
                         };
-                        if calls.fetch_add(1, Ordering::SeqCst) > 0 {
-                            entered.send(()).await.unwrap();
+                        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            initial.notified().await;
+                        } else {
                             scope.shutdown.cancelled().await;
                         }
                         true
@@ -386,16 +394,28 @@ mod tests {
             grace: Duration::from_secs(1),
             forced: Duration::from_secs(1),
         };
-        let serving = tokio::spawn(runtime.serve(server, Router::new()));
-        tokio::time::timeout(Duration::from_secs(1), entry.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let serving = runtime.serve(server, Router::new());
+        tokio::pin!(serving);
+        assert!(poll!(&mut serving).is_pending());
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        assert!(!handle.health().await.ready);
+
+        release_initial.notify_one();
+        assert!(poll!(&mut serving).is_pending());
+        assert!(handle.health().await.ready);
+        tokio::time::advance(HEALTH_REFRESH_INTERVAL - Duration::from_millis(1)).await;
+        assert!(poll!(&mut serving).is_pending());
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(poll!(&mut serving).is_pending());
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        assert!(handle.health().await.ready);
         handle.shutdown();
+        assert!(!handle.health().await.ready);
         let report = tokio::time::timeout(Duration::from_secs(1), serving)
             .await
             .expect("paused runtime probe deadlocked product admission drain")
-            .unwrap()
             .unwrap();
         assert!(report.clean);
     }

@@ -774,7 +774,8 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
         StatusCode::OK,
     )
     .await;
-    let etag = full.headers()[header::ETAG].clone();
+    let full_headers = full.headers().clone();
+    let etag = full_headers[header::ETAG].clone();
     assert_eq!(
         to_bytes(full.into_body(), bytes.len() + 1)
             .await
@@ -804,6 +805,16 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
         .insert(header::RANGE, "bytes=2-5".parse().unwrap());
     let head_response = send(&app, head, StatusCode::OK).await;
     assert!(!head_response.headers().contains_key(header::CONTENT_RANGE));
+    for name in [
+        "accept-ranges",
+        "cache-control",
+        "content-length",
+        "content-type",
+        "etag",
+        "x-ana-server-storage-encoding",
+    ] {
+        assert_eq!(head_response.headers()[name], full_headers[name], "{name}");
+    }
     assert_eq!(
         head_response.headers()[header::CONTENT_LENGTH]
             .to_str()
@@ -817,6 +828,7 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
             .is_empty()
     );
     for (range, start, end) in [
+        ("bytes=0-3", 0, 4),
         ("bytes=2-5", 2, 6),
         ("bytes=-4", bytes.len() - 4, bytes.len()),
         ("bytes=5-", 5, bytes.len()),
@@ -827,6 +839,14 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
             .insert(header::RANGE, range.parse().unwrap());
         let response = send(&app, request, StatusCode::PARTIAL_CONTENT).await;
         assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(
+            response.headers()[header::CONTENT_RANGE],
+            format!("bytes {start}-{}/{}", end - 1, bytes.len())
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_LENGTH],
+            (end - start).to_string()
+        );
         assert_eq!(
             to_bytes(response.into_body(), bytes.len())
                 .await

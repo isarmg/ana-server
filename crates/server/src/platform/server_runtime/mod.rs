@@ -132,7 +132,7 @@ impl ServerRuntime {
         self.handle.clone()
     }
 
-    pub async fn run_until_shutdown(mut self) {
+    async fn run_until_shutdown(mut self) {
         let mut runtime_shutdown = self.handle.shutdown_signal();
         for registration in self.tasks.drain(..) {
             let shutdown = self.handle.shutdown_signal();
@@ -153,8 +153,11 @@ impl ServerRuntime {
                 }
             });
         }
-        self.refresh_health().await;
-        let mut health_interval = tokio::time::interval(HEALTH_REFRESH_INTERVAL);
+        // The HTTP transport has already checked readiness before accepting requests.
+        let mut health_interval = tokio::time::interval_at(
+            tokio::time::Instant::now() + HEALTH_REFRESH_INTERVAL,
+            HEALTH_REFRESH_INTERVAL,
+        );
         health_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             if *runtime_shutdown.borrow() {

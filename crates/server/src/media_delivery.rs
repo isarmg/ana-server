@@ -137,9 +137,16 @@ pub async fn content(
             }
             value => {
                 let (start, length) = value.and_then(Result::ok).unwrap_or((0, size));
-                let mut file = tokio::fs::File::from_std(file);
-                file.seek(std::io::SeekFrom::Start(start)).await?;
-                let mut r = Body::from_stream(ReaderStream::new(file.take(length))).into_response();
+                let body = if method == Method::HEAD {
+                    Body::empty()
+                } else {
+                    let mut file = tokio::fs::File::from_std(file);
+                    if start != 0 {
+                        file.seek(std::io::SeekFrom::Start(start)).await?;
+                    }
+                    Body::from_stream(ReaderStream::new(file.take(length)))
+                };
+                let mut r = body.into_response();
                 if value.is_some() {
                     *r.status_mut() = StatusCode::PARTIAL_CONTENT;
                     r.headers_mut().insert(
