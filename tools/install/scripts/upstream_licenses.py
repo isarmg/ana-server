@@ -3,9 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import sys
 import tomllib
-import urllib.request
 from urllib.parse import urlsplit
 
 from frontend_receipt import retain
@@ -37,32 +35,6 @@ def _public(url):
         raise ValueError('standard license source is not an explicitly supported SPDX text')
 
 
-class _Redirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, response, code, message, headers, url):
-        _public(url)
-        return super().redirect_request(request, response, code, message, headers, url)
-
-
-def _fetch(url):
-    _public(url)
-    with urllib.request.build_opener(_Redirects()).open(url, timeout=20) as response:
-        _public(response.geturl())
-        data = response.read(MAX_LICENSE + 1)
-    if len(data) > MAX_LICENSE:
-        raise ValueError('upstream license text exceeds its bound')
-    return data
-
-
-def _download(url, environment):
-    # The shared runner bounds wall time, output and the entire process tree.
-    # urllib's socket timeout alone cannot bound a peer trickling bytes forever.
-    from sbom import run
-    # A fresh interpreter does not inherit the parent's dont_write_bytecode.
-    # Its imports must not create ignored caches in the immutable tool source.
-    return run([sys.executable, '-B', str(Path(__file__).resolve()), '--download', url],
-               ROOT, environment, maximum=MAX_LICENSE, timeout=90)
-
-
 def _directory(path):
     path = Path(path).absolute()
     if '..' in path.parts:
@@ -75,6 +47,22 @@ def _file(path):
         raise ValueError('upstream license file escapes its physical directory')
     _directory(path.parent)
     return authority.bounded(path, 1024 * 1024)
+
+
+def _retained_sources(root):
+    directory = _directory(root / 'third-party/cargo-licenses')
+    receipt = authority.load(directory / 'LICENSE-RECEIPT.json')
+    authority.fields(receipt, ['format_version', 'packages'])
+    if receipt['format_version'] != 1 or not isinstance(receipt['packages'], list):
+        raise ValueError('unsupported supplemental license receipt')
+    sources = {}
+    for package in receipt['packages']:
+        for item in package['texts']:
+            key = item['source'], authority.sha(item['sha256'])
+            path = root / authority.relative(item['path'])
+            if sources.setdefault(key, path) != path:
+                raise ValueError('supplemental license repeats a reviewed input with conflicting paths')
+    return sources
 
 
 def _present(package, source):
@@ -162,14 +150,14 @@ def _registry(package, directory, definition):
     return definition['revision'], definition['licenses']
 
 
-def prepare(source_root, metadata, selected_ids, environment):
+def prepare(source_root, vendor, metadata, selected_ids):
     """Create one current receipt for only the selected actual runtime packages.
 
     Unknown missing texts and existing output are refused. No generic project
     license substitutes for a dependency's actual upstream copyright or grant.
     """
     source_root = _directory(source_root)
-    vendor = _directory(source_root / 'ana-vendor')
+    vendor = _directory(vendor)
     if not isinstance(selected_ids, set) or not all(isinstance(item, str) for item in selected_ids) or len(selected_ids) > 4096:
         raise ValueError('invalid selected runtime package identifiers')
     if not isinstance(metadata.get('packages'), list):
@@ -203,6 +191,7 @@ def prepare(source_root, metadata, selected_ids, environment):
         pending.append((package, definition, revision, licenses))
     receipts = []
     material = {}
+    retained_sources = _retained_sources(vendor.parent)
     for package, definition, revision, licenses in pending:
         record = {key: package[key] for key in ('name', 'version', 'source')}
         repository = urlsplit(definition['repository'])
@@ -227,7 +216,10 @@ def prepare(source_root, metadata, selected_ids, environment):
                 raise ValueError('upstream license has an invalid resource name')
             _public(item['source'])
             expected = authority.sha(item['sha256'])
-            data = _download(item['source'], environment)
+            source = retained_sources.get((item['source'], expected))
+            if source is None:
+                raise ValueError('reviewed original license is missing from the repository receipt')
+            data = _file(source)
             if not data or len(data) > MAX_LICENSE or b'\0' in data or hashlib.sha256(data).hexdigest() != expected:
                 raise ValueError('upstream original license SHA-256 or text differs')
             data.decode('utf-8', errors='strict')
@@ -247,9 +239,3 @@ def prepare(source_root, metadata, selected_ids, environment):
     for path, contents in sorted(material.items()):
         retain(output, path, contents)
     retain(output, 'receipt.json', (json.dumps({'format_version': 1, 'packages': receipts}, sort_keys=True, indent=2) + '\n').encode())
-
-
-if __name__ == '__main__':
-    if len(sys.argv) != 3 or sys.argv[1] != '--download':
-        raise SystemExit('only the bounded upstream download subprocess is supported')
-    sys.stdout.buffer.write(_fetch(sys.argv[2]))

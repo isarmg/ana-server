@@ -1,3 +1,4 @@
 # Preserve hash-verified third-party source bytes, including upstream whitespace.
+vendor/** -text -whitespace
 web/xcss-web/vendor/xcss-web/vendor/xcss-web-core/** whitespace=-trailing-space,-blank-at-eof
 web/xcss-web/vendor/xcss-web/vendor/xcss-web-macro/** whitespace=-trailing-space,-blank-at-eof

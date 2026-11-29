@@ -28,7 +28,7 @@ cargo +1.99.0 run --locked --manifest-path tools/web-build/Cargo.toml -- build -
 cargo +1.99.0 run --locked --manifest-path tools/web-build/Cargo.toml -- check --product-root .
 cargo +1.99.0 run --locked --manifest-path tools/web-build/Cargo.toml -- test --product-root .
 cargo +1.99.0 test --locked --manifest-path tools/web-build/Cargo.toml
-npm ci --prefix web
+npm ci --prefix web --offline --ignore-scripts --no-audit
 npm run check:dependencies --prefix web
 npx --prefix web playwright install chromium firefox
 npm run test:browser --prefix web

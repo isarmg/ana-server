@@ -8,7 +8,6 @@ import "@xcss/web/design-tokens/reset.css";
 import "@xcss/web/design-tokens/accessibility.css";
 import "@xcss/web/web-fonts/fonts.css";
 import "@xcss/web/admin-ui/styles.css";
-import "@xcss/web/admin-ui/date-range.css";
 import "./styles.css";
 import wasmUrl from "../pkg/ana_server_web_bg.wasm?url";
 await startApplication(async () => {

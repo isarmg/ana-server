@@ -1,4 +1,5 @@
 /target/
+/.cargo-vendor-*/
 /.env
 /data/
 /server-data/

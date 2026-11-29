@@ -113,7 +113,8 @@ def generate(receipt, source, stage, outputs, binary):
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(raw)
         bom = sbom.produce_runtime_cargo_bom(workspace, workspace / 'Cargo.toml', receipt['package'],
-            stage, 'wasm', [(workspace, revision)], target=TARGET, features=receipt['features'],
+            stage, 'wasm', [(workspace, revision)], vendor=source / 'vendor',
+            target=TARGET, features=receipt['features'],
             default_features=receipt['default_features'], environment=env)
         metadata = authority.load(workspace / 'ana-cargo-full-metadata.json')
         selection = selection_from_tree(metadata, (workspace / 'ana-cargo-tree.txt').read_text(), receipt['package'])

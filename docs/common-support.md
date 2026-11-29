@@ -22,7 +22,7 @@ cargo +1.99.0 run --locked --manifest-path tools/web-build/Cargo.toml -- test --
 cargo +1.99.0 run --locked --manifest-path tools/web-build/Cargo.toml -- build --product-root .
 ```
 
-生产 Web 构建使用仓库内的 Rust 工具，不要求安装 npm 依赖。Node/Playwright 用于真实浏览器验收；按需运行 `npm ci --prefix web` 准备测试工具。Rust 版本、wasm-bindgen 与浏览器测试命令见 [Rust 原生 Web 构建](rust-native-web.md)。
+生产 Web 构建使用仓库内的 Rust 工具。真实浏览器验收所需的 npm 包收录在 `web/tests/vendor`，使用 `npm ci --prefix web --offline --ignore-scripts --no-audit` 安装。Chromium 和 Firefox 由 Playwright 单独准备。Rust、wasm-bindgen 与验收命令见 [Rust 原生 Web 构建](rust-native-web.md)。
 
 Axum 使用经摘要校验的内嵌资源。构建工具记录实际 WASM、锁文件、来源和资源摘要；正式发行还需通过产品自己的离线初始化材料、依赖物料和资源清单校验。编译通过不等于发行或平台验收完成。
 

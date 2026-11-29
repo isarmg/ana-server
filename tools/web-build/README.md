@@ -11,7 +11,7 @@ cargo run --locked --manifest-path tools/web-build/Cargo.toml -- preview --produ
 cargo run --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --mode development --offline
 ```
 
-首次准备需要 Rust `1.99.0`、`wasm32-unknown-unknown` target、wasm-bindgen CLI `0.2.129`，以及两个独立 Cargo.lock 的缓存依赖。`--offline` 控制浏览器 Cargo，工具自身 Cargo 也应加 `--offline`。`WASM_BINDGEN` 可指定已验证版本的 CLI。工具与浏览器分开使用 target：`CARGO_TARGET_DIR` 控制启动工具和原生服务器，`XCSS_WASM_TARGET_DIR` 控制浏览器编译，默认 `<product>/target/xcss-web`。浏览器默认两个编译 job；显式 `CARGO_BUILD_JOBS` 可覆盖。
+需要 Rust `1.99.0`、`wasm32-unknown-unknown` 目标和 wasm-bindgen CLI `0.2.129`。仓库根 Cargo 配置为原生工具和浏览器编译提供本地依赖。`WASM_BINDGEN` 可指定已验证版本的 CLI。`CARGO_TARGET_DIR` 控制构建工具和原生服务器的输出，`XCSS_WASM_TARGET_DIR` 控制浏览器的输出，默认为 `<product>/target/xcss-web`。浏览器默认使用两个编译任务，可用 `CARGO_BUILD_JOBS` 调整。
 
 此目录包含 `ana-server` 使用并维护的 `xcss-web-build` 源码。`SOURCE.json` 中的 `base_revision` 和 `source_directory` 记录 XCSS 导入来源，`files` 记录本目录现有源码和文档的 SHA-256。修改这些文件时一并更新对应摘要。构建会核对清单、实际编译输入和源文件变化，并将工具来源写入资源清单。`target/` 缓存不计入源码清单。
 

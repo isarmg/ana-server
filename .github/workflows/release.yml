@@ -29,7 +29,11 @@ jobs:
           toolchain: 1.99.0
           components: rustfmt,clippy
           targets: wasm32-unknown-unknown
+      - name: Verify vendored Cargo sources
+        run: python3 tools/sync_vendor.py --check
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: ${{ hashFiles('VENDOR.sha256') }}
       - name: Install pinned wasm-bindgen CLI
         run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
       - run: cargo +1.99.0 run --quiet --locked --manifest-path tools/web-build/Cargo.toml -- server --product-root . --config ana-server-web-build.json --mode development --web-only
@@ -57,12 +61,14 @@ jobs:
         with:
           toolchain: 1.99.0
           targets: wasm32-unknown-unknown
+      - name: Verify vendored Cargo sources
+        run: python3 tools/sync_vendor.py --check
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .node-version
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          key: release-ana-server
+          key: release-ana-server-${{ hashFiles('VENDOR.sha256') }}
       - name: Install pinned wasm-bindgen CLI
         run: cargo +1.99.0 install wasm-bindgen-cli --version 0.2.129 --locked
       - name: Install pinned package audit and SBOM tools
