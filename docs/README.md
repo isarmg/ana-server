@@ -20,4 +20,4 @@ ana-server 接收 ana 手机客户端的照片和视频，并提供浏览器管�
 
 新安装的数据库身份为 `ana-server/v1`，结构修订为 1。
 
-- [管理后台维护说明](xcss-web.md)涵盖 React 构建、浏览器验收和 Axum 内嵌资源。
+- [管理后台维护说明](admin-web.md)涵盖 React 构建、浏览器验收和 Axum 内嵌资源。

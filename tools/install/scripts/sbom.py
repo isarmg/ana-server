@@ -5,14 +5,13 @@ from pathlib import Path
 import re
 import queue
 import signal
-import stat
 import subprocess
 import sys
 import threading
 import time
 import tomllib
 import package
-from release_manifest import bounded
+from release_sbom import bounded
 from sbom_normalization import normalize, selected_metadata
 from cargo_selection import tree_command, selection_from_tree
 
@@ -21,29 +20,13 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def run(command,cwd,environment,maximum=32*1024*1024,timeout=1800):
-    return _run(command,cwd,environment,maximum,timeout)
-
-
-def run_to_file(command,cwd,environment,destination,maximum=2*1024*1024*1024,timeout=600):
-    """Stream a bounded child output into one exclusively created physical file."""
-    return _run(command,cwd,environment,maximum,timeout,Path(destination))
-
-
-def _run(command,cwd,environment,maximum,timeout,destination=None):
     if type(maximum)is not int or maximum<0 or type(timeout)not in (int,float) or not 0<timeout<=1800:
         raise ValueError('dependency tool bounds are invalid')
-    job=None
-    options={'start_new_session':True}
-    if os.name=='nt':
-        from windows_job import DependencyJob
-        job=DependencyJob()
-        options={'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP|0x00000004}  # CREATE_SUSPENDED
     child=None
     stopped=threading.Event()
     chunks=queue.Queue(maxsize=8)
     reader=None
     result=bytearray();deadline=time.monotonic()+timeout
-    total=0;output=None;created=None;complete=False
 
     def send(value):
         while not stopped.is_set():
@@ -64,15 +47,8 @@ def _run(command,cwd,environment,maximum,timeout,destination=None):
             send(('error',None))
 
     try:
-        if destination is not None:
-            from release_sbom import physical_directory
-            destination=destination.absolute()
-            physical_directory(destination.parent)
-            output=os.open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_BINARY',0),0o600)
-            created=os.fstat(output)
         child=subprocess.Popen(command,cwd=cwd,env=environment,stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE,bufsize=0,**options)
-        if job is not None:job.assign_and_resume(child.pid)
+                               stdout=subprocess.PIPE,bufsize=0,start_new_session=True)
         reader=threading.Thread(target=read_output,name='ana-dependency-output',daemon=True)
         reader.start()
         while True:
@@ -84,21 +60,13 @@ def _run(command,cwd,environment,maximum,timeout,destination=None):
                 continue
             if kind=='eof':break
             if kind=='error':raise ValueError('dependency tool output could not be read')
-            if total+len(value)>maximum:raise ValueError('dependency tool output exceeds its bound')
-            total+=len(value)
-            if output is None:result.extend(value)
-            else:
-                view=memoryview(value)
-                while view:
-                    written=os.write(output,view)
-                    if written<=0:raise OSError('dependency output write did not progress')
-                    view=view[written:]
+            if len(result)+len(value)>maximum:raise ValueError('dependency tool output exceeds its bound')
+            result.extend(value)
         try:
             status=child.wait(timeout=max(.001,deadline-time.monotonic()))
         except subprocess.TimeoutExpired:
             raise TimeoutError('dependency tool exceeded its time bound') from None
         if status:
-            captured=bytes(result) if destination is None else None
             # Audit details arrive on stdout. Keep bounded output for callers, but
             # only print public advisory identifiers, never arbitrary tool output.
             advisories=sorted(set(re.findall(rb'\bRUSTSEC-[0-9]{4}-[0-9]{4}\b',result)))
@@ -106,44 +74,23 @@ def _run(command,cwd,environment,maximum,timeout,destination=None):
                 identifiers=', '.join(value.decode('ascii') for value in advisories[:64])
                 suffix=' (additional IDs omitted)' if len(advisories)>64 else ''
                 print(f'dependency tool failed (status {status}); RustSec advisories: {identifiers}{suffix}',file=sys.stderr)
-            raise subprocess.CalledProcessError(status,command,output=captured)
-        if output is not None:
-            os.fsync(output)
-            current=os.fstat(output);named=destination.lstat()
-            if not stat.S_ISREG(named.st_mode) or getattr(named,'st_file_attributes',0)&0x400 or current.st_nlink!=1 or current.st_size!=total or (created.st_dev,created.st_ino)!=(current.st_dev,current.st_ino) or (current.st_dev,current.st_ino)!=(named.st_dev,named.st_ino):
-                raise ValueError('dependency output no longer names its created file')
-        complete=True
-        return bytes(result) if destination is None else total
+            raise subprocess.CalledProcessError(status,command,output=bytes(result))
+        return bytes(result)
     finally:
         stopped.set()
         try:
-            if job is not None:
-                job.close()
-            elif child is not None:
+            if child is not None:
                 try:os.killpg(child.pid,signal.SIGKILL)
                 except ProcessLookupError:pass
         finally:
-            try:
-                if child is not None:
-                    if child.poll() is None:child.kill()
-                    child.wait()
-                    if reader is not None:
-                        reader.join(timeout=5)
-                    child.stdout.close()
-                    if reader is not None and reader.is_alive():
-                        raise RuntimeError('dependency output reader did not stop after child-tree cleanup')
-            finally:
-                if output is not None:
-                    os.close(output)
-                    if not complete:
-                        from release_sbom import physical_directory
-                        physical_directory(destination.parent)
-                        try:named=destination.lstat()
-                        except FileNotFoundError:pass
-                        else:
-                            if not stat.S_ISREG(named.st_mode) or (named.st_dev,named.st_ino)!=(created.st_dev,created.st_ino):
-                                raise RuntimeError('failed dependency output was replaced; preserve the unknown file')
-                            destination.unlink()
+            if child is not None:
+                if child.poll() is None:child.kill()
+                child.wait()
+                if reader is not None:
+                    reader.join(timeout=5)
+                child.stdout.close()
+                if reader is not None and reader.is_alive():
+                    raise RuntimeError('dependency output reader did not stop after child-tree cleanup')
 
 
 def tools(environment):
@@ -162,33 +109,24 @@ def vendor(source,environment):
     return directory
 
 
-def inventory(source,manifest,root_name,features,environment,stage,label,local_sources,
-              *,target=TARGET,default_features=True,all_features=False):
-    if not re.fullmatch(r'[a-zA-Z0-9_-]+',label) or not re.fullmatch(r'[a-zA-Z0-9_.-]+',target):
-        raise ValueError('invalid inventory label or target')
+def inventory(source,manifest,root_name,environment,stage,label,revision):
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+',label) or not re.fullmatch(r'[0-9a-f]{40}',revision):
+        raise ValueError('invalid inventory label or revision')
     lock=bounded(source/'Cargo.lock',8*1024*1024)
-    options=[] if default_features else ['--no-default-features']
-    if all_features:options.append('--all-features')
-    elif features:options.extend(['--features',features if isinstance(features,str) else ','.join(features)])
-    metadata=package.loads(run(['cargo','metadata','--frozen','--format-version','1','--manifest-path',str(manifest),'--filter-platform',target,*options],source,environment))
-    tree=run(tree_command(manifest,root_name,target,features or (),default_features=default_features,
-                          all_features=all_features),source,environment).decode('utf-8')
+    metadata=package.loads(run(['cargo','metadata','--frozen','--format-version','1','--manifest-path',str(manifest),'--filter-platform',TARGET],source,environment))
+    tree=run(tree_command(manifest,root_name,TARGET),source,environment).decode('utf-8')
     selection=selection_from_tree(metadata,tree,root_name)
-    (source/'ana-cargo-full-metadata.json').write_text(json.dumps(metadata),encoding='utf-8')
-    (source/'ana-cargo-selection.json').write_text(json.dumps(selection),encoding='utf-8')
-    (source/'ana-cargo-tree.txt').write_text(tree,encoding='utf-8')
     metadata=selected_metadata(metadata,selection)
-    run(['cargo','cyclonedx','--manifest-path',str(manifest),'--format','json','--spec-version','1.5','--override-filename','ana-release.cdx','--all','--target',target,*options,'--quiet'],source,environment)
+    run(['cargo','cyclonedx','--manifest-path',str(manifest),'--format','json','--spec-version','1.5','--override-filename','ana-release.cdx','--all','--target',TARGET,'--quiet'],source,environment)
     if bounded(source/'Cargo.lock',8*1024*1024)!=lock:raise ValueError('SBOM tool changed the locked dependency graph')
     raw=package.loads(bounded(manifest.parent/'ana-release.cdx.json',8*1024*1024))
     revisions={}
     for item in metadata['packages']:
         if item['source'] is None:
             path=Path(item['manifest_path']).resolve()
-            matches=[revision for prefix,revision in local_sources if path.is_relative_to(prefix.resolve())]
-            if len(matches)!=1 or not re.fullmatch(r'[0-9a-f]{40}',matches[0]):raise ValueError('unbound local package in the resolved release graph')
-            revisions[item['id']]=matches[0]
-    bom=normalize(raw,metadata,root_name,revisions,[str(prefix) for prefix,_ in local_sources])
+            if not path.is_relative_to(source):raise ValueError('unbound local package in the resolved release graph')
+            revisions[item['id']]=revision
+    bom=normalize(raw,metadata,root_name,revisions,[str(source)])
     destination=stage/'share'/f'{label}-sbom.cdx.json'
     destination.write_text(json.dumps(bom,sort_keys=True,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     metadata_path=source/'ana-cargo-metadata.json';metadata_path.write_text(json.dumps(metadata),encoding='utf-8')

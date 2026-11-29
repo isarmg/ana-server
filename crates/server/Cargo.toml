@@ -11,9 +11,26 @@ name = "ana-server"
 path = "src/main.rs"
 
 [dependencies]
+argon2 = { version = "0.5", features = ["std"] }
+async-trait = "0.1"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-executor = "0.3"
+getrandom = "0.4"
+hmac = "0.13.0"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc = "0.2"
+libsqlite3-sys = { version = "=0.39.1", features = ["bundled"] }
+mime = "0.3"
 schemars = "=1.2.3"
+serde_path_to_error = "0.1.20"
+socket2 = "0.6"
+subtle = "2.6"
+url = "2"
 hex.workspace = true
-xcss.workspace = true
 futures-util.workspace = true
 image.workspace = true
 anyhow.workspace = true
@@ -21,7 +38,7 @@ axum.workspace = true
 base64.workspace = true
 blake3.workspace = true
 ana-protocol.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["event", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
@@ -30,26 +47,42 @@ sqlx.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
+tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-tower.workspace = true
+http-body = "1"
+tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 anyhow.workspace = true
+argon2 = { version = "0.5", features = ["std"] }
+async-trait = "0.1"
 base64.workspace = true
+bytes = "1"
+getrandom = "0.4"
 hex.workspace = true
-uuid.workspace = true
-tokio.workspace = true
+hmac = "0.13.0"
+http = "1"
+rustix = { workspace = true, features = ["process"] }
 schemars = "=1.2.3"
-serde = { workspace = true }
-xcss.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+subtle = "2.6"
+thiserror.workspace = true
+tokio = { version = "1.53.2", features = ["rt", "sync", "time"] }
+url = "2"
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"

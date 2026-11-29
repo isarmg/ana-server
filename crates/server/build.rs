@@ -4,39 +4,40 @@ mod config_definition;
 mod database_definition;
 #[path = "src/installation_definition.rs"]
 mod installation_definition;
+#[path = "build_platform.rs"]
+mod platform;
 use std::{env, path::PathBuf};
+
+const SERVER_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 fn main() {
     println!("cargo:rerun-if-env-changed=ANA_SERVER_BUILD_METADATA_DIR");
-    println!("cargo:rerun-if-env-changed=XCSS_WEB_DIST");
+    println!("cargo:rerun-if-env-changed=ANA_SERVER_WEB_DIST");
     println!("cargo:rerun-if-env-changed=ANA_SERVER_SOURCE_REVISION");
     let target = env::var("TARGET").expect("Cargo provides TARGET to build scripts");
     let revision = env::var("ANA_SERVER_SOURCE_REVISION").unwrap_or_else(|_| "unbound".to_owned());
-    if revision != "unbound"
-        && (revision.len() != 40
-            || !revision
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
-    {
+    if revision != "unbound" && !git_revision(&revision) {
         panic!("ANA_SERVER_SOURCE_REVISION must be 40 lowercase hexadecimal characters");
     }
-    if target != "x86_64-unknown-linux-gnu" {
+    if target != SERVER_TARGET {
         panic!("all ana-server server builds require x86_64-unknown-linux-gnu");
     }
     println!("cargo:rustc-env=ANA_SERVER_SOURCE_REVISION={revision}");
     println!("cargo:rustc-env=ANA_SERVER_BUILD_TARGET={target}");
-    let source = include_str!("../server-foundation/IMPORT_REVISION").trim();
+    let imported_revision = include_str!("src/platform/IMPORT_REVISION").trim();
     assert!(
-        source.len() == 40
-            && source
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        git_revision(imported_revision),
         "the local XCSS import requires a full lowercase Git revision for provenance",
     );
-    println!("cargo:rustc-env=XCSS_REVISION={source}");
-    println!("cargo:rerun-if-changed=../server-foundation/IMPORT_REVISION");
+    let platform_revision = if revision == "unbound" {
+        imported_revision
+    } else {
+        &revision
+    };
+    println!("cargo:rustc-env=ANA_SERVER_PLATFORM_REVISION={platform_revision}");
+    println!("cargo:rerun-if-changed=src/platform/IMPORT_REVISION");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
-    let web_root = env::var_os("XCSS_WEB_DIST")
+    let web_root = env::var_os("ANA_SERVER_WEB_DIST")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             root.parent()
@@ -44,13 +45,23 @@ fn main() {
                 .expect("server crate within workspace")
                 .join("web/dist")
         });
-    xcss::web_assets::build::generate(&web_root).expect("build current embedded Web assets");
-    emit_installation_metadata();
+    platform::web_assets_build::generate(&web_root).expect("build current embedded Web assets");
+    emit_installation_metadata(&revision);
 }
 
-fn emit_installation_metadata() {
+fn git_revision(revision: &str) -> bool {
+    revision.len() == 40
+        && revision
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn emit_installation_metadata(revision: &str) {
+    use platform::contracts::{
+        ReleaseIdentity, STATE_CONTRACT_VERSION, SchemaIdentity, StateContract, StateResource,
+        StateResourceKind, StateSchemaIdentity,
+    };
     use sha2::{Digest, Sha256};
-    use xcss::contracts::{StateContract, StateResource, StateResourceKind, StateSchemaIdentity};
     let Some(destination) = std::env::var_os("ANA_SERVER_BUILD_METADATA_DIR") else {
         return;
     };
@@ -59,10 +70,13 @@ fn emit_installation_metadata() {
         destination.is_absolute() && destination.is_dir(),
         "explicit metadata destination must exist and be absolute"
     );
-    let revision = std::env::var("ANA_SERVER_SOURCE_REVISION")
-        .expect("release metadata requires a source-bound build");
+    assert_ne!(
+        revision, "unbound",
+        "release metadata requires a source-bound build"
+    );
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let hash = database_definition::SCHEMA_SHA256;
-    let schema = xcss::contracts::SchemaIdentity::new(
+    let schema = SchemaIdentity::new(
         database_definition::APPLICATION,
         database_definition::SCHEMA_APPLICATION_VERSION,
         u64::try_from(database_definition::SCHEMA_REVISION)
@@ -71,10 +85,10 @@ fn emit_installation_metadata() {
     )
     .expect("schema identity");
     let contract = StateContract {
-        contract_version: xcss::contracts::STATE_CONTRACT_VERSION,
+        contract_version: STATE_CONTRACT_VERSION,
         application: database_definition::APPLICATION.into(),
-        application_version: std::env::var("CARGO_PKG_VERSION").unwrap(),
-        source_revision: revision.clone(),
+        application_version: version.clone(),
+        source_revision: revision.into(),
         schema: Some(StateSchemaIdentity {
             revision: u64::try_from(database_definition::SCHEMA_REVISION)
                 .expect("schema revision is non-negative"),
@@ -103,15 +117,12 @@ fn emit_installation_metadata() {
     };
     contract.validate().expect("current state contract");
     let bytes = serde_json::to_vec(&contract).unwrap();
-    let digest = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let identity = xcss::contracts::ReleaseIdentity {
+    let digest = hex::encode(Sha256::digest(&bytes));
+    let identity = ReleaseIdentity {
         product: database_definition::APPLICATION.into(),
-        version: std::env::var("CARGO_PKG_VERSION").unwrap(),
-        source_revision: revision,
-        target: xcss::server_target::SERVER_TARGET_TRIPLE.into(),
+        version,
+        source_revision: revision.into(),
+        target: SERVER_TARGET.into(),
         state_contract_sha256: digest,
     };
     identity.validate().expect("release identity");
@@ -127,7 +138,7 @@ fn emit_installation_metadata() {
     .unwrap();
     std::fs::write(destination.join("ana-server-state-contract.json"), bytes).unwrap();
     let generated = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
-        .join("xcss-web-assets.rs.manifest.json");
+        .join("ana-server-web-assets.rs.manifest.json");
     std::fs::copy(generated, destination.join("ana-server-web-assets.json"))
         .expect("copy exact embedded Web manifest");
     installation_definition::emit(

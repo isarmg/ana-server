@@ -2,6 +2,7 @@
 use crate::{
     contracts::{ContextData, Database, Parameter, Statement},
     credentials, filesystem,
+    support::{schema_identity::SchemaIdentity, sqlite},
 };
 use anyhow::{Context, ensure};
 use serde_json::Value;
@@ -25,7 +26,7 @@ async fn open(path: &Path, readonly: bool) -> anyhow::Result<SqliteConnection> {
     connection
         .execute("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF")
         .await?;
-    xcsc::sqlite::enable_defensive(&mut connection).await?;
+    sqlite::enable_defensive(&mut connection).await?;
     Ok(connection)
 }
 
@@ -113,10 +114,10 @@ async fn check_connection(
         database.fingerprint_algorithm == "sqlite-schema-v1",
         "unsupported schema fingerprint algorithm"
     );
-    let fingerprint = xcsc::sqlite::schema_fingerprint(&mut *connection).await?;
+    let fingerprint = sqlite::schema_fingerprint(&mut *connection).await?;
     database.schema_identity.verify_fingerprint(&fingerprint)?;
     if let Some(stamp) = &database.schema_stamp {
-        xcsc::sqlite::require_current_schema(connection, stamp).await?;
+        sqlite::require_current_schema(connection, stamp).await?;
     }
     let integrity: String = sqlx::query_scalar("PRAGMA integrity_check(1)")
         .fetch_one(&mut *connection)
@@ -184,9 +185,6 @@ async fn check_connection(
     }
     if !database.reset_administrator.is_empty() {
         check_administrator(context, connection).await?;
-    }
-    for algorithm in &database.validation {
-        crate::validation::database(context, connection, algorithm).await?;
     }
     Ok(())
 }
@@ -282,7 +280,7 @@ struct Parameters {
     administrator_id: String,
     event_id: String,
     now: i64,
-    schema: xcsc::contracts::SchemaIdentity,
+    schema: SchemaIdentity,
     uuid: String,
 }
 impl Parameters {
@@ -407,19 +405,6 @@ fn parameter(
                 .to_be_bytes()
                 .to_vec(),
             ))
-        }
-        "secret" => {
-            let reference = parameter
-                .value
-                .as_str()
-                .context("secret parameter must name a declared field")?;
-            ensure!(
-                parameter.r#type == "blob",
-                "secret SQL parameter must be BLOB"
-            );
-            Ok(Bound::Blob(crate::validation::secret_value(
-                context, reference,
-            )?))
         }
         "literal" | "metadata_policy_revision" => match (&parameter.r#type[..], &parameter.value) {
             ("text", Value::String(value)) => Ok(Bound::Text(value.clone())),

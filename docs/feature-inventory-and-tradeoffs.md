@@ -1,6 +1,6 @@
 # ana-server 完整功能与取舍清单
 
-本文描述 ana-server 当前工作树的服务端、xcss-web 管理 Web、协议、存储和交付边界。
+本文描述 ana-server 当前工作树的服务端、React 管理后台、协议、存储和交付边界。
 服务端源码、`schema/generated/current_schema.sql` 和发行 manifest 是实现依据。
 移动队列、FFI、Android/iOS 权限与交互由 [ana 文档](https://github.com/isarmg/ana/blob/main/docs/README.md)维护。
 
@@ -27,7 +27,7 @@
 ### 1.3 两类“用户”和两类 `role`
 
 控制面只有 Administrator。`_common_administrators` 表不保存 `role`，Administrator Session 的 `role:"admin"` 是
-xcss wire 常量；其身份键是 `_common_administrators.username`。`accounts` 只是照片/视频归属的数据面
+平台接口常量；其身份键是 `_common_administrators.username`。`accounts` 只是照片/视频归属的数据面
 租户，不是低权限管理员，也不是客户端登录身份。管理员 username 即使与租户名称文字相同也不会关联。上传
 `resources.role` 表示同一资产内的资源用途，例如 `primary` 或 `thumbnail`，也不是权限角色。删除或改名
 任一概念时必须保持这三个命名空间彼此独立。
@@ -43,39 +43,39 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
 | MED-P-001 | Android/iOS 把授权范围内的照片、视频和设备生成缩略图备份到自托管 ana-server | ana 仓库、`crates/server` | 核心 | 高 | 项目不再是完整移动媒体备份系统 | 两平台至少一条原始媒体+缩略图端到端 |
-| MED-P-002 | ana-server 唯一支持 `x86_64-unknown-linux-gnu`，正式主机唯一为 Linux AMD64 | `xcss::server_target`、server `build.rs`、release/systemd/scripts | 保障 | 高 | 会产生未经验证的 ana-server 平台制品 | 非目标编译、错误 ELF、错误 uname、systemd architecture |
+| MED-P-002 | ana-server 唯一支持 `x86_64-unknown-linux-gnu`，正式主机唯一为 Linux AMD64 | server `build.rs`、release/systemd/scripts | 保障 | 高 | 会产生未经验证的 ana-server 平台制品 | 非目标编译、错误 ELF、错误 uname、systemd architecture |
 | MED-P-004 | ana-server 软件为 `1.0.4`、数据库合同为 `v1`/revision 1，ana 发行与移动状态另有独立身份 | metadata、ana 移动端状态版本、release identity | 保障 | 高 | 混用版本维度会误拒绝兼容状态或误收旧状态 | 各边界按自己的 product/version/revision 精确拒绝 |
 | MED-P-005 | 数据库只接受当前精确结构 | ana-server CLI、ana 本地数据库打开流程 | 保障 | 高 | 在线转换会把未知状态带入服务进程 | CLI 清单；Schema mismatch 只读失败 |
 | MED-P-006 | ana-server 配置位于 `config/`，部署材料由仓库内的安装工具及产品安装定义生成；移动客户端只存在于独立 ana 仓库 | 仓库目录 | 开发运维 | 低 | 跨仓库路径和构建命令易被混用 | README、CI 和脚本只引用实际存在的目录 |
 | MED-P-007 | React 管理 Web 位于 `web/`，由 Vite 构建并随 ana-server 交付 | 目录结构、workspace scripts | 开发运维 | 低 | 客户端代码位置不一致，维护人员难以识别边界 | README、CI、构建脚本使用统一路径 |
 | MED-P-008 | 原始媒体在 ana-server 使用 `plain-v1` 明文字节，传输机密性由反向代理 HTTPS 或 WireGuard 提供 | `StorageEncoding::PlainV1`、ana `crates/crypto` | 核心 | 高 | 改成端到端密文会重写缩略图、恢复、去重和密钥生命周期 | byte-for-byte round trip；HTTP 明文直连不得公网暴露 |
-| MED-P-009 | ana-server 直接编译仓库内的 XCSS。Web 样式和字体有来源及逐文件 SHA-256，npm 依赖由锁文件固定 | Cargo、`web/vendor/xcss/SOURCE.json`、`web/package-lock.json` | 保障 | 高 | 平台行为随未固定依赖漂移 | locked 独立构建、XCSS 本地来源校验与 Web 门禁 |
+| MED-P-009 | ana-server 直接编译自己的平台模块。Web 样式和字体有来源及逐文件 SHA-256，npm 依赖由锁文件固定 | Cargo、`web/src/styles/SOURCE.json`、`web/package-lock.json` | 保障 | 高 | 平台行为随未固定依赖漂移 | locked 独立构建、XCSS 本地来源校验与 Web 门禁 |
 
 ## 3. 身份、认证与请求边界
 
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
-| MED-A-001 | 控制面只有 Administrator，平台表由 xcss Composer 生成 | `_common_administrators`、Admin Core | 核心 | 高 | 删除认证会公开备份实例与路径 | Session 固定 admin；无产品管理员表 |
+| MED-A-001 | 控制面只有 Administrator，平台表由 安装契约生成器 生成 | `_common_administrators`、Admin Core | 核心 | 高 | 删除认证会公开备份实例与路径 | Session 固定 admin；无产品管理员表 |
 | MED-A-002 | 仅ana-server 安装流程从 stdin 读取初始密码并初始化当前状态；已有身份不会被覆盖 | 安装材料、包内 `setup`、Admin Core | 保障 | 高 | 避免秘密写入配置或环境，避免隐式重置账户 | 空库初始化、已有管理员保持不变 |
-| MED-A-003 | Administrator username 使用 xcss 唯一 canonical 规则：登录 candidate 1..64 printable ASCII，经 trim ASCII + lowercase 后必须为 3..64 bytes、首尾字母数字、字符仅 `[a-z0-9._-]` | `normalize_administrator_username`、`require_canonical_administrator_username`、Schema CHECK | 保障 | 中 | 同一身份可用大小写/空白变体绕过限流或唯一约束，跨项目身份语义会漂移 | 大小写/首尾空白正例；`@`、Unicode、内部空白、控制字符、首尾分隔符和超长负例 |
-| MED-A-004 | 管理员密码只接受 xcss 当前 Argon2id 策略 | Admin Core、Admin Auth | 保障 | 高 | 产品不能另设 hash 分支 | PHC 参数与口令策略负例 |
-| MED-A-005 | 三个浏览器认证入口精确为 `/api/v1/auth/login`、`/api/v1/auth/session`、`/api/v1/auth/logout` | xcss path constants、`routes.rs` | 保障 | 中 | 路径漂移破坏共享客户端；别名扩大攻击面 | method/path 矩阵，合同外路径拒绝 |
-| MED-A-006 | 登录 body 精确 username/password，Session 使用平台五字段合同 | xcss Axum Adapter、Contracts | 保障 | 中 | 产品不能重解释认证结果 | strict DTO、401/403、ErrorEnvelope |
-| MED-A-007 | 管理员登录按实际数据库限制每 60 秒 60 次尝试；不识别访客 IP，保留有界请求体读取与 Argon2 并发等待上限 | xcss Admin Core | 保障 | 高 | 密码验证和请求体不得耗尽服务全局容量 | 共享 Adapter 套件 |
-| MED-A-008 | 未知账户执行当前 dummy hash | xcss Admin Core | 保障 | 中 | 避免账户存在性时序差异 | dummy verification 测试 |
-| MED-A-009 | 管理 Session/CSRF token 只以摘要存储 | xcss Admin SQLite | 保障 | 高 | 产品不得另存明文 token | `_common_admin_sessions` 当前 DDL |
-| MED-A-010 | 固定每管理员 32、全局 1024 Session，空闲 30 分钟、绝对 12 小时 | xcss Admin Policy | 保障 | 高 | 无产品 TTL 配置或分叉限额 | 过期、上限、last_seen 写入节流 |
-| MED-A-011 | 恢复 Session 轮换当前 CSRF 摘要，客户端协调并发认证请求 | xcss Admin Core、admin-web | 保障 | 中 | 不保留产品历史 CSRF 窗口 | 恢复、失效旧 token、并发客户端测试 |
-| MED-A-012 | 写管理请求要求单个 CSRF、同源 Origin 与单一 Host/URI authority | xcss Axum Adapter | 保障 | 高 | 禁止跨站和重复头歧义 | 共享 Axum/Hyper 套件 |
-| MED-A-013 | 反向代理 HTTPS 使用 `__Host-admin-ana-server-session` 和 Secure。直连 HTTP 使用独立的 `admin-http-ana-server-session`，两者均使用 HttpOnly、SameSite=Strict 和 Path=/ | xcss Axum Adapter | 保障 | 低 | 不提供产品 Cookie 别名 | 同一 HTTP 后端验证两种会话 |
-| MED-A-015 | 数据面 accounts 与管理面 _common_administrators 完全分离 | 产品移动授权、xcss 管理授权 | 核心 | 高 | 同名账户不共享凭据或权限 | 移动 /v1 与管理 /api/v1 分域 |
+| MED-A-003 | Administrator username 使用 统一的管理员账号规范：登录 candidate 1..64 printable ASCII，经 trim ASCII + lowercase 后必须为 3..64 bytes、首尾字母数字、字符仅 `[a-z0-9._-]` | `normalize_administrator_username`、`require_canonical_administrator_username`、Schema CHECK | 保障 | 中 | 同一身份可用大小写/空白变体绕过限流或唯一约束，跨项目身份语义会漂移 | 大小写/首尾空白正例；`@`、Unicode、内部空白、控制字符、首尾分隔符和超长负例 |
+| MED-A-004 | 管理员密码只接受 当前 Argon2id 策略 | Admin Core、Admin Auth | 保障 | 高 | 产品不能另设 hash 分支 | PHC 参数与口令策略负例 |
+| MED-A-005 | 三个浏览器认证入口精确为 `/api/v1/auth/login`、`/api/v1/auth/session`、`/api/v1/auth/logout` | 管理接口路径常量、`routes.rs` | 保障 | 中 | 路径漂移破坏共享客户端；别名扩大攻击面 | method/path 矩阵，合同外路径拒绝 |
+| MED-A-006 | 登录 body 精确 username/password，Session 使用平台五字段合同 | Axum 管理适配层、Contracts | 保障 | 中 | 产品不能重解释认证结果 | strict DTO、401/403、ErrorEnvelope |
+| MED-A-007 | 管理员登录按实际数据库限制每 60 秒 60 次尝试；不识别访客 IP，保留有界请求体读取与 Argon2 并发等待上限 | 管理员认证模块 | 保障 | 高 | 密码验证和请求体不得耗尽服务全局容量 | 共享 Adapter 套件 |
+| MED-A-008 | 未知账户执行当前 dummy hash | 管理员认证模块 | 保障 | 中 | 避免账户存在性时序差异 | dummy verification 测试 |
+| MED-A-009 | 管理 Session/CSRF token 只以摘要存储 | 管理员 SQLite 存储 | 保障 | 高 | 产品不得另存明文 token | `_common_admin_sessions` 当前 DDL |
+| MED-A-010 | 固定每管理员 32、全局 1024 Session，空闲 30 分钟、绝对 12 小时 | 管理员会话策略 | 保障 | 高 | 无产品 TTL 配置或分叉限额 | 过期、上限、last_seen 写入节流 |
+| MED-A-011 | 恢复 Session 轮换当前 CSRF 摘要，客户端协调并发认证请求 | 管理员认证模块、admin-web | 保障 | 中 | 不保留产品历史 CSRF 窗口 | 恢复、失效旧 token、并发客户端测试 |
+| MED-A-012 | 写管理请求要求单个 CSRF、同源 Origin 与单一 Host/URI authority | Axum 管理适配层 | 保障 | 高 | 禁止跨站和重复头歧义 | Axum 认证回归测试 |
+| MED-A-013 | 反向代理 HTTPS 使用 `__Host-admin-ana-server-session` 和 Secure。直连 HTTP 使用独立的 `admin-http-ana-server-session`，两者均使用 HttpOnly、SameSite=Strict 和 Path=/ | Axum 管理适配层 | 保障 | 低 | 不提供产品 Cookie 别名 | 同一 HTTP 后端验证两种会话 |
+| MED-A-015 | 数据面 accounts 与管理面 _common_administrators 完全分离 | 产品移动授权、管理员会话授权 | 核心 | 高 | 同名账户不共享凭据或权限 | 移动 /v1 与管理 /api/v1 分域 |
 | MED-A-016 | 管理员创建备份账号，默认配额 100 GiB。设备用账号密码登录取得独立令牌，同一账号可以绑定多台手机 | `account_login.rs`、`admin.rs`、`accounts`、`devices` | 核心 | 高 | 账号或设备状态混淆会影响媒体归属 | 密码校验、账号隔离、令牌撤销、多设备登录 |
 | MED-A-017 | 移动接口接受有效设备令牌或 API 密钥。重设账号密码或撤销设备时清除相关凭据 | `auth.rs`、`admin.rs` | 核心 | 高 | 失效凭据仍可能访问图库 | 设备令牌/API 密钥、设备撤销、跨账号访问 |
 | MED-A-018 | API Key 原值只在创建响应出现一次，库中存 hash/prefix，可列出和撤销 | `api_access.rs`、`api_keys` | 建议保留 | 高 | 自动化/额外客户端只能保存设备 token；明文保存会泄漏 | 创建、列表不含 token、撤销、last_used |
 | MED-A-019 | `/metrics` 使用与其他身份分离的可选 Bearer `METRICS_TOKEN` | `metrics.rs`、Config | 保障 | 中 | 聚合容量可被公开，或监控被迫保存 Administrator Cookie | 无/错/对 token；空配置语义 |
 | MED-A-020 | 登录按实际账号计数，未知账号共用限额。密码校验使用有界工作池 | `login_admission.rs`、`account_login.rs` | 保障 | 高 | 匿名请求可能耗尽校验资源 | 密码失败、账号隔离、工作池容量 |
 | MED-A-021 | 反向代理或 WireGuard 提供传输加密；管理 Cookie 随显式会话模式选择，忽略 X-Forwarded-Proto | `router`、`development` | 保障 | 高 | 安全部署边界必须由入口与防火墙保证 | Cookie 属性、伪造转发头不影响启动/业务 |
-| MED-A-022 | 所有 HTTP 错误统一 xcss `ErrorEnvelope`，429 保留 `Retry-After` | `error.rs`、`xcss::error` | 保障 | 中 | Web/移动端需要项目专用错误分支，或内部文本泄漏 | 400/401/403/404/409/429/500 exact keys |
+| MED-A-022 | 所有 HTTP 错误统一 `ErrorEnvelope`，429 保留 `Retry-After` | `error.rs`、`platform::error` | 保障 | 中 | Web/移动端需要项目专用错误分支，或内部文本泄漏 | 400/401/403/404/409/429/500 exact keys |
 
 ## 4. 上传协议、配额与对象存储
 
@@ -130,7 +130,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 两端原生交互、权限、后台调度、队列和恢复校验见 ana 仓库；本仓库只验证服务端协议与数据行为。
 接口消费者与管理员身份边界见[接口与消费者边界](https://github.com/isarmg/ana-server/blob/main/docs/interface-consumers.md)。
 
-## 7. 基于 Rust/xcss-web 的管理员 Web
+## 7. React 管理后台
 
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
@@ -140,22 +140,22 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | MED-W-004 | 管理页创建备份账号、重设密码、编辑配额和撤销设备。已撤销且没有备份记录的设备可以删除 | `AccountSettings`、`Overview`、`UserDetails` | 核心 | 高 | 撤销凭据后仍能访问，或误删有数据的设备 | 账号创建、密码重设、设备撤销和删除、配额 |
 | MED-W-005 | 管理响应在解码为 DTO 时验证必需字段、类型、整数和条数。账号详情和日志再核对请求范围 | `web/src/models.js`、`web/src/api.js` | 保障 | 中 | 漂移或超出请求范围的响应会进入组件 | 缺失/错误类型、超大整数、错误账号或日期；允许额外响应字段 |
 | MED-W-006 | 界面支持 system/light/dark 主题，认证状态只保存在内存 | Shell 主题选择器 | 可选 | 低 | 私有外观与平台漂移 | 移动明暗主题 WCAG AA、无横向溢出 |
-| MED-W-007 | xcss tokens/reset/accessibility 提供 focus、reduced motion、forced colors 基线 | CSS imports、`data-xcss-scope` | 保障 | 中 | 基础行为跨项目漂移 | keyboard、focus、high contrast、CSS digest |
-| MED-W-008 | 业务 CSS 仅保留 `.media-*` 布局，导航/表单/弹窗/通知来自共享 UI，字体使用 Maple 同源资产 | `web/src/styles.css`、xcss CSS imports | 建议保留 | 中 | 重复平台样式重新分叉 | 禁止私有字体/token、窄屏、长文本、progress |
+| MED-W-007 | 样式 tokens/reset/accessibility 提供 focus、reduced motion、forced colors 基线 | CSS imports、`data-xcss-scope` | 保障 | 中 | 基础行为跨项目漂移 | keyboard、focus、high contrast、CSS digest |
+| MED-W-008 | 业务 CSS 仅保留 `.media-*` 布局，导航/表单/弹窗/通知来自共享 UI，字体使用 Maple 同源资产 | `web/src/styles.css`、样式导入 | 建议保留 | 中 | 重复平台样式重新分叉 | 禁止私有字体/token、窄屏、长文本、progress |
 | MED-W-009 | 生产 Web 使用 Node 26.7.0 和 npm 锁文件中的 React、Vite 版本 | `.node-version`、`web/package-lock.json` | 开发运维 | 中 | 开发、CI 与发行 bundle 不可复现 | engine、`npm ci`、生产构建 |
 | MED-W-010 | Vite 生成带哈希的 JS、CSS 和字体。发布构建记录实际模块及文件摘要，打包时核对上游归档和许可证 | `web/vite.config.mjs`、`web/frontend-receipt.mjs`、`scripts/build-server.py` | 开发运维 | 高 | 二进制、字体和发行 manifest 混代 | 构建门禁、实际 dist 浏览器测试 |
-| MED-W-011 | xcss 自动生成内嵌清单绑定 HTML/JS/CSS/WOFF2/许可证；发行只附清单，HTTP 与校验共用 binary 字节，保留 CSP 和 nosniff | `web_assets.rs`、`admin.rs`、安装工具的 `package.py` | 保障 | 高 | 字体 404、缺少许可证或发布内容漂移 | 全清单实际 HTTP 字节/类型、HEAD/ETag、篡改/重写清单拒绝 |
+| MED-W-011 | 服务端构建自动生成内嵌清单绑定 HTML/JS/CSS/WOFF2/许可证；发行只附清单，HTTP 与校验共用 binary 字节，保留 CSP 和 nosniff | `web_assets.rs`、`admin.rs`、安装工具的 `package.py` | 保障 | 高 | 字体 404、缺少许可证或发布内容漂移 | 全清单实际 HTTP 字节/类型、HEAD/ETag、篡改/重写清单拒绝 |
 
 ## 8. SQLite、运行锁、离线检查、发布与供应链
 
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
-| MED-R-001 | ana-server 数据库 Schema identity 为 ana-server v1、revision 1，当前 SHA-256 由 `database_definition.rs` 定义，管理员和平台 DDL 由 xcss 组合 | `crates/server/src/database_definition.rs`、`schema/generated/current_schema.sql` | 保障 | 高 | 错库或 DDL drift 必须拒绝 | metadata、现场 fingerprint、当前身份精确校验 |
+| MED-R-001 | ana-server 数据库 Schema identity 为 ana-server v1、revision 1，当前 SHA-256 由 `database_definition.rs` 定义，管理员和平台 DDL 由安装契约生成器组合 | `crates/server/src/database_definition.rs`、`schema/generated/current_schema.sql` | 保障 | 高 | 错库或 DDL drift 必须拒绝 | metadata、现场 fingerprint、当前身份精确校验 |
 | MED-R-003 | ana-server 持完整运行锁后仅复制一次 main/WAL/journal 私有 generation，源未变化确认后在同一快照上完成 schema、integrity、FK、管理员和业务授权检查 | `crates/server/src/database.rs` | 保障 | 高 | 启动验证可能读取跨时刻混合状态或写源库 | WAL、并发变化、symlink、cleanup |
 | MED-R-004 | ana-server open 使用 WAL、foreign keys、busy timeout，离线 setup 做 integrity/FK 校验 | `database.rs`、生成材料和 包内安装辅助程序 | 保障 | 高 | 并发/损坏行为不可预测 | PRAGMA、corruption、FK violation |
 | MED-R-005 | runtime lock 同时绑定数据库与 DATA_DIR，防止两个 ana-server 管同一状态 | `runtime_lock.rs` | 保障 | 高 | 双实例可同时提交、清理和改账户路径 | 同 DB/不同 data、同 data/不同 DB、symlink/hardlink |
 | MED-R-006 | 包内 setup 只读核对当前结构、完整性和管理员状态。HTTP 上传与读取验证实际内容 | 生成契约、安装工具、`storage.rs` | 开发运维 | 高 | 数据损坏可能遗漏 | 源字节及 mtime 不变、结构漂移、文件完整性 |
-| MED-R-007 | `/healthz` 为最小存活检查；`/readyz` 检查 DB/storage；详细诊断要求管理员 | xcss Runtime | 开发运维 | 中 | 负载均衡需区分可响应与可写服务 | 匿名无内部信息、诊断认证、任务监督 |
+| MED-R-007 | `/healthz` 为最小存活检查；`/readyz` 检查 DB/storage；详细诊断要求管理员 | 服务生命周期模块 | 开发运维 | 中 | 负载均衡需区分可响应与可写服务 | 匿名无内部信息、诊断认证、任务监督 |
 | MED-R-008 | Prometheus 文本只暴露聚合 user/device/resource/bytes/upload 指标 | `metrics.rs` | 开发运维 | 中 | 容量不可监控；若加 labels 不慎会泄漏用户名/路径 | content type、token、无高基数/Secret |
 | MED-R-009 | 同次构建导出 source revision、target、现行 Schema 与 Web 清单，发行包身份与 SHA-256 校验元数据 | `build.rs`、安装工具 | 保障 | 高 | 不同代制品可混用 | 校验摘要与身份一致、精确pin |
 | MED-R-010 | 发行包的 SHA-256 校验清单约束文件、mode、size、SHA，拒绝额外/缺失/链接 | 安装工具的 `package.py` | 保障 | 高 | 安装树内容无法证明 | missing/extra/tamper/symlink/hardlink/mode |

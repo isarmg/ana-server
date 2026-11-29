@@ -82,6 +82,24 @@ fn untrusted_material_json_cannot_repeat_fields_or_append_values() {
         assert!(crate::strict_json::decode::<Value>(input).is_err());
     }
 }
+
+#[test]
+fn unsupported_installation_payloads_must_be_empty() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../scripts/install-contract.schema.json")).unwrap();
+    for pointer in [
+        "/properties/secrets",
+        "/$defs/database/properties/validation",
+    ] {
+        let validator = jsonschema::validator_for(schema.pointer(pointer).unwrap()).unwrap();
+        assert!(validator.is_valid(&json!([])));
+        assert!(!validator.is_valid(&json!([null])));
+        assert!(!validator.is_valid(&Value::Null));
+    }
+    let validator = jsonschema::validator_for(&schema["properties"]["media"]).unwrap();
+    assert!(validator.is_valid(&Value::Null));
+    assert!(!validator.is_valid(&json!({})));
+}
 #[test]
 fn distinct_socket_wildcards_conflict_with_specific_listeners() {
     let constraint = rule("distinct-sockets", &["/a", "/b"], json!({}));

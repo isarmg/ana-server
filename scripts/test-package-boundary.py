@@ -233,8 +233,8 @@ class PackageBoundaryTests(unittest.TestCase):
             candidate.stage_notices(ROOT, destination)
             for relative, filename in (
                 ("LICENSE", "LICENSE"),
-                ("crates/server-foundation/LICENSE", "XCSS-LICENSE-APACHE"),
-                ("tools/install/foundation/LICENSE", "XCSC-LICENSE-APACHE"),
+                ("crates/server/src/platform/LICENSE", "XCSS-LICENSE-APACHE"),
+                ("tools/install/src/support/LICENSE", "XCSC-LICENSE-APACHE"),
             ):
                 self.assertEqual((destination / filename).read_bytes(), (ROOT / relative).read_bytes())
 
@@ -257,27 +257,26 @@ class PackageBoundaryTests(unittest.TestCase):
                     file.write_text(workflow.replace(reviewed, reference))
                     self.assertNotEqual(subprocess.run(command, cwd=source, capture_output=True).returncode, 0)
 
-    def test_integrated_xcss_receipt_binds_checkout_revision_and_real_font_paths(self):
+    def test_integrated_styles_receipt_binds_checkout_revision_and_font_sources(self):
         frontend = load_script("frontend_receipt", ROOT / "tools/install/scripts/frontend_receipt.py")
         web = ROOT / "web"
-        vendor = web / "vendor/xcss"
+        styles = web / "src/styles"
         revision = "b" * 40
         packages = frontend.Packages(web, ROOT, revision)
-        owner, directory, font_sources = packages.sdk_fonts()
-        self.assertEqual((owner, directory, font_sources),
-                         ("vendor/xcss", vendor / "web-fonts", "web-fonts"))
+        owner = packages.owner("src/styles/web-fonts/fonts.css")
+        self.assertEqual(owner, "src/styles")
         archive = packages.archive(owner)
         self.assertEqual(archive["package"]["name"], "@xcss/web")
         self.assertEqual(archive["package"]["license"], "Apache-2.0")
-        self.assertEqual(archive["files"]["LICENSE"], (vendor / "LICENSE").read_bytes())
-        source = json.loads((vendor / "SOURCE.json").read_text())
+        self.assertEqual(archive["files"]["LICENSE"], (styles / "LICENSE").read_bytes())
+        source = json.loads((styles / "SOURCE.json").read_text())
         self.assertEqual(archive["source"]["url"],
-                         f"https://github.com/isarmg/ana-server/tree/{revision}/web/vendor/xcss")
+                         f"https://github.com/isarmg/ana-server/tree/{revision}/web/src/styles")
         for filename in ("provenance.json", "CJK-LICENSE.txt", "MapleMonoFull-Regular.woff2"):
-            key = f"{font_sources}/{filename}"
+            key = f"web-fonts/{filename}"
             self.assertEqual(hashlib.sha256(archive["files"][key]).hexdigest(), source["files"][key])
-        with self.assertRaisesRegex(ValueError, "source contract"):
-            packages.git_vendor(owner, {**source, "package": "xcss-web"})
+        with self.assertRaisesRegex(ValueError, "exact product source revision"):
+            frontend.Packages(web, ROOT, "invalid").archive(owner)
 
     def test_ana_upgrade_uses_publication_repository_and_product_archive_name(self):
         upgrade = load_script("upgrade", ROOT / "tools/install/scripts/upgrade.py")

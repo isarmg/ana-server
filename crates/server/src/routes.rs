@@ -1,3 +1,4 @@
+use crate::platform::server_http::{ContractJson, ContractPath};
 use ana_protocol::{
     API_BASE_PATH, CompleteUploadResponse, CreateUploadRequest, CreateUploadResponse, EmptyRequest,
     MediaKind, ResourceManifest, StorageEncoding, UPLOAD_OPERATION_HEADER, UploadDisposition,
@@ -22,7 +23,6 @@ use tokio::{
     time::timeout,
 };
 use uuid::Uuid;
-use xcss::server_cli::{ContractJson, ContractPath};
 
 use crate::{
     account_login, admin, api_access, audit,
@@ -47,16 +47,19 @@ const UPLOAD_MANIFEST_BODY_LIMIT: usize = 1024 * 1024;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub web_directory: Option<Arc<xcss::web_assets::DirectoryAssets>>,
+    pub web_directory: Option<Arc<crate::platform::web_assets::DirectoryAssets>>,
     pub pool: SqlitePool,
     pub storage: LocalStorage,
     pub config: Arc<Config>,
     pub login_admission: LoginAdmission,
     pub upload_admission: UploadAdmission,
     pub completion_admission: UploadAdmission,
-    pub administrator:
-        Arc<xcss::admin_core::AdministratorService<xcss::admin_sqlite::SqliteAdministratorStore>>,
-    pub administrator_origin: xcss::admin_axum::AdministratorOriginPolicy,
+    pub administrator: Arc<
+        crate::platform::admin_core::AdministratorService<
+            crate::platform::admin_sqlite::SqliteAdministratorStore,
+        >,
+    >,
+    pub administrator_origin: crate::platform::admin_axum::AdministratorOriginPolicy,
 }
 
 #[derive(Clone)]
@@ -152,7 +155,7 @@ pub(crate) async fn run_completion<T: Send + 'static>(
 
 pub fn router(
     state: AppState,
-    runtime: xcss::server_runtime::RuntimeHandle,
+    runtime: crate::platform::server_runtime::RuntimeHandle,
 ) -> Result<Router, AppError> {
     const JSON_BODY_LIMIT: usize = 256 * 1024;
     let protected = Router::new()
@@ -251,7 +254,7 @@ pub fn router(
         .nest(API_BASE_PATH, mobile_api)
         .merge(admin_protected);
 
-    let platform = xcss::server_runtime::platform_router(
+    let platform = crate::platform::server_runtime::platform_router(
         runtime,
         APPLICATION,
         state.administrator_origin,
@@ -270,7 +273,7 @@ pub fn router(
         })
         .layer(axum::middleware::from_fn(log_request))
         .layer(axum::middleware::from_fn(
-            xcss::server_cli::request_context_middleware,
+            crate::platform::server_http::request_context_middleware,
         )))
 }
 
@@ -829,7 +832,7 @@ async fn log_request(
     use tracing::Instrument;
     let request_id = request
         .extensions()
-        .get::<xcss::contracts::RequestId>()
+        .get::<crate::platform::contracts::RequestId>()
         .map(|value| value.as_str().to_owned())
         .unwrap_or_default();
     let span = tracing::info_span!("http.request", request_id = request_id.as_str());

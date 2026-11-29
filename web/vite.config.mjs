@@ -6,9 +6,9 @@ import { frontendReceipt } from './frontend-receipt.mjs';
 const root = fileURLToPath(new URL('.', import.meta.url));
 const fontLicenses = ['OFL.txt', 'CJK-LICENSE.txt', 'NORMAL-LICENSE.txt'];
 const licenses = Object.fromEntries(fontLicenses.map((name) => [
-  name, new URL(`./vendor/xcss/web-fonts/${name}`, import.meta.url),
+  name, new URL(`./src/styles/web-fonts/${name}`, import.meta.url),
 ]));
-licenses['LICENSE-xcss-Apache-2.0.txt'] = new URL('./vendor/xcss/LICENSE', import.meta.url);
+licenses['LICENSE-xcss-Apache-2.0.txt'] = new URL('./src/styles/LICENSE', import.meta.url);
 
 export default defineConfig({
   root,

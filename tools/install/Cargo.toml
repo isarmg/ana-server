@@ -17,10 +17,10 @@ clap = { version = "4.6.7", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-hkdf = "0.13"
-hmac = "0.13"
 tokio = { version = "1.53.2", features = ["macros", "rt-multi-thread"] }
-xcsc = { path = "foundation", version = "=1.0.0", features = ["offline-maintenance"] }
+libsqlite3-sys = { version = "=0.39.1", features = ["bundled"] }
+thiserror = "2"
+zeroize = "1.9.1"
 argon2 = { version = "0.5", features = ["std"] }
 base64 = "0.23.1"
 jsonschema = { version = "0", default-features = false }

@@ -12,7 +12,9 @@ import sys
 sys.dont_write_bytecode=True
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 
-PRODUCTS = {'xcos', 'xczs', 'xocs', 'xscs', 'xsos', 'ana-server'}
+PRODUCT = 'ana-server'
+TARGET = 'x86_64-unknown-linux-gnu'
+SERVICES = [{'name': 'ana-server.service', 'path': 'share/systemd/ana-server.service', 'role': 'server'}]
 MANIFEST = 'share/package.json'
 CHECKSUM = 'share/package.sha256'
 MAX_FILES = 4096
@@ -115,7 +117,7 @@ def verify(package, *, installed=False):
     if set(identity) != {'product', 'version', 'source_revision', 'target', 'state_contract_sha256'}:
         raise ValueError('invalid release identity fields')
     product = identity['product']
-    if product not in PRODUCTS or identity['target'] != 'x86_64-unknown-linux-gnu':
+    if product != PRODUCT or identity['target'] != TARGET:
         raise ValueError('unsupported product or target')
     if not re.fullmatch(VERSION_PATTERN,identity['version']) or not re.fullmatch(r'[0-9a-f]{40}',identity['source_revision']) or not re.fullmatch(r'[0-9a-f]{64}',identity['state_contract_sha256']):
         raise ValueError('release identity is not canonical')
@@ -170,20 +172,10 @@ def verify(package, *, installed=False):
         raise ValueError('package contains undeclared or missing files')
     for entrypoint in (manifest['server'], manifest['setup']):
         if declared.get(entrypoint, {}).get('mode') != '0755': raise ValueError('entrypoint must be executable')
-    services = manifest['services']
-    if not isinstance(services, list) or not 1 <= len(services) <= 2:
+    if manifest['services'] != SERVICES:
         raise ValueError('invalid service writer coverage')
-    names = set()
-    for service in services:
-        if set(service) != {'name', 'path', 'role'}: raise ValueError('invalid service record')
-        allowed = {f'{product}.service': 'server'}
-        if product == 'xcos': allowed['xcos-mediamtx.service'] = 'media'
-        if allowed.get(service['name']) != service['role'] or service['name'] in names:
-            raise ValueError('uncontrolled service writer')
-        names.add(service['name'])
-        if service['path'] != f"share/systemd/{service['name']}" or service['path'] not in declared:
-            raise ValueError('service unit template is not verified payload')
-    if f'{product}.service' not in names: raise ValueError('main writer service is missing')
+    if SERVICES[0]['path'] not in declared:
+        raise ValueError('service unit template is not verified payload')
     return manifest
 
 def finalize(stage, identity_path, schema_path):
@@ -191,7 +183,8 @@ def finalize(stage, identity_path, schema_path):
     identity = loads(bytes_regular(identity_path))
     schema = loads(bytes_regular(schema_path))
     product = identity['product']
-    if product not in PRODUCTS: raise ValueError('unsupported product')
+    if product != PRODUCT or identity['target'] != TARGET:
+        raise ValueError('unsupported product or target')
     if (stage / MANIFEST).exists() or (stage / CHECKSUM).exists():
         raise ValueError('refusing to replace existing immutable release metadata')
     files = []
@@ -204,10 +197,8 @@ def finalize(stage, identity_path, schema_path):
         mode = 0o755 if name.startswith('bin/') or name == 'libexec/setup' or name.endswith('.sh') else 0o644
         path.chmod(mode)
         files.append({'path': name, 'mode': f'{mode:04o}', 'size': info.st_size, 'sha256': digest(path)})
-    services = [{'name': f'{product}.service', 'path': f'share/systemd/{product}.service', 'role': 'server'}]
-    if product == 'xcos': services.append({'name':'xcos-mediamtx.service','path':'share/systemd/xcos-mediamtx.service','role':'media'})
     manifest = {'manifest_version':1, 'identity':identity, 'schema_identity':schema,
-                'server':f'bin/{product}', 'setup':'libexec/setup', 'services':services, 'files':files}
+                'server':f'bin/{product}', 'setup':'libexec/setup', 'services':SERVICES, 'files':files}
     manifest_bytes = (json.dumps(manifest,sort_keys=True,separators=(',', ':'))+'\n').encode()
     (stage / 'share').mkdir(exist_ok=True)
     with (stage / MANIFEST).open('xb') as stream:

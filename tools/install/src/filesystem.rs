@@ -9,7 +9,6 @@ use std::{
     },
     path::Path,
 };
-use xcsc::fs_safety::EntryName;
 
 #[allow(unsafe_code)] // F_DUPFD_CLOEXEC atomically returns a new owned valid FD.
 pub fn inherited(descriptor: i32) -> anyhow::Result<File> {
@@ -66,6 +65,7 @@ pub fn private_directory(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn create(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     private_directory(path.parent().context("private file parent missing")?)?;
     let mut file = OpenOptions::new()
@@ -122,61 +122,6 @@ pub fn new_database(path: &Path) -> anyhow::Result<()> {
     file.flush()?;
     file.sync_all()?;
     File::open(path.parent().context("database parent missing")?)?.sync_all()?;
-    Ok(())
-}
-
-/// Publish service-readable configuration through the shared protected atomic primitive.
-pub fn configuration(path: &Path, bytes: &[u8], gid: u32) -> anyhow::Result<()> {
-    crate::contracts::normalized(path)?;
-    let parent = path.parent().context("configuration parent missing")?;
-    let existed = match fs::symlink_metadata(path) {
-        Ok(info) => {
-            ensure!(
-                info.is_file() && info.nlink() == 1,
-                "configuration type or links differs"
-            );
-            true
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return Err(error.into()),
-    };
-    if !existed && crate::creation::active() {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(path)?;
-        crate::creation::record(path, &file.metadata()?)?;
-        file.write_all(bytes)?;
-        rustix::fs::fchown(
-            &file,
-            Some(rustix::process::Uid::from_raw(0)),
-            Some(rustix::process::Gid::from_raw(gid)),
-        )?;
-        file.set_permissions(fs::Permissions::from_mode(0o640))?;
-        file.sync_all()?;
-        File::open(parent)?.sync_all()?;
-        return Ok(());
-    }
-    let directory = xcsc::fs_safety::ConfigurationDirectory::open(parent)?;
-    directory.replace(
-        &EntryName::new(path.file_name().context("configuration name missing")?)?,
-        bytes,
-    )?;
-    if !existed {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(path)?;
-        rustix::fs::fchown(
-            &file,
-            Some(rustix::process::Uid::from_raw(0)),
-            Some(rustix::process::Gid::from_raw(gid)),
-        )?;
-        file.set_permissions(fs::Permissions::from_mode(0o640))?;
-        file.sync_all()?;
-    }
     Ok(())
 }
 

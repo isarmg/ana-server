@@ -1,3 +1,4 @@
+use crate::platform::server_http::{ContractJson, ContractPath, ContractQuery};
 use axum::{
     Json,
     extract::{Request, State},
@@ -10,7 +11,6 @@ use futures_util::TryStreamExt as _;
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use uuid::Uuid;
-use xcss::server_cli::{ContractJson, ContractPath, ContractQuery};
 
 use crate::{
     account_login, database_definition::APPLICATION, error::AppError, routes::AppState,
@@ -155,7 +155,7 @@ pub(crate) async fn require_admin(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let identity = match xcss::admin_axum::authenticate_request(
+    let identity = match crate::platform::admin_axum::authenticate_request(
         &state.administrator,
         request.headers(),
         request.uri(),

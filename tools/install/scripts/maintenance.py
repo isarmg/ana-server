@@ -25,14 +25,13 @@ def run(args):
     try:
         manifest=package.verify(root,installed=True)
         product=manifest['identity']['product']
-        if product not in package.PRODUCTS:raise ValueError('unsupported product')
         if args.operation=='collect':
             if args.operation_id or args.username or args.minimum_age_seconds is None or args.keep_completed is None:raise ValueError('collection requires an explicit retention policy without write-operation arguments')
             print(json.dumps(material_store.collect(root,lock,args.minimum_age_seconds,args.keep_completed,args.execute),sort_keys=True))
             return
         if args.execute or args.minimum_age_seconds is not None or args.keep_completed is not None:raise ValueError('retention parameters only apply to explicit collection')
         entry=next(e for e in manifest['files'] if e['path']==manifest['setup'])
-        identity=service_identity(product,False,create=False)
+        identity=service_identity(product,create=False)
         common=['--product',product,'--root',str(root),'--config',str(config),'--json','--service-uid',str(identity[0]),'--service-gid',str(identity[1])]
         arguments=common+[args.operation];password=None
         if args.operation=='admin-reset':
@@ -85,7 +84,7 @@ def main():
     parser.add_argument('--config',type=Path)
     parser.add_argument('--json',action='store_true')
     parser.add_argument('--operation-id')
-    parser.add_argument('operation',choices=['check','admin-reset','regenerate-media','collect'])
+    parser.add_argument('operation',choices=['check','admin-reset','collect'])
     parser.add_argument('--minimum-age-seconds',type=int)
     parser.add_argument('--keep-completed',type=int)
     parser.add_argument('--execute',action='store_true')

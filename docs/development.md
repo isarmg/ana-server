@@ -1,8 +1,8 @@
 # 开发与发行验证
 
-构建目标为 Linux x86_64 GNU。Rust 和 Node.js 版本分别固定在 `rust-toolchain.toml` 和 `.node-version`。公共 Rust 模块来自本仓库内的 XCSS 导入。
+构建目标为 Linux x86_64 GNU。Rust 和 Node.js 版本分别固定在 `rust-toolchain.toml` 和 `.node-version`。服务端和离线安装器直接编译各自维护的模块。
 
-在仓库根目录执行 `npm ci --prefix web --ignore-scripts --no-audit` 和 `npm run build --prefix web`，然后执行 `cargo fmt --all -- --check`、`cargo test --workspace --locked` 和 `cargo clippy --workspace --all-targets --locked -- -D warnings`。根工作区、安装工具及 Web 各自提交锁文件，构建从 crates.io 和 npm 下载所需版本。开发监听与浏览器验收命令见 [管理后台维护说明](xcss-web.md)。
+在仓库根目录执行 `npm ci --prefix web --ignore-scripts --no-audit` 和 `npm run build --prefix web`，然后执行 `cargo fmt --all -- --check`、`cargo test --workspace --locked` 和 `cargo clippy --workspace --all-targets --locked -- -D warnings`。根工作区、安装工具及 Web 各自提交锁文件，构建从 crates.io 和 npm 下载所需版本。开发监听与浏览器验收命令见 [管理后台维护说明](admin-web.md)。
 
 `crates/server/src/config_definition.rs`、`installation_definition.rs`、当前 DDL 及构建入口生成与源码身份绑定的配置、凭据、资源和数据契约。仓库内的独立 setup 辅助程序实施初始化、校验及维护；产品源码中不保留运行入口不可达的安装实现。
 

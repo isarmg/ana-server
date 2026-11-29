@@ -1,10 +1,9 @@
-import "../vendor/xcss/web-fonts/boot.css";
-import "../vendor/xcss/design-tokens/tokens.css";
-import "../vendor/xcss/design-tokens/tokens.dark.css";
-import "../vendor/xcss/design-tokens/reset.css";
-import "../vendor/xcss/design-tokens/accessibility.css";
-import "../vendor/xcss/web-fonts/fonts.css";
-import "../vendor/xcss/admin-ui/styles.css";
+import "./styles/design-tokens/tokens.css";
+import "./styles/design-tokens/tokens.dark.css";
+import "./styles/design-tokens/reset.css";
+import "./styles/design-tokens/accessibility.css";
+import "./styles/web-fonts/fonts.css";
+import "./styles/admin-ui/styles.css";
 import "./styles.css";
 import "./startup.css";
 import { initialLocale, initialTheme } from "./preferences.js";

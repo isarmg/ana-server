@@ -147,10 +147,10 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
     };
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&config.data_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let service = xcss::admin_core::AdministratorService::new(
-        xcss::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
+    let service = crate::platform::admin_core::AdministratorService::new(
+        crate::platform::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
     );
-    use xcss::admin_core::AdministratorStore as _;
+    use crate::platform::admin_core::AdministratorStore as _;
     if service.store().administrator_count().await.unwrap() == 0 {
         crate::test_support::seed_administrator(
             &service,
@@ -161,8 +161,7 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
         .await
         .unwrap();
     }
-    let state =
-        crate::build_state(&config, pool.clone(), storage).expect("build xcss-backed test state");
+    let state = crate::build_state(&config, pool.clone(), storage).expect("build test state");
     upload_commit::reconcile_all(&state)
         .await
         .expect("reconcile uploads on test startup");
@@ -170,21 +169,22 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
 }
 
 async fn test_router(state: AppState) -> Router {
-    let runtime =
-        xcss::server_runtime::ServerRuntime::builder(xcss::server_runtime::ProductDescriptor {
+    let runtime = crate::platform::server_runtime::ServerRuntime::builder(
+        crate::platform::server_runtime::ProductDescriptor {
             id: "ana-server".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            common_revision: env!("XCSS_REVISION").into(),
+            common_revision: env!("ANA_SERVER_PLATFORM_REVISION").into(),
             profile: "server-control-plane".into(),
             capabilities: vec![
                 "embedded-web".into(),
                 "admin-persistent".into(),
                 "server-runtime".into(),
             ],
-        })
-        .build()
-        .await
-        .expect("build test runtime");
+        },
+    )
+    .build()
+    .await
+    .expect("build test runtime");
     router(state, runtime.handle()).expect("build current product router")
 }
 
@@ -1359,8 +1359,8 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
 
     admin::set_user_password(
         axum::extract::State(state.clone()),
-        xcss::server_cli::ContractPath(account_id),
-        xcss::server_cli::ContractJson(
+        crate::platform::server_http::ContractPath(account_id),
+        crate::platform::server_http::ContractJson(
             serde_json::from_value(json!({"password":PASSWORD})).unwrap(),
         ),
     )
@@ -1426,7 +1426,7 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
         let error = api_access::create_api_key(
             axum::extract::State(state.clone()),
             axum::extract::Extension(stale),
-            xcss::server_cli::ContractJson(request),
+            crate::platform::server_http::ContractJson(request),
         )
         .await
         .expect_err("old in-flight credential must not mint a replacement key");
@@ -1435,7 +1435,7 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
 
     admin::revoke_instance(
         axum::extract::State(state.clone()),
-        xcss::server_cli::ContractPath(device_id),
+        crate::platform::server_http::ContractPath(device_id),
     )
     .await
     .expect("revoke paired instance");
@@ -1450,7 +1450,7 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
     ), StatusCode::CONFLICT).await;
     admin::remove_instance(
         axum::extract::State(state.clone()),
-        xcss::server_cli::ContractPath(device_id),
+        crate::platform::server_http::ContractPath(device_id),
     )
     .await
     .expect("delete empty revoked instance with revoked API key history");
@@ -1492,8 +1492,8 @@ async fn account_storage_path_cannot_strand_active_uploads_or_committed_media() 
     let change = || {
         admin::update_user(
             axum::extract::State(state.clone()),
-            xcss::server_cli::ContractPath(account_id),
-            xcss::server_cli::ContractJson(update(changed_path)),
+            crate::platform::server_http::ContractPath(account_id),
+            crate::platform::server_http::ContractJson(update(changed_path)),
         )
     };
     let error = change()
@@ -1519,8 +1519,8 @@ async fn account_storage_path_cannot_strand_active_uploads_or_committed_media() 
 
     let _ = admin::update_user(
         axum::extract::State(state.clone()),
-        xcss::server_cli::ContractPath(account_id),
-        xcss::server_cli::ContractJson(update(&account_path)),
+        crate::platform::server_http::ContractPath(account_id),
+        crate::platform::server_http::ContractJson(update(&account_path)),
     )
     .await
     .expect("name and quota may still be updated without changing storage path");
@@ -1685,7 +1685,7 @@ async fn administrator_pending_bytes_match_quota_reservations() {
     let overview = serde_json::to_value(
         admin::overview(
             axum::extract::State(state.clone()),
-            xcss::server_cli::ContractQuery(admin::OverviewQuery::default()),
+            crate::platform::server_http::ContractQuery(admin::OverviewQuery::default()),
         )
         .await
         .unwrap()
@@ -1709,7 +1709,7 @@ async fn administrator_pending_bytes_match_quota_reservations() {
     let overview = serde_json::to_value(
         admin::overview(
             axum::extract::State(state.clone()),
-            xcss::server_cli::ContractQuery(admin::OverviewQuery::default()),
+            crate::platform::server_http::ContractQuery(admin::OverviewQuery::default()),
         )
         .await
         .unwrap()
@@ -2342,8 +2342,8 @@ async fn trashed_unfinished_upload_asset_can_be_deleted() {
     let response = library::delete_asset_permanently(
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth),
-        xcss::server_cli::ContractPath(asset_id),
-        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
+        crate::platform::server_http::ContractPath(asset_id),
+        crate::platform::server_http::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .expect("a trashed asset does not need a completed resource to be deleted");
@@ -2406,8 +2406,8 @@ async fn deleting_completed_asset_reclaims_orphan_upload_parts() {
     library::delete_asset_permanently(
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth),
-        xcss::server_cli::ContractPath(completed.asset_id),
-        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
+        crate::platform::server_http::ContractPath(completed.asset_id),
+        crate::platform::server_http::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .unwrap();
@@ -2493,8 +2493,8 @@ async fn asset_deletion_preserves_a_published_upload_until_recovery_finishes() {
     let blocked = library::delete_asset_permanently(
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth.clone()),
-        xcss::server_cli::ContractPath(asset_id),
-        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
+        crate::platform::server_http::ContractPath(asset_id),
+        crate::platform::server_http::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .expect_err("deletion must retain the only published-object recovery receipt");
@@ -2514,8 +2514,8 @@ async fn asset_deletion_preserves_a_published_upload_until_recovery_finishes() {
     let deleted = library::delete_asset_permanently(
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth),
-        xcss::server_cli::ContractPath(asset_id),
-        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
+        crate::platform::server_http::ContractPath(asset_id),
+        crate::platform::server_http::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .unwrap();

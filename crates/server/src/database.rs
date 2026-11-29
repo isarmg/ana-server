@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use crate::platform::schema_identity::SchemaIdentity;
 use anyhow::{Context, ensure};
 #[cfg(test)]
 use sqlx::Connection;
@@ -11,7 +12,6 @@ use sqlx::{
     SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
-use xcss::schema_identity::SchemaIdentity;
 
 #[cfg(test)]
 use std::fs::{File, OpenOptions};
@@ -83,8 +83,8 @@ pub(crate) fn initialize(database_url: &str) -> anyhow::Result<()> {
     }
 }
 
-pub(crate) const fn connection_limits() -> xcss::sqlite::ConnectionLimits {
-    xcss::sqlite::ConnectionLimits::new(2 * 1024 * 1024)
+pub(crate) const fn connection_limits() -> crate::platform::sqlite::ConnectionLimits {
+    crate::platform::sqlite::ConnectionLimits::new(2 * 1024 * 1024)
 }
 
 pub(crate) async fn ready(pool: &SqlitePool) -> bool {
@@ -92,14 +92,15 @@ pub(crate) async fn ready(pool: &SqlitePool) -> bool {
 }
 
 pub(crate) async fn require_runtime_schema(pool: &SqlitePool) -> anyhow::Result<()> {
-    xcss::sqlite::require_pool_current_schema(pool, &current_schema_identity()?).await?;
-    xcss::platform_db::require_current_platform_metadata(pool, "server-control-plane").await?;
+    crate::platform::sqlite::require_pool_current_schema(pool, &current_schema_identity()?).await?;
+    crate::platform::platform_db::require_current_platform_metadata(pool, "server-control-plane")
+        .await?;
     Ok(())
 }
 
 pub(crate) async fn harden_connection(connection: &mut SqliteConnection) -> anyhow::Result<()> {
-    xcss::sqlite::apply_connection_limits(connection, connection_limits()).await?;
-    xcss::sqlite::enable_defensive(connection).await?;
+    crate::platform::sqlite::apply_connection_limits(connection, connection_limits()).await?;
+    crate::platform::sqlite::enable_defensive(connection).await?;
     sqlx::raw_sql("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA mmap_size=0;")
         .execute(connection)
         .await?;
@@ -109,12 +110,14 @@ pub(crate) async fn harden_connection(connection: &mut SqliteConnection) -> anyh
 #[cfg(test)]
 pub(crate) fn validate_current_database(path: &Path) -> anyhow::Result<()> {
     require_secure_database_file(path)?;
-    validate_current_snapshot(xcss::sqlite::ValidationSnapshot::capture(path)?)
+    validate_current_snapshot(crate::platform::sqlite::ValidationSnapshot::capture(path)?)
 }
 
 #[cfg(test)]
-fn validate_current_snapshot(snapshot: xcss::sqlite::ValidationSnapshot) -> anyhow::Result<()> {
-    xcss::sqlite::block_on_sqlite_connection(async {
+fn validate_current_snapshot(
+    snapshot: crate::platform::sqlite::ValidationSnapshot,
+) -> anyhow::Result<()> {
+    crate::platform::sqlite::block_on_sqlite_connection(async {
         let mut connection = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(snapshot.database_path())
@@ -179,7 +182,7 @@ fn initialize_current_database(path: &Path) -> anyhow::Result<()> {
         .context("create current SQLite database")?;
     reserved.sync_all()?;
     drop(reserved);
-    let result = xcss::sqlite::block_on_sqlite_connection(async {
+    let result = crate::platform::sqlite::block_on_sqlite_connection(async {
         let mut connection = SqliteConnection::connect_with(
             &SqliteConnectOptions::new().filename(path).create_if_missing(false)
                 .busy_timeout(BUSY_TIMEOUT).synchronous(SqliteSynchronous::Full),
@@ -190,7 +193,7 @@ fn initialize_current_database(path: &Path) -> anyhow::Result<()> {
             sqlx::raw_sql(CURRENT_SCHEMA).execute(&mut *transaction).await?;
             sqlx::query("INSERT INTO _common_platform_metadata(singleton,platform_generation,platform_schema_revision,profile,created_at_micros) VALUES(1,1,1,'server-control-plane',?)")
                 .bind(0_i64).execute(&mut *transaction).await?;
-            let actual = xcss::sqlite::schema_fingerprint(&mut *transaction).await?;
+            let actual = crate::platform::sqlite::schema_fingerprint(&mut *transaction).await?;
             ensure!(actual == CURRENT_SCHEMA_SHA256, "compiled current schema fingerprint mismatch");
             sqlx::query("INSERT INTO product_metadata(singleton,application,application_version,schema_revision,schema_sha256) VALUES(1,?,?,?,?)")
                 .bind(APPLICATION).bind(SCHEMA_APPLICATION_VERSION).bind(CURRENT_SCHEMA_REVISION).bind(CURRENT_SCHEMA_SHA256)
@@ -229,7 +232,7 @@ fn require_absent_sidecars(path: &Path) -> anyhow::Result<()> {
 
 #[cfg(test)]
 async fn validate_current_connection(connection: &mut SqliteConnection) -> anyhow::Result<()> {
-    xcss::sqlite::require_current_schema(connection, &current_schema_identity()?)
+    crate::platform::sqlite::require_current_schema(connection, &current_schema_identity()?)
         .await
         .context("database is not the exact current ana-server schema")?;
     Ok(())
@@ -468,7 +471,7 @@ mod tests {
         .await
         .map(|result| result.rows_affected())
         .unwrap();
-        let fingerprint = xcss::sqlite::schema_fingerprint(&mut connection)
+        let fingerprint = crate::platform::sqlite::schema_fingerprint(&mut connection)
             .await
             .unwrap();
         sqlx::query(

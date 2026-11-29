@@ -78,7 +78,7 @@ def readiness_address(address):
     return f'[{ip}]:{port}' if ip.version==6 else f'{ip}:{port}'
 
 def select_asset(release,product,version):
-    if product not in package.PRODUCTS or not re.fullmatch(package.VERSION_PATTERN,version):
+    if product != package.PRODUCT or not re.fullmatch(package.VERSION_PATTERN,version):
         raise ValueError('release selection requires a supported product and canonical version')
     if release.get('draft') or release.get('prerelease') or release.get('tag_name')!='v'+version:
         raise ValueError('release does not identify the requested stable tag')
@@ -113,7 +113,7 @@ def resources(report):
     return output
 
 def verify_installed_units(root,manifest,report,timeout):
-    identity=service_identity(manifest['identity']['product'],False,create=False)
+    identity=service_identity(manifest['identity']['product'],create=False)
     information=package.private_chain(Path(report['data_dir'])).lstat()
     if not stat.S_ISDIR(information.st_mode) or stat.S_IMODE(information.st_mode)!=0o700 or (information.st_uid,information.st_gid)!=identity:
         raise ServiceIdentityError('Private state ownership must match the fixed service UID and primary group before stopping writers.')
@@ -139,7 +139,7 @@ def run(args):
 def locked_run(args,root,tool_lock_fd=None):
     source=package.verify(root,installed=True)
     product=source['identity']['product']
-    if product not in package.PRODUCTS or not re.fullmatch(package.VERSION_PATTERN,args.version):
+    if not re.fullmatch(package.VERSION_PATTERN,args.version):
         raise ValueError('unsupported product or explicit version')
     if source['identity']['version']==args.version:raise ValueError('requested version is already installed')
     material_record,work=material_store.begin(root,'download',tool_lock_fd)
@@ -161,7 +161,7 @@ def locked_run(args,root,tool_lock_fd=None):
     if manifest['identity']['product']!=product or manifest['identity']['version']!=args.version:
         raise ValueError('verified package identity differs from the requested release')
     # Download and full SHA256/hash/permissions verification finish before any writer is stopped.
-    identity=service_identity(product,False,create=False)
+    identity=service_identity(product,create=False)
     source_helper=next(e for e in source['files'] if e['path']==source['setup'])
     report=package.loads(sealed_setup(root/source['setup'],source_helper['sha256'],['--product',product,'--root',str(root),'--json','--service-uid',str(identity[0]),'--service-gid',str(identity[1]),'config-validate'],None,tool_lock_fd=tool_lock_fd))
     if report['product']!=product or Path(report['root'])!=root or report['schema_identity']!=source['schema_identity']:

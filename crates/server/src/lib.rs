@@ -12,6 +12,8 @@ mod library;
 mod login_admission;
 mod media_delivery;
 mod metrics;
+#[doc(hidden)]
+pub mod platform;
 mod rooted_fs;
 mod routes;
 mod runtime_lock;
@@ -21,6 +23,8 @@ mod upload_commit;
 mod upload_records;
 mod web_assets;
 
+#[cfg(test)]
+extern crate self as ana_server;
 #[cfg(test)]
 mod database_tests;
 
@@ -35,13 +39,13 @@ pub(crate) fn build_state(
     pool: sqlx::SqlitePool,
     storage: LocalStorage,
 ) -> Result<AppState> {
-    let administrator = Arc::new(xcss::admin_core::AdministratorService::new(
-        xcss::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
+    let administrator = Arc::new(crate::platform::admin_core::AdministratorService::new(
+        crate::platform::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
     ));
     let administrator_origin = if config.development {
-        xcss::admin_auth::AdministratorOriginMode::LoopbackDevelopmentHttp.into()
+        crate::platform::admin_auth::AdministratorOriginMode::LoopbackDevelopmentHttp.into()
     } else {
-        xcss::admin_axum::AdministratorOriginPolicy::HttpWithTlsProxy
+        crate::platform::admin_axum::AdministratorOriginPolicy::HttpWithTlsProxy
     };
     let web_directory = match &config.development_web_dir {
         Some(path) => {
@@ -49,7 +53,9 @@ pub(crate) fn build_state(
                 config.development && env!("ANA_SERVER_SOURCE_REVISION") == "unbound",
                 "ANA_SERVER_DEVELOPMENT_WEB_DIR requires an unbound development build"
             );
-            Some(Arc::new(xcss::web_assets::DirectoryAssets::new(path)?))
+            Some(Arc::new(crate::platform::web_assets::DirectoryAssets::new(
+                path,
+            )?))
         }
         None => None,
     };
@@ -72,9 +78,9 @@ pub(crate) fn build_state(
 use tracing::info;
 pub async fn serve(config: Config) -> Result<()> {
     initialize_logging(&config.log_level)?;
-    let signals = xcss::server_runtime::ProcessSignals::install()?;
-    let listeners = xcss::server_runtime::BoundListeners::bind([config.bind])?;
-    let transport = xcss::server_runtime::HttpServer::new(listeners, signals);
+    let signals = crate::platform::server_runtime::ProcessSignals::install()?;
+    let listeners = crate::platform::server_runtime::BoundListeners::bind([config.bind])?;
+    let transport = crate::platform::server_runtime::HttpServer::new(listeners, signals);
     let (directory, database_path) = runtime_validation::open_runtime_inputs(&config)?;
     let _common_lock = directory.try_instance_lock()?;
     let _runtime_lock = runtime_lock::RuntimeLock::acquire(&database_path, &config.storage_dir)?;
@@ -97,11 +103,11 @@ pub async fn serve(config: Config) -> Result<()> {
     let health_pool = state.pool.clone();
     let health_storage = state.storage.clone();
     let reconcile_state = state.clone();
-    let runtime =
-        xcss::server_runtime::ServerRuntime::builder(xcss::server_runtime::ProductDescriptor {
+    let runtime = crate::platform::server_runtime::ServerRuntime::builder(
+        crate::platform::server_runtime::ProductDescriptor {
             id: APPLICATION.into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            common_revision: env!("XCSS_REVISION").into(),
+            common_revision: env!("ANA_SERVER_PLATFORM_REVISION").into(),
             profile: "server-control-plane".into(),
             capabilities: vec![
                 "embedded-web".into(),
@@ -111,62 +117,63 @@ pub async fn serve(config: Config) -> Result<()> {
                 "chunked-upload".into(),
                 "media-library".into(),
             ],
-        })
-        .with_schema_identity(database::current_schema_identity()?)
-        .register_health_check(
-            "database",
-            xcss::server_runtime::health_check(move || {
-                let pool = health_pool.clone();
-                async move { database::ready(&pool).await }
-            }),
-        )
-        .register_health_check(
-            "storage",
-            xcss::server_runtime::health_check(move || {
-                let storage = health_storage.clone();
-                async move { storage.probe_readiness().await.is_ok() }
-            }),
-        )
-        .register_background_task(
-            "upload-reconciliation",
-            xcss::server_runtime::TaskCriticality::Degrading,
-            move |mut shutdown| async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(120));
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                interval.tick().await;
-                loop {
-                    tokio::select! {
-                        changed = shutdown.changed() => {
-                            if changed.is_err() || *shutdown.borrow() { return Ok(()); }
-                        }
-                        _ = interval.tick() => {
-                            upload_commit::reconcile_all(&reconcile_state)
-                                .await
-                                .map_err(|error| error.to_string())?;
-                        }
+        },
+    )
+    .with_schema_identity(database::current_schema_identity()?)
+    .register_health_check(
+        "database",
+        crate::platform::server_runtime::health_check(move || {
+            let pool = health_pool.clone();
+            async move { database::ready(&pool).await }
+        }),
+    )
+    .register_health_check(
+        "storage",
+        crate::platform::server_runtime::health_check(move || {
+            let storage = health_storage.clone();
+            async move { storage.probe_readiness().await.is_ok() }
+        }),
+    )
+    .register_background_task(
+        "upload-reconciliation",
+        crate::platform::server_runtime::TaskCriticality::Degrading,
+        move |mut shutdown| async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(120));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() { return Ok(()); }
+                    }
+                    _ = interval.tick() => {
+                        upload_commit::reconcile_all(&reconcile_state)
+                            .await
+                            .map_err(|error| error.to_string())?;
                     }
                 }
-            },
-        )
-        .register_background_task(
-            "shutdown-log",
-            xcss::server_runtime::TaskCriticality::Degrading,
-            |mut shutdown| async move {
-                if !*shutdown.borrow() {
-                    let _ = shutdown.changed().await;
-                }
-                tracing::info!(event = "common.runtime.shutdown_started");
-                Ok(())
-            },
-        )
-        .build()
-        .await?;
+            }
+        },
+    )
+    .register_background_task(
+        "shutdown-log",
+        crate::platform::server_runtime::TaskCriticality::Degrading,
+        |mut shutdown| async move {
+            if !*shutdown.borrow() {
+                let _ = shutdown.changed().await;
+            }
+            tracing::info!(event = "common.runtime.shutdown_started");
+            Ok(())
+        },
+    )
+    .build()
+    .await?;
     let runtime_handle = runtime.handle();
     tracing::info!(event = "common.runtime.started");
     let app =
         routes::router(state, runtime_handle.clone())?.layer(axum::middleware::from_fn_with_state(
             APPLICATION.to_owned(),
-            xcss::server_cli::service_identity_middleware,
+            crate::platform::server_http::service_identity_middleware,
         ));
     info!(address = %config.bind, "ana-server listening");
     runtime.serve(transport, app).await?;
@@ -176,7 +183,7 @@ pub async fn serve(config: Config) -> Result<()> {
 
 fn initialize_logging(log_level: &str) -> anyhow::Result<()> {
     use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
-    let layer = xcss::log::XcssStructuredLayer::new(APPLICATION)?;
+    let layer = crate::platform::log::StructuredLogLayer::new(APPLICATION)?;
     tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::try_new(log_level)?)
         .with(layer)
@@ -184,12 +191,12 @@ fn initialize_logging(log_level: &str) -> anyhow::Result<()> {
     Ok(())
 }
 fn enable_runtime_logging(root: &std::path::Path) -> anyhow::Result<()> {
-    let file = xcss::log::RotatingLogFile::open(
+    let file = crate::platform::log::RotatingLogFile::open(
         root.join("logs"),
         APPLICATION,
-        xcss::log::LogRetention::default(),
+        crate::platform::log::LogRetention::default(),
     )?;
-    xcss::log::install_rotating_file(file)?;
+    crate::platform::log::install_rotating_file(file)?;
     Ok(())
 }
 

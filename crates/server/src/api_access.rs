@@ -1,3 +1,4 @@
+use crate::platform::server_http::{ContractJson, ContractPath, ContractQuery};
 use ana_protocol::{
     ApiKeyCreated, ApiKeyRecord, AuditEvent, AuditPage, CreateApiKeyRequest, EmptyRequest,
 };
@@ -10,7 +11,6 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
-use xcss::server_cli::{ContractJson, ContractPath, ContractQuery};
 
 use crate::{audit, auth::AuthContext, error::AppError, routes::AppState};
 
@@ -32,7 +32,7 @@ pub async fn create_api_key(
             "API key name must contain 1 to 100 characters",
         ));
     }
-    let random = xcss::admin_auth::random_token().map_err(|_| {
+    let random = crate::platform::admin_auth::random_token().map_err(|_| {
         AppError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "API key generation failed",

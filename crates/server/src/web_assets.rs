@@ -1,9 +1,9 @@
-//! The xcss-generated inventory and bytes are part of this executable.
+//! The generated inventory and bytes are part of this executable.
 
-include!(concat!(env!("OUT_DIR"), "/xcss-web-assets.rs"));
+include!(concat!(env!("OUT_DIR"), "/ana-server-web-assets.rs"));
 
 pub(crate) fn verify() -> anyhow::Result<()> {
-    xcss::web_assets::verify_embedded(ASSETS, MANIFEST, DIGEST)
+    crate::platform::web_assets::verify_embedded(ASSETS, MANIFEST, DIGEST)
 }
 
 pub(crate) fn response(
@@ -11,7 +11,7 @@ pub(crate) fn response(
     method: &axum::http::Method,
     headers: &axum::http::HeaderMap,
 ) -> axum::response::Response {
-    xcss::web_assets::response(ASSETS, path, method, headers).map(axum::body::Body::from)
+    crate::platform::web_assets::response(ASSETS, path, method, headers).map(axum::body::Body::from)
 }
 
 #[cfg(test)]

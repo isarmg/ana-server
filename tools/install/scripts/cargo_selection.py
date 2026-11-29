@@ -7,29 +7,14 @@ MAX_TREE_LINES = 200000
 CRATES_IO = 'registry+https://github.com/rust-lang/crates.io-index'
 
 
-def tree_command(manifest, root_name, target, features=(), *, default_features=True,
-                 all_features=False):
+def tree_command(manifest, root_name, target):
     if not re.fullmatch(r'[A-Za-z0-9_-]+', root_name):
         raise ValueError('invalid selected Cargo package')
     if not re.fullmatch(r'[A-Za-z0-9_.-]+', target):
         raise ValueError('invalid selected Cargo target')
-    result = ['cargo', 'tree', '--locked', '--offline', '--manifest-path', str(manifest),
+    return ['cargo', 'tree', '--locked', '--offline', '--manifest-path', str(manifest),
               '--package', root_name, '--target', target, '--edges', 'normal,no-proc-macro',
               '--no-dedupe', '--prefix', 'depth', '--format', '\t{p}', '--color', 'never']
-    if not default_features:
-        result.append('--no-default-features')
-    if all_features:
-        if features:
-            raise ValueError('selected Cargo features cannot also request all features')
-        result.append('--all-features')
-    elif features:
-        if isinstance(features, str):
-            features = features.split(',')
-        if any(not isinstance(value, str) or not value or '\x00' in value
-               or any(character.isspace() for character in value) for value in features):
-            raise ValueError('invalid selected Cargo feature list')
-        result.extend(['--features', ','.join(features)])
-    return result
 
 
 def _matches(package, display):

@@ -1,2 +1,2 @@
 # Preserve the imported CSS, fonts, and notice bytes verified during packaging.
-web/vendor/xcss/** -text
+web/src/styles/** -text

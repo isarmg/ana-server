@@ -65,7 +65,7 @@ def build(metadata, revision):
     environment.update(
         GIT_NO_REPLACE_OBJECTS="1",
         PYTHONDONTWRITEBYTECODE="1",
-        XCSS_WEB_DIST=str(distribution),
+        ANA_SERVER_WEB_DIST=str(distribution),
         ANA_SERVER_SOURCE_REVISION=revision,
         ANA_SERVER_BUILD_SOURCE_REVISION=revision,
         ANA_SERVER_BUILD_METADATA_DIR=str(metadata),

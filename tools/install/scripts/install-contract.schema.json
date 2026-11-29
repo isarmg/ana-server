@@ -67,11 +67,7 @@
       }
     },
     "secrets": {
-      "type": "array",
-      "maxItems": 32,
-      "items": {
-        "$ref": "#/$defs/secret"
-      }
+      "const": []
     },
     "resources": {
       "$ref": "#/$defs/resources"
@@ -109,19 +105,12 @@
       }
     },
     "media": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "$ref": "#/$defs/media"
-        }
-      ]
+      "type": "null"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ana-server:install-contract:1",
-  "description": "Generated current installation contract; every asset is bound to signed PackageManifest files. Unknown algorithms/rules reject related operations; no historical migrations.",
+  "description": "Generated current Ana Server installation contract with assets bound to the verified package inventory.",
   "$defs": {
     "path": {
       "type": "object",
@@ -277,55 +266,6 @@
         },
         "arguments": {
           "type": "object"
-        }
-      }
-    },
-    "algorithm": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "kind",
-        "description",
-        "parameters",
-        "cases"
-      ],
-      "properties": {
-        "kind": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 65536
-        },
-        "description": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 65536
-        },
-        "parameters": {
-          "type": "object"
-        },
-        "cases": {
-          "type": "array",
-          "maxItems": 128,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "name",
-              "input",
-              "valid"
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 65536
-              },
-              "input": {},
-              "valid": {
-                "type": "boolean"
-              }
-            }
-          }
         }
       }
     },
@@ -673,11 +613,7 @@
           }
         },
         "validation": {
-          "type": "array",
-          "maxItems": 128,
-          "items": {
-            "$ref": "#/$defs/algorithm"
-          }
+          "const": []
         },
         "schema_stamp": {
           "anyOf": [
@@ -688,103 +624,6 @@
               "$ref": "#/$defs/schema_identity"
             }
           ]
-        }
-      }
-    },
-    "secret": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "path",
-        "format",
-        "fields",
-        "constants",
-        "validation",
-        "cases"
-      ],
-      "properties": {
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 65536
-        },
-        "path": {
-          "$ref": "#/$defs/path"
-        },
-        "format": {
-          "enum": [
-            "json",
-            "raw"
-          ]
-        },
-        "fields": {
-          "type": "array",
-          "maxItems": 32,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "name",
-              "bytes",
-              "encoding"
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 65536
-              },
-              "bytes": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 1024
-              },
-              "encoding": {
-                "enum": [
-                  "base64url-no-pad",
-                  "base64",
-                  "hex",
-                  "raw",
-                  "byte-array"
-                ]
-              }
-            }
-          }
-        },
-        "constants": {
-          "type": "object"
-        },
-        "validation": {
-          "type": "array",
-          "maxItems": 128,
-          "items": {
-            "$ref": "#/$defs/algorithm"
-          }
-        },
-        "cases": {
-          "type": "array",
-          "maxItems": 128,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "name",
-              "input",
-              "valid"
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 65536
-              },
-              "input": {},
-              "valid": {
-                "type": "boolean"
-              }
-            }
-          }
         }
       }
     },
@@ -946,61 +785,6 @@
         }
       }
     },
-    "media": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "configuration_path",
-        "template",
-        "substitutions",
-        "binary",
-        "contract",
-        "validation"
-      ],
-      "properties": {
-        "configuration_path": {
-          "$ref": "#/$defs/path"
-        },
-        "template": {
-          "$ref": "#/$defs/asset"
-        },
-        "substitutions": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "source",
-              "encoding"
-            ],
-            "properties": {
-              "source": {
-                "$ref": "#/$defs/media_source"
-              },
-              "encoding": {
-                "enum": [
-                  "plain",
-                  "json-string"
-                ]
-              }
-            }
-          }
-        },
-        "binary": {
-          "$ref": "#/$defs/asset"
-        },
-        "contract": {
-          "$ref": "#/$defs/asset"
-        },
-        "validation": {
-          "type": "array",
-          "maxItems": 128,
-          "items": {
-            "$ref": "#/$defs/algorithm"
-          }
-        }
-      }
-    },
     "parameter": {
       "type": "object",
       "additionalProperties": false,
@@ -1021,7 +805,6 @@
             "schema.application_version",
             "schema.schema_revision",
             "schema.schema_sha256",
-            "secret",
             "event_id",
             "resource_device_be",
             "resource_inode_be",
@@ -1049,40 +832,6 @@
             "null",
             "blob"
           ]
-        }
-      }
-    },
-    "media_source": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "kind",
-        "value",
-        "prefix",
-        "suffix"
-      ],
-      "properties": {
-        "kind": {
-          "enum": [
-            "config",
-            "resource",
-            "root",
-            "literal",
-            "secret",
-            "url-host"
-          ]
-        },
-        "value": {
-          "type": "string",
-          "maxLength": 65536
-        },
-        "prefix": {
-          "type": "string",
-          "maxLength": 65536
-        },
-        "suffix": {
-          "type": "string",
-          "maxLength": 65536
         }
       }
     }

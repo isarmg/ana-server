@@ -1,3 +1,4 @@
+use crate::platform::server_http::ContractPath;
 use crate::{auth::AuthContext, error::AppError, routes::AppState};
 use axum::{
     body::{Body, Bytes},
@@ -8,7 +9,6 @@ use axum::{
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
-use xcss::server_cli::ContractPath;
 
 #[derive(sqlx::FromRow)]
 struct MediaObject {

@@ -1,4 +1,5 @@
 #![deny(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
 compile_error!("ana-server-installer supports only x86_64-unknown-linux-gnu");
 #[cfg(test)]
@@ -8,11 +9,9 @@ mod creation;
 mod credentials;
 mod database;
 mod filesystem;
-mod media;
 mod products;
 mod strict_json;
-mod subprocess;
-mod validation;
+mod support;
 
 use anyhow::{Context, ensure};
 use clap::{Parser, Subcommand};
@@ -65,10 +64,9 @@ enum Command {
         #[arg(long)]
         username: String,
     },
-    RegenerateMedia,
 }
 
-fn password() -> anyhow::Result<xcsc::secret::SecretString> {
+fn password() -> anyhow::Result<support::secret::SecretString> {
     let mut bytes = Vec::new();
     std::io::stdin().take(4097).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 4096, "password input exceeds its bound");
@@ -82,7 +80,7 @@ fn password() -> anyhow::Result<xcsc::secret::SecretString> {
         !bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n')),
         "password must be one line"
     );
-    Ok(xcsc::secret::SecretString::new(
+    Ok(support::secret::SecretString::new(
         String::from_utf8(bytes).context("password input must be UTF-8")?,
     ))
 }
@@ -112,7 +110,6 @@ async fn main() -> std::process::ExitCode {
         Command::Initialize { .. } => "initialize",
         Command::Check => "check",
         Command::AdminReset { .. } => "admin-reset",
-        Command::RegenerateMedia => "regenerate-media",
     };
     match execute(cli).await {
         Ok(value) => {
@@ -172,10 +169,7 @@ async fn execute(cli: Cli) -> anyhow::Result<serde_json::Value> {
     )?;
     let service = if matches!(
         cli.command,
-        Command::Initialize { .. }
-            | Command::AdminReset { .. }
-            | Command::RegenerateMedia
-            | Command::Check
+        Command::Initialize { .. } | Command::AdminReset { .. } | Command::Check
     ) {
         Some(service_identity(&cli)?)
     } else {
@@ -280,16 +274,6 @@ async fn execute(cli: Cli) -> anyhow::Result<serde_json::Value> {
             .await?;
             products::check(&context, uid, gid).await
         }
-        Command::RegenerateMedia => {
-            let (uid, gid) = service.context("write identity missing")?;
-            let media = context
-                .contract
-                .media
-                .as_ref()
-                .context("product has no media configuration")?;
-            validation::generate_media(&context, media, uid, gid)?;
-            products::check(&context, uid, gid).await
-        }
     }?;
     instances.verify()?;
     if let Some(session) = creation {
@@ -322,7 +306,7 @@ mod tests {
         let cli = Cli::try_parse_from([
             "setup",
             "--product",
-            "xocs",
+            "ana-server",
             "--root",
             "/srv/fixture",
             "--json",
@@ -337,16 +321,18 @@ mod tests {
         .unwrap();
         assert_eq!(cli.tool_lock_fd, Some(8));
         assert!(cli.json);
-        assert!(
-            Cli::try_parse_from([
-                "setup",
-                "--product",
-                "xocs",
-                "--root",
-                "/srv/fixture",
-                "migrate"
-            ])
-            .is_err()
-        );
+        for removed in ["migrate", "regenerate-media"] {
+            assert!(
+                Cli::try_parse_from([
+                    "setup",
+                    "--product",
+                    "ana-server",
+                    "--root",
+                    "/srv/fixture",
+                    removed
+                ])
+                .is_err()
+            );
+        }
     }
 }

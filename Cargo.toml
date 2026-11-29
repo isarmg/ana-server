@@ -2,11 +2,10 @@
 members = [
     "crates/protocol",
     "crates/server",
-    "crates/server-foundation",
 ]
 default-members = ["crates/protocol", "crates/server"]
 resolver = "3"
-exclude = ["tools/install", "tools/install/foundation"]
+exclude = ["tools/install"]
 
 [workspace.package]
 version = "1.0.4"
@@ -29,7 +28,6 @@ hex = { version = "0.4.3" }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif"] }
 ana-protocol = { path = "crates/protocol" }
 rustix = { version = "1.1.5", features = ["fs", "system"] }
-xcss = { path = "crates/server-foundation", version = "=1.0.0", features = ["tracing"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151" }
 sha2 = { version = "0.11.0" }

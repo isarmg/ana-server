@@ -1,5 +1,8 @@
 //! Authority for files created by one still unpublished installation.
-use crate::contracts::ContextData;
+use crate::{
+    contracts::ContextData,
+    support::fs_safety::{AtomicFile, EntryName, PrivateDirectory},
+};
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -56,20 +59,13 @@ fn save_control(
     value: &impl Serialize,
     exists: bool,
 ) -> anyhow::Result<()> {
-    let directory = xcsc::fs_safety::PrivateDirectory::open_for_administration(parent)?;
+    let directory = PrivateDirectory::open_for_administration(parent)?;
+    let name = EntryName::new(name)?;
     let bytes = serde_json::to_vec(value)?;
     if exists {
-        xcsc::fs_safety::AtomicFile::replace(
-            &directory,
-            &xcsc::fs_safety::RelativePath::new(name)?,
-            &bytes,
-        )?;
+        AtomicFile::replace(&directory, &name, &bytes)?;
     } else {
-        xcsc::fs_safety::AtomicFile::create(
-            &directory,
-            &xcsc::fs_safety::EntryName::new(name)?,
-            &bytes,
-        )?;
+        AtomicFile::create(&directory, &name, &bytes)?;
     }
     Ok(())
 }
@@ -177,7 +173,7 @@ fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 fn save(active: &Active) -> anyhow::Result<()> {
-    let parent = xcsc::fs_safety::PrivateDirectory::open_for_administration(
+    let parent = PrivateDirectory::open_for_administration(
         active.path.parent().context("creation parent missing")?,
     )?;
     let bytes = serde_json::to_vec(&active.journal)?;
@@ -185,15 +181,11 @@ fn save(active: &Active) -> anyhow::Result<()> {
         bytes.len() <= 4 * 1024 * 1024,
         "creation journal exceeds limit"
     );
-    let name = xcsc::fs_safety::EntryName::new("created.json")?;
+    let name = EntryName::new("created.json")?;
     if active.path.try_exists()? {
-        xcsc::fs_safety::AtomicFile::replace(
-            &parent,
-            &xcsc::fs_safety::RelativePath::new("created.json")?,
-            &bytes,
-        )?;
+        AtomicFile::replace(&parent, &name, &bytes)?;
     } else {
-        xcsc::fs_safety::AtomicFile::create(&parent, &name, &bytes)?;
+        AtomicFile::create(&parent, &name, &bytes)?;
     }
     Ok(())
 }
@@ -262,21 +254,6 @@ impl Session {
                 files.insert(context.path(&database.path)?, false).is_none(),
                 "creation targets overlap"
             );
-        }
-        for secret in &context.contract.secrets {
-            ensure!(
-                files.insert(context.path(&secret.path)?, false).is_none(),
-                "creation targets overlap"
-            );
-        }
-        if let Some(media) = &context.contract.media {
-            files.insert(context.path(&media.configuration_path)?, false);
-            for algorithm in &media.validation {
-                if algorithm.kind == "environment-v1" {
-                    let spec = serde_json::from_value(algorithm.parameters["env_path"].clone())?;
-                    files.insert(context.path(&spec)?, false);
-                }
-            }
         }
         for lock in &context.contract.resources.runtime_locks {
             if lock.kind == "file" {
@@ -565,10 +542,6 @@ pub fn record(path: &Path, info: &Metadata) -> anyhow::Result<()> {
         });
         save(active)
     })
-}
-
-pub fn active() -> bool {
-    ACTIVE.with(|slot| slot.borrow().is_some())
 }
 
 #[cfg(test)]

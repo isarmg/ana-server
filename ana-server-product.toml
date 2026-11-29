@@ -1,11 +1,6 @@
 format = 1
 product_id = "ana-server"
 
-[foundation]
-platform_generation = 1
-version = "1.0.0"
-path = "crates/server-foundation"
-
 [[components]]
 id = "server"
 profile = "server-control-plane"

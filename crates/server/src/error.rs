@@ -1,10 +1,10 @@
+use crate::platform::error::{ErrorCode, ErrorEnvelope, HttpStatus as ContractHttpStatus};
 use axum::{
     Json,
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use std::fmt;
-use xcss::error::{ErrorCode, ErrorEnvelope, HttpStatus as XcssHttpStatus};
 
 #[derive(Debug)]
 pub struct AppError {
@@ -74,7 +74,10 @@ impl AppError {
         let message = message.into();
         Self {
             status: StatusCode::TOO_MANY_REQUESTS,
-            envelope: Box::new(ErrorEnvelope::new(XcssHttpStatus::TooManyRequests, message)),
+            envelope: Box::new(ErrorEnvelope::new(
+                ContractHttpStatus::TooManyRequests,
+                message,
+            )),
             retry_after: Some(retry_after.max(1)),
         }
     }
@@ -100,15 +103,15 @@ impl IntoResponse for AppError {
 
 fn error_envelope(status: StatusCode, message: String) -> ErrorEnvelope {
     let foundation_status = match status {
-        StatusCode::BAD_REQUEST => Some(XcssHttpStatus::BadRequest),
-        StatusCode::UNAUTHORIZED => Some(XcssHttpStatus::Unauthorized),
-        StatusCode::FORBIDDEN => Some(XcssHttpStatus::Forbidden),
-        StatusCode::NOT_FOUND => Some(XcssHttpStatus::NotFound),
-        StatusCode::CONFLICT => Some(XcssHttpStatus::Conflict),
-        StatusCode::UNPROCESSABLE_ENTITY => Some(XcssHttpStatus::UnprocessableEntity),
-        StatusCode::TOO_MANY_REQUESTS => Some(XcssHttpStatus::TooManyRequests),
-        StatusCode::INTERNAL_SERVER_ERROR => Some(XcssHttpStatus::Internal),
-        StatusCode::SERVICE_UNAVAILABLE => Some(XcssHttpStatus::ServiceUnavailable),
+        StatusCode::BAD_REQUEST => Some(ContractHttpStatus::BadRequest),
+        StatusCode::UNAUTHORIZED => Some(ContractHttpStatus::Unauthorized),
+        StatusCode::FORBIDDEN => Some(ContractHttpStatus::Forbidden),
+        StatusCode::NOT_FOUND => Some(ContractHttpStatus::NotFound),
+        StatusCode::CONFLICT => Some(ContractHttpStatus::Conflict),
+        StatusCode::UNPROCESSABLE_ENTITY => Some(ContractHttpStatus::UnprocessableEntity),
+        StatusCode::TOO_MANY_REQUESTS => Some(ContractHttpStatus::TooManyRequests),
+        StatusCode::INTERNAL_SERVER_ERROR => Some(ContractHttpStatus::Internal),
+        StatusCode::SERVICE_UNAVAILABLE => Some(ContractHttpStatus::ServiceUnavailable),
         _ => None,
     };
     if let Some(status) = foundation_status {

@@ -1,3 +1,4 @@
+use crate::platform::server_http::{ContractJson, ContractPath, ContractQuery};
 use ana_protocol::{
     API_BASE_PATH, AlbumRecord, AssetSummary, CreateTagRequest, DuplicateGroup, EmptyRequest,
     MediaKind, ResourceSummary, SetTagAssetsRequest, StorageEncoding, SyncAlbumRequest, SyncEvent,
@@ -13,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor};
 use std::collections::HashMap;
 use uuid::Uuid;
-use xcss::server_cli::{ContractJson, ContractPath, ContractQuery};
 
 use crate::{audit, auth::AuthContext, error::AppError, routes::AppState};
 

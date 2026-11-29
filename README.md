@@ -26,6 +26,6 @@ npm run build --prefix web
 cargo build --locked --release
 ```
 
-Axum 可执行文件内嵌页面及静态资源，部署时从 `/admin/` 访问。开发、验收和打包流程见 [管理后台维护说明](docs/xcss-web.md)。
+Axum 可执行文件内嵌页面及静态资源，部署时从 `/admin/` 访问。开发、验收和打包流程见 [管理后台维护说明](docs/admin-web.md)。
 
-The server compiles its [local XCSS foundation](crates/server-foundation/ORIGIN.md) for authentication, storage and embedded web assets.
+Authentication, storage and embedded Web assets are maintained in the [server platform modules](crates/server/src/platform/ORIGIN.md).

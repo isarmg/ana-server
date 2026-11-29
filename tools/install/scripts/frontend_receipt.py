@@ -1,4 +1,4 @@
-"""Bind rendered npm or vendored runtime inputs to the compiled Server payload."""
+"""Bind rendered npm and Ana Server style inputs to the compiled payload."""
 import base64
 import hashlib
 import io
@@ -12,14 +12,15 @@ import time
 import urllib.request
 
 import release_sbom as sbom
-from release_manifest import bounded
+from release_sbom import bounded
 
 MAX_ARCHIVE=256*1024*1024
 MAX_MODULES=16384
 MAX_OUTPUTS=16384
 MAX_CODE=4*1024*1024
 MAX_EDGES=131072
-INTEGRATED_XCSS = 'web/vendor/xcss'
+STYLES = 'src/styles'
+FONTS = 'web-fonts'
 
 
 def retain(stage,path,contents):
@@ -122,7 +123,7 @@ def verified_outputs(distribution, receipt, compiled):
     return recorded
 
 
-def vendor_inventory(root):
+def style_inventory(root):
     """Source inventories have no release-control filename exclusions."""
     root=sbom.physical_directory(root)
     result={};total=0
@@ -135,7 +136,7 @@ def vendor_inventory(root):
             path=Path(directory)/name
             total+=path.lstat().st_size
             if len(result)>=MAX_MODULES or total>MAX_ARCHIVE:
-                raise ValueError('runtime vendor source exceeds its aggregate bound')
+                raise ValueError('style sources exceed their aggregate bound')
             result[sbom.relative(path.relative_to(root).as_posix())]=sbom.digest(path)
     return result
 
@@ -148,57 +149,29 @@ class Packages:
         lock=sbom.load(root/'package-lock.json') if (root/'package-lock.json').exists() else {'lockfileVersion':3,'packages':{}}
         if lock.get('lockfileVersion')!=3 or not isinstance(lock.get('packages'),dict):
             raise ValueError('runtime npm graph requires the exact current lock format')
-        self.lock=lock['packages'];self.loaded={};self.vendors={};self.archive_bytes=0;self.expanded_bytes=0
+        self.lock=lock['packages'];self.loaded={};self.archive_bytes=0;self.expanded_bytes=0
 
-    def vendor(self,path):
-        """Require an exact file map bound to its original distribution."""
-        path=sbom.relative(path)
-        if path in self.vendors:return self.vendors[path]
-        source=sbom.load(self.root/path/'SOURCE.json')
-        if 'base_revision' in source:
-            return self.git_vendor(path,source)
-        sbom.fields(source,['format','package','version','license','origin','files','npm'])
-        if type(source['format'])is not int or source['format']!=1 or not isinstance(source['files'],dict):
-            raise ValueError('runtime vendor requires a current exact source inventory')
-        npm=source.get('npm');sbom.fields(npm,['name','version','license','resolved','integrity','archive_files'])
-        for key in ('name','version','license','resolved','integrity'):sbom.text(npm[key])
-        public_https(npm['resolved'])
-        if source['origin']!=npm['resolved']:
-            raise ValueError('runtime vendor origin differs from its original archive')
-        if source.get('package')!=npm['name'] or source.get('version')!=npm['version'] or source.get('license')!=npm['license']:
-            raise ValueError('runtime vendor identity differs from its original distribution declaration')
-        mapping=npm['archive_files']
-        if not isinstance(mapping,dict) or not source['files'] or len(source['files'])>MAX_MODULES or mapping.keys()!=source['files'].keys():
-            raise ValueError('runtime vendor must map every source input to its original archive')
-        expected={sbom.relative(name):sbom.sha(value) for name,value in source['files'].items()}
-        for name in mapping.values():sbom.relative(name)
-        actual=vendor_inventory(self.root/path)
-        actual.pop('SOURCE.json',None)
-        if actual!=expected:
-            raise ValueError('runtime vendor differs from its exact source inventory')
-        self.vendors[path]=npm
-        return npm
-
-    def git_vendor(self,path,source):
-        """Bind vendored inputs to the exact reviewed files in this checkout."""
+    def style_archive(self):
+        directory = self.root / STYLES
+        source = sbom.load(directory / 'SOURCE.json')
         sbom.fields(source,['format','package','version','origin','base_revision','source_directory','files'])
         revision=source['base_revision']
         if (type(source['format'])is not int or source['format']!=1
                 or source['origin']!='https://github.com/isarmg/xcss'
-                or self.root/path!=self.source_root/INTEGRATED_XCSS
+                or directory!=self.source_root/'web'/STYLES
                 or source['package']!='@xcss/web' or source['source_directory']!='web'
                 or not isinstance(revision,str) or not re.fullmatch('[0-9a-f]{40}',revision)):
-            raise ValueError('runtime Git vendor differs from the current xcss source contract')
+            raise ValueError('styles differ from the integrated source contract')
         sbom.text(source['version'])
         if not isinstance(source['files'],dict) or not 1<=len(source['files'])<=MAX_MODULES:
-            raise ValueError('runtime Git vendor requires a bounded exact source inventory')
+            raise ValueError('styles require a bounded exact source inventory')
         expected={sbom.relative(name):sbom.sha(value) for name,value in source['files'].items()}
         if not {'LICENSE','web-fonts/provenance.json'}<=expected.keys():
-            raise ValueError('runtime Git vendor lacks its provenance or original license')
-        actual=vendor_inventory(self.root/path);actual.pop('SOURCE.json',None)
+            raise ValueError('styles lack their font provenance or original license')
+        actual=style_inventory(directory);actual.pop('SOURCE.json',None)
         if actual!=expected:
-            raise ValueError('runtime Git vendor differs from its exact source inventory')
-        files={name: bounded(self.root/path/name,MAX_ARCHIVE) for name in sorted(expected)}
+            raise ValueError('styles differ from their exact source inventory')
+        files={name: bounded(directory/name,MAX_ARCHIVE) for name in sorted(expected)}
         total=sum(map(len,files.values()))
         self.expanded_bytes+=total
         if self.expanded_bytes>MAX_ARCHIVE:
@@ -206,27 +179,22 @@ class Packages:
         if any(hashlib.sha256(content).hexdigest()!=expected[name] for name,content in files.items()):
             raise ValueError('runtime source snapshot changed while reading')
         if not isinstance(self.source_revision,str) or not re.fullmatch('[0-9a-f]{40}',self.source_revision):
-            raise ValueError('integrated XCSS requires the exact product source revision')
+            raise ValueError('integrated styles require the exact product source revision')
         package={'name':'@xcss/web','version':source['version'],'license':'Apache-2.0'}
-        source_url=f'https://github.com/isarmg/ana-server/tree/{self.source_revision}/{INTEGRATED_XCSS}'
+        source_url=f'https://github.com/isarmg/ana-server/tree/{self.source_revision}/web/{STYLES}'
         inventory=json.dumps(expected,sort_keys=True,separators=(',',':')).encode()
-        self.vendors[path]={**package,'archive_files':{name:name for name in files}}
-        self.loaded[path]={'package':package,'files':files,'kind':'integrated',
-                          'source':{'url':source_url,'sha256':hashlib.sha256(inventory).hexdigest()}}
-        return self.vendors[path]
+        return {'package':package,'files':files,'kind':'integrated',
+                'source':{'url':source_url,'sha256':hashlib.sha256(inventory).hexdigest()}}
 
     def archive(self,path):
         path=sbom.relative(path)
         if path in self.loaded:return self.loaded[path]
-        vendor=self.vendors.get(path)
-        if vendor is None and not path.startswith('node_modules/'):
-            vendor=self.vendor(path)
-            if path in self.loaded:return self.loaded[path]
-        if vendor is not None:
-            package={key:vendor[key] for key in ('name','version','license')};lock=vendor
-        else:
-            if path not in self.lock:raise ValueError('rendered npm package has no exact lock owner')
-            package=sbom.load(self.root/path/'package.json');lock=self.lock[path]
+        if path == STYLES:
+            self.loaded[path] = self.style_archive()
+            return self.loaded[path]
+        if not path.startswith('node_modules/') or path not in self.lock:
+            raise ValueError('rendered npm package has no exact lock owner')
+        package=sbom.load(self.root/path/'package.json');lock=self.lock[path]
         if package['version']!=lock['version']:
             raise ValueError('rendered npm package differs from its locked version')
         archive=download(lock['resolved'])
@@ -266,44 +234,23 @@ class Packages:
             raise ValueError('actual npm distribution identity differs from the rendered package')
         if original.get('license')!=package.get('license'):
             raise ValueError('rendered npm license metadata differs from its original distribution')
-        if vendor is not None:
-            for name,original_name in vendor['archive_files'].items():
-                content=files.get(original_name)
-                if content is None or hashlib.sha256(content).hexdigest()!=sbom.digest(self.root/path/name):
-                    raise ValueError('runtime vendor input differs from its original npm distribution')
         result={'package':package,'files':files,'source':{'url':lock['resolved'],'sha256':hashlib.sha256(archive).hexdigest()}}
         self.loaded[path]=result;return result
 
     def owner(self,path):
-        current=Path(path).parent
-        while current!=Path('.'):
-            name=current.as_posix()
-            if name in self.lock and name.startswith('node_modules/'):
+        current = Path(path).parent
+        if current.is_relative_to(STYLES):
+            return STYLES
+        if not path.startswith('node_modules/'):
+            if 'vendor' in current.parts:
+                raise ValueError('rendered vendored input has no exact source owner')
+            return None
+        while current != Path('.'):
+            name = current.as_posix()
+            if name in self.lock:
                 return name
-            if (self.root/current/'SOURCE.json').exists():
-                self.vendor(name)
-                return name
-            current=current.parent
-        if path.startswith('node_modules/') or 'vendor' in Path(path).parts:
-            raise ValueError('rendered third-party input has no exact source owner')
-        return None
-
-    def sdk_fonts(self):
-        candidates=[path for path in self.vendors if self.vendors[path]['name']=='@xcss/web']
-        for path in ('vendor/xcss','web/vendor/xcss'):
-            if path not in candidates and (self.root/path/'SOURCE.json').exists() and self.vendor(path)['name']=='@xcss/web':
-                candidates.append(path)
-        if len(candidates)>1:raise ValueError('font inputs have ambiguous vendored source owners')
-        if candidates:
-            owner=candidates[0];archive=self.archive(owner)
-            mapping=self.vendors[owner]['archive_files']
-            directory='web-fonts' if archive.get('kind')=='integrated' else 'dist/web-fonts'
-            original=directory+'/provenance.json'
-            matches=[name for name,value in mapping.items() if value==original]
-            if len(matches)!=1:raise ValueError('vendored font provenance requires one original archive input')
-            return owner,(self.root/owner/matches[0]).parent,directory
-        owner='node_modules/@xcss/web';self.archive(owner)
-        return owner,self.root/owner/'dist/web-fonts','dist/web-fonts'
+            current = current.parent
+        raise ValueError('rendered npm input has no exact lock owner')
 
 
 def original_notices(package,stage,name):
@@ -383,9 +330,8 @@ def rendered_components(source_root,root,stage,data,recorded,target_files,source
             if owner is None:continue
             package=packages.archive(owner)
             name=Path(path).relative_to(owner).as_posix()
-            if owner in packages.vendors:name=packages.vendors[owner]['archive_files'][name]
             if package['files'].get(name) is None or hashlib.sha256(package['files'][name]).hexdigest()!=item['sha256']:
-                raise ValueError('rendered npm input differs from its original distribution')
+                raise ValueError('rendered module differs from its recorded source')
             group=owner
             source={'path':(root/path).relative_to(source_root).as_posix(),'sha256':item['sha256']}
         owners[index]=group;sources.setdefault(group,[]).append(source)
@@ -430,18 +376,18 @@ def generate(source_root,stage,metadata,binary):
     target={'path':sbom.relative(binary),'sha256':sbom.digest(stage/binary),'archive_entry':None}
     source_revision=sbom.load(stage/'share/contracts/install.json')['identity']['source_revision']
     components,packages=rendered_components(source_root,root,stage,data,recorded,lambda names:[target],source_revision)
-    sdk_owner,font_directory,source_font_directory=packages.sdk_fonts()
-    sdk=packages.archive(sdk_owner)
-    provenance_raw=sdk['files'][source_font_directory+'/provenance.json']
+    font_directory=root/STYLES/FONTS
+    styles=packages.archive(STYLES)
+    provenance_raw=styles['files'][FONTS+'/provenance.json']
     provenance=json.loads(provenance_raw,object_pairs_hook=unique_fields)
     provenance_path=font_directory/'provenance.json'
     if sbom.digest(provenance_path)!=hashlib.sha256(provenance_raw).hexdigest():
-        raise ValueError('font source provenance differs from its original npm distribution')
+        raise ValueError('font source provenance differs from its integrated font sources')
     retain(stage,'share/build-inputs/frontend/font-provenance.json',provenance_raw)
     font_files=[]
     for name,expected in provenance['assets'].items():
         if not name.endswith('.woff2'):continue
-        original=sdk['files'][source_font_directory+'/'+name]
+        original=styles['files'][FONTS+'/'+name]
         if hashlib.sha256(original).hexdigest()!=expected or expected not in compiled_hashes:
             raise ValueError('current complete font differs from its original source or compiled resource')
         path=font_directory/name
@@ -449,7 +395,7 @@ def generate(source_root,stage,metadata,binary):
         font_files.append({'path':path.relative_to(source_root).as_posix(),'sha256':expected})
     licenses=[]
     for name in ('OFL.txt','CJK-LICENSE.txt','NORMAL-LICENSE.txt'):
-        content=sdk['files'][source_font_directory+'/'+name]
+        content=styles['files'][FONTS+'/'+name]
         if hashlib.sha256(content).hexdigest()!=provenance['assets'][name]:raise ValueError('font license differs from its provenance')
         path='share/licenses/frontend/maple-font/'+name;destination=retain(stage,path,content)
         licenses.append({'name':'SIL Open Font License 1.1','path':path,'sha256':sbom.digest(destination)})

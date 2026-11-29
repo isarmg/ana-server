@@ -40,8 +40,8 @@ async fn asset_reclamation_preserves_the_shared_path_of_a_pending_upload() {
             actor_id: device_id,
             credential_hash: vec![],
         }),
-        xcss::server_cli::ContractPath(committed.asset_id),
-        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
+        crate::platform::server_http::ContractPath(committed.asset_id),
+        crate::platform::server_http::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .expect("delete the committed asset without unlinking the pending upload's bytes");
@@ -93,21 +93,21 @@ async fn instance_deletion_preserves_pending_blob_reclamation() {
             actor_id: device_id,
             credential_hash: vec![],
         }),
-        xcss::server_cli::ContractPath(committed.asset_id),
-        xcss::server_cli::ContractJson(ana_protocol::EmptyRequest {}),
+        crate::platform::server_http::ContractPath(committed.asset_id),
+        crate::platform::server_http::ContractJson(ana_protocol::EmptyRequest {}),
     )
     .await
     .expect("asset deletion remains durable while cleanup is pending");
     assert_eq!(status, StatusCode::ACCEPTED);
     admin::revoke_instance(
         axum::extract::State(state.clone()),
-        xcss::server_cli::ContractPath(device_id),
+        crate::platform::server_http::ContractPath(device_id),
     )
     .await
     .expect("revoke instance");
     admin::remove_instance(
         axum::extract::State(state.clone()),
-        xcss::server_cli::ContractPath(device_id),
+        crate::platform::server_http::ContractPath(device_id),
     )
     .await
     .expect("deleting a revoked device leaves its account and pending reclamation rows");
@@ -146,7 +146,7 @@ async fn instance_revocation_retries_never_permanently_delete_accounts() {
             seed_account(&pool, "blobs/retry-device", "retry-device").await;
         let error = admin::remove_instance(
             axum::extract::State(state.clone()),
-            xcss::server_cli::ContractPath(device_id),
+            crate::platform::server_http::ContractPath(device_id),
         )
         .await
         .expect_err("permanent deletion must not implicitly revoke an active instance");
@@ -155,7 +155,7 @@ async fn instance_revocation_retries_never_permanently_delete_accounts() {
             assert_eq!(
                 admin::revoke_instance(
                     axum::extract::State(state.clone()),
-                    xcss::server_cli::ContractPath(device_id),
+                    crate::platform::server_http::ContractPath(device_id),
                 )
                 .await
                 .expect("revocation and its retry succeed without deleting history"),
@@ -178,7 +178,7 @@ async fn instance_revocation_retries_never_permanently_delete_accounts() {
         }
         admin::remove_instance(
             axum::extract::State(state.clone()),
-            xcss::server_cli::ContractPath(device_id),
+            crate::platform::server_http::ContractPath(device_id),
         )
         .await
         .expect("only a distinct permanent-delete action removes the device");

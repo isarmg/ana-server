@@ -64,13 +64,12 @@ def ensure_external_receipt(stage):
     directory=release_sbom.physical_directory(stage/'share')
     path=directory/'external-components.json'
     try:
-        descriptor=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o644)
+        descriptor=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644)
     except FileExistsError:
         pass
     else:
         with os.fdopen(descriptor,'wb') as output:
-            if os.name=='nt':path.chmod(0o644)
-            else:os.fchmod(output.fileno(),0o644)
+            os.fchmod(output.fileno(),0o644)
             output.write(b'{"format_version":1,"runtime_roots":[],"components":[]}\n')
             output.flush();os.fsync(output.fileno())
     data=release_sbom.load(path)
@@ -89,13 +88,10 @@ def ensure_external_receipt(stage):
         for item in collection(values,nonempty=nonempty):
             release_sbom.fields(item,['path','sha256','archive_entry'])
             name=release_sbom.relative(item['path']);release_sbom.sha(item['sha256'])
-            entry=item['archive_entry']
-            if entry is not None:release_sbom.relative(entry)
-            key=(name,entry)
-            if key in seen:raise ValueError('external inventory repeats a file binding')
-            seen.add(key)
+            if name in seen:raise ValueError('external inventory repeats a file binding')
+            seen.add(name)
             if name not in inventory:inventory[name]=release_sbom.digest(stage/name)
-            release_sbom.verify_file(item,stage,inventory)
+            release_sbom.verify_file(item,inventory)
 
     refs=set()
     for binding in collection(data['runtime_roots']):
@@ -127,7 +123,7 @@ def ensure_external_receipt(stage):
                 raise ValueError('platform prerequisite cannot claim delivered files')
             continue
         bound_files(item['files'])
-        if 'embedding'in item or (delivery=='embedded' and any(value['archive_entry']is None for value in item['files'])):
+        if 'embedding'in item or delivery=='embedded':
             if delivery!='embedded':raise ValueError('build inputs require embedded delivery')
             embed=item.get('embedding')
             release_sbom.fields(embed,['kind','source_files','target_files'],['input_root'])
@@ -175,7 +171,6 @@ def build(args):
         helper=private/'helper';helper.mkdir()
         for name in ('Cargo.toml','Cargo.lock','rust-toolchain.toml'):shutil.copyfile(ROOT/name,helper/name)
         shutil.copytree(ROOT/'src',helper/'src')
-        shutil.copytree(ROOT/'foundation',helper/'foundation',ignore=shutil.ignore_patterns('target'))
         product_path=snapshot/'crates/server'
         (helper/'scripts').mkdir()
         shutil.copyfile(ROOT/'scripts/install-contract.schema.json',helper/'scripts/install-contract.schema.json')
@@ -193,13 +188,12 @@ def build(args):
         shutil.copyfile(target/TARGET/'release/setup',args.stage/'libexec/setup');(args.stage/'libexec/setup').chmod(0o755)
         (args.stage/'share').mkdir(parents=True,exist_ok=True)
         shutil.copyfile(helper/'Cargo.lock',args.stage/'share/setup-Cargo.lock')
-        local_sources=[(helper,revision)]
-        sbom.inventory(helper,helper/'Cargo.toml','ana-server-installer',None,environment,args.stage,'setup',local_sources)
+        sbom.inventory(helper,helper/'Cargo.toml','ana-server-installer',environment,args.stage,'setup',revision)
         product_environment=build_environment()
         sbom.vendor(snapshot,product_environment)
         product_environment['CARGO_HOME']=str(isolated_cargo)
         product_environment['CARGO_NET_OFFLINE']='true'
-        sbom.inventory(snapshot,product_path/'Cargo.toml',args.product,None,product_environment,args.stage,'server',[(snapshot,revision)])
+        sbom.inventory(snapshot,product_path/'Cargo.toml',args.product,product_environment,args.stage,'server',revision)
         for manifest in (helper/'Cargo.lock',snapshot/'Cargo.lock'):
             subprocess.run(['cargo','audit','--deny','yanked','--file',str(manifest)],cwd=ROOT,check=True,env=build_environment())
         ensure_external_receipt(args.stage)

@@ -1,8 +1,8 @@
 //! Source-bound current installation materials generated at build time.
+use crate::platform::contracts::{ReleaseIdentity, SchemaIdentity};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use xcss::contracts::{ReleaseIdentity, SchemaIdentity};
 const PRODUCT: &str = crate::database_definition::APPLICATION;
 fn root_path(value: &str) -> Value {
     json!({"base":"root","value":value,"fallback":null,"suffix":"","encoding":"path"})
@@ -124,7 +124,7 @@ fn config_cases(defaults: &Value) -> Vec<Value> {
                     &settings,
                     Path::new("/installation-vector"),
                     true,
-                    xcss::config::ConfigSource::File,
+                    crate::platform::config::ConfigSource::File,
                 )
                 .is_ok()
             });
@@ -145,9 +145,12 @@ pub(crate) fn emit(
 ) {
     let directory = destination.join("contracts");
     std::fs::create_dir_all(&directory).expect("create current materials directory");
-    let mut material =
-        xcss::installation_material::common(identity, schema, Some("server-control-plane"))
-            .expect("public installation authority");
+    let mut material = crate::platform::installation_material::common(
+        identity,
+        schema,
+        Some("server-control-plane"),
+    )
+    .expect("public installation authority");
     let definitions = material
         .as_object_mut()
         .unwrap()
@@ -168,8 +171,9 @@ pub(crate) fn emit(
     database["ddl"] = asset(&directory, "current-schema.sql", ddl.as_bytes());
 
     material["databases"] = json!([database]);
-    let mut config = xcss::configuration_contract::generate::<crate::config_definition::Settings>()
-        .expect("current owned configuration data");
+    let mut config =
+        crate::platform::configuration_contract::generate::<crate::config_definition::Settings>()
+            .expect("current owned configuration data");
     config["schema"].as_object_mut().unwrap().remove("required");
     relocate(&mut config["defaults"]);
     config["data_dir"] = crate::config_definition::data_path_spec();

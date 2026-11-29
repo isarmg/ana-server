@@ -29,15 +29,15 @@ MAX_CONFIGURATION_TOTAL_BYTES = 8 * 1024 * 1024
 INSTALL_PHASES = {'staging', 'configuration-validated', 'initialize-intent',
                   'initialized', 'publish-intent', 'published', 'units-intent',
                   'units-installed', 'permissions-verified', 'startup-restored', 'complete'}
+SYSTEM_UNIT_DIRECTORY = Path('/etc/systemd/system')
+SYSTEM_UNIT_ROOTS = (
+    SYSTEM_UNIT_DIRECTORY, Path('/run/systemd/system'), Path('/run/systemd/transient'),
+    Path('/usr/local/lib/systemd/system'), Path('/usr/lib/systemd/system'),
+    Path('/lib/systemd/system'),
+)
 
 def save_install_journal(path, journal):
     atomic(path, (json.dumps(journal, sort_keys=True) + '\n').encode())
-
-def installation_unit_roots(root, fixture):
-    return ([root/'run/fixture-systemd'] if fixture else
-            [Path(value) for value in ('/etc/systemd/system','/run/systemd/system',
-             '/run/systemd/transient','/usr/local/lib/systemd/system',
-             '/usr/lib/systemd/system','/lib/systemd/system')])
 
 def verify_recorded_file(path, record, *, incomplete=False):
     if not isinstance(record,dict) or set(record)!={'device','inode','sha256','written'} or any(type(record[key]) is not int or not 0<=record[key]<2**64 for key in ('device','inode')) or type(record['written']) is not bool or not isinstance(record['sha256'],str) or len(record['sha256'])!=64 or any(character not in '0123456789abcdef' for character in record['sha256']):
@@ -83,12 +83,12 @@ def publish_recorded_unit(path, value, journal, journal_path):
         record['written']=True
         save_install_journal(journal_path,journal)
 
-def verify_install_unit_namespace(root, manifest, journal, fixture, startup=None):
+def verify_install_unit_namespace(manifest, journal, startup=None):
     """Allow only this operation's recorded units and its verified startup guard."""
     guards={} if startup is None else {Path(writer['control_path']):writer for writer in startup['writers']}
     owned={Path(entry['path']):entry for entry in journal['created_directories']}
     for service in manifest['services']:
-        for parent in installation_unit_roots(root,fixture):
+        for parent in SYSTEM_UNIT_ROOTS:
             unit=parent/service['name'];dropin=unit.with_name(unit.name+'.d')
             if unit.exists() or unit.is_symlink():
                 if str(unit) not in journal['unit_files']:
@@ -499,35 +499,34 @@ for value in spec['write_paths']:
             descriptor=open_safe(value,os.O_WRONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
             os.close(descriptor)
     finally:os.close(parent)
-if not spec['fixture_root']:
-    for value in spec['deny_paths']:
-        parent=None;created=False
-        try:
-            parent=open_safe(value,os.O_PATH)
-            if stat.S_ISDIR(os.fstat(parent).st_mode):
-                descriptor=open_safe(nonce,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
-                created=True
-            else:descriptor=open_safe(value,os.O_WRONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-        except OSError as error:
-            if error.errno in (errno.EACCES,errno.EPERM,errno.EROFS,errno.ENOTDIR):continue
-            raise
-        else:
-            before=os.fstat(descriptor)
-            os.close(descriptor)
-            if created:
-                after=os.stat(nonce,dir_fd=parent,follow_symlinks=False)
-                if (before.st_dev,before.st_ino)!=(after.st_dev,after.st_ino):
-                    raise RuntimeError('unexpected write probe identity changed; preserve the replacement')
-                os.unlink(nonce,dir_fd=parent)
-            raise RuntimeError('service identity can write a protected installation resource')
-        finally:
-            if parent is not None:os.close(parent)
+for value in spec['deny_paths']:
+    parent=None;created=False
+    try:
+        parent=open_safe(value,os.O_PATH)
+        if stat.S_ISDIR(os.fstat(parent).st_mode):
+            descriptor=open_safe(nonce,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
+            created=True
+        else:descriptor=open_safe(value,os.O_WRONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno in (errno.EACCES,errno.EPERM,errno.EROFS,errno.ENOTDIR):continue
+        raise
+    else:
+        before=os.fstat(descriptor)
+        os.close(descriptor)
+        if created:
+            after=os.stat(nonce,dir_fd=parent,follow_symlinks=False)
+            if (before.st_dev,before.st_ino)!=(after.st_dev,after.st_ino):
+                raise RuntimeError('unexpected write probe identity changed; preserve the replacement')
+            os.unlink(nonce,dir_fd=parent)
+        raise RuntimeError('service identity can write a protected installation resource')
+    finally:
+        if parent is not None:os.close(parent)
 os.close(anchor)
 print(json.dumps({'status':'permissions_verified','uid':os.geteuid(),'gid':os.getegid(),
                   'groups':os.getgroups(),'openat2':'safe_paths_verified','sandbox_security':security}))
 '''
 
-def verify_installation_permissions(root,manifest,report,identity,journal,fixture):
+def verify_installation_permissions(root,manifest,report,identity,journal):
     """Check effective UID permissions and the final systemd filesystem sandbox."""
     files=[root/manifest['server'],root/manifest['setup'],root/'config/config.json']
     readonly={Path(value) for value in report['readonly_paths']}
@@ -537,19 +536,17 @@ def verify_installation_permissions(root,manifest,report,identity,journal,fixtur
     spec={'read_files':[str(path) for path in files],
           'write_paths':report['writable_paths'],
           'deny_paths':[str(path) for path in sorted(protected)],
-          'fixture_root':bool(fixture and identity[0]==0),
           'identity':{'uid':identity[0],'gid':identity[1],
-                      'groups':[] if identity!=(os.geteuid(),os.getegid()) else os.getgroups()},
+                      'groups':[]},
           'sandbox':False}
     probe=['/usr/bin/python3','-I','-B','-c',PERMISSION_PROBE,json.dumps(spec)]
     process(probe,identity=identity)
     for service in manifest['services']:
-        unit=installation_unit_roots(root,fixture)[0]/service['name']
+        unit=SYSTEM_UNIT_DIRECTORY/service['name']
         dropin=unit.with_name(unit.name+'.d')/'state.conf'
         expected=template_bytes(package.bytes_regular(root/service['path']),root,manifest['identity']['product'])
         if package.bytes_regular(unit)!=expected or package.bytes_regular(dropin)!=writable_bytes(report['writable_paths'],report['readonly_paths']):
             raise ValueError('final systemd permission contract differs from this installation')
-        if fixture:continue
         observed=process(['/usr/bin/systemctl','show',service['name'],'--property=LoadState',
             '--property=FragmentPath','--property=DropInPaths','--property=NeedDaemonReload']).decode().splitlines()
         values=dict(line.split('=',1) for line in observed)
@@ -713,8 +710,7 @@ class ServiceIdentityError(ValueError):
     pass
 
 
-def service_identity(product, fixture, *, create=True):
-    if fixture: return (os.geteuid(),os.getegid())
+def service_identity(product, *, create=True):
     account='isarmg-'+product
     message=(f'Service account {account} must use its matching non-root primary group and no supplementary groups. '
              'Grant shared-directory access using the service UID ACL or primary group; correct existing memberships manually.')
@@ -787,14 +783,12 @@ def bootstrap_control(root):
             target.chmod(mode)
 
 def install(args):
-    if not args.fixture: require_root()
+    require_root()
     root=args.root.absolute()
-    if args.fixture and (root==Path('/') or not str(root).startswith('/tmp/')):
-        raise ValueError('fixture must remain under a private /tmp root')
     safe_path(root)
     if root==Path('/') or '..' in root.parts or root.is_symlink() or '$' in str(root):
         raise ValueError('invalid installation root')
-    if not args.fixture: controlled_chain(root)
+    controlled_chain(root)
     manifest=package.verify(args.package)
     product=manifest['identity']['product']
     selected=package.bytes_regular(args.config)
@@ -824,9 +818,8 @@ def install(args):
             if not isinstance(journal['created_directories'],list) or len(journal['created_directories'])>2048 or not isinstance(journal['retained_directories'],list) or len(journal['retained_directories'])>2048 or not isinstance(journal['configuration_files'],dict) or len(journal['configuration_files'])>MAX_CONFIGURATION_FILES or not isinstance(journal['published_files'],dict) or len(journal['published_files'])>package.MAX_FILES+2 or not isinstance(journal['unit_files'],dict) or len(journal['unit_files'])>32:
                 raise ValueError('installation journal resources exceed their contract')
             allowed_payload={entry['path'] for entry in manifest['files']}|{package.MANIFEST,package.CHECKSUM}
-            units=installation_unit_roots(root,args.fixture)[0]
-            allowed_units={str(units/service['name']) for service in manifest['services']}
-            allowed_units.update(str(units/(service['name']+'.d')/'state.conf') for service in manifest['services'])
+            allowed_units={str(SYSTEM_UNIT_DIRECTORY/service['name']) for service in manifest['services']}
+            allowed_units.update(str(SYSTEM_UNIT_DIRECTORY/(service['name']+'.d')/'state.conf') for service in manifest['services'])
             if not set(journal['published_files']).issubset(allowed_payload) or not set(journal['unit_files']).issubset(allowed_units):
                 raise ValueError('installation journal names undeclared published resources')
             if len({entry['path'] for entry in journal['created_directories']+journal['retained_directories']})!=len(journal['created_directories'])+len(journal['retained_directories']):
@@ -867,7 +860,7 @@ def install(args):
         if journal['startup_record'] is not None:
             startup=installation_startup(journal,root,manifest,
                 stopped=journal['phase'] not in ('permissions-verified','startup-restored'))
-        verify_install_unit_namespace(root,manifest,journal,args.fixture,startup)
+        verify_install_unit_namespace(manifest,journal,startup)
         if journal['phase'] in ('permissions-verified','startup-restored'):
             # A cleanup retry does not initialize, change configuration permissions,
             # or inspect a database whose service may already have been started.
@@ -886,15 +879,16 @@ def install(args):
             for name,record in journal['unit_files'].items():
                 if not record['written']:raise ValueError('verified installation contains an unfinished unit')
                 verify_recorded_file(Path(name),record)
-            if not args.fixture and startup['phase']!='startup-restored':
+            if startup is None:
+                raise ValueError('verified installation startup record is missing')
+            if startup['phase']!='startup-restored':
                 from writer_control import restore_startup
                 restore_startup(Path(journal['startup_record']),120)
             phase('startup-restored')
             cleanup_recorded_directory(stage,journal,'stage_seal')
             journal['stage_seal']=None
-            if not args.fixture:
-                import material_store
-                material_store.record_install(root,journal['operation_id'],lock)
+            import material_store
+            material_store.record_install(root,journal['operation_id'],lock)
             phase('complete')
             print(json.dumps({'product':product,'root':str(root),'status':'installed','services_started':False,
                               'state_checked':True,'permissions_verified':True}))
@@ -904,7 +898,7 @@ def install(args):
         materialize_payload(args.package,stage,manifest)
         if package.verify(stage)!=manifest:
             raise ValueError('staged release contract differs from the selected package')
-        identity=service_identity(product,args.fixture)
+        identity=service_identity(product)
         if journal['identity'] is not None and journal['identity']!=list(identity):
             raise ValueError('service identity changed during installation')
         journal['identity']=list(identity)
@@ -977,7 +971,7 @@ def install(args):
                 raise ValueError('unknown installation content must be preserved')
             verify_empty_private_tree(data,business)
             phase('configuration-validated')
-        verify_install_unit_namespace(root,manifest,journal,args.fixture,startup)
+        verify_install_unit_namespace(manifest,journal,startup)
         for destination in covered_paths(report['writable_paths']):
             if destination==config_dir or destination.is_relative_to(config_dir):
                 continue # The root helper generates precisely declared configuration.
@@ -1013,15 +1007,14 @@ def install(args):
             if not any(entry['path']==str(target) for entry in journal['created_directories']):
                 managed_directory(target,journal,journal_path,0o700,identity)
         # Newly installed units cannot be enabled/started while state is generated.
-        if not args.fixture:
-            from writer_control import control_writers
-            startup_path=maintenance/'install-startup.json'
-            if journal['startup_record'] is None:
-                journal['startup_record']=str(startup_path)
-                save_install_journal(journal_path,journal)
-                control_writers([service['name'] for service in manifest['services']],startup_path,120,
-                                fresh=True,unit_directory=installation_unit_roots(root,args.fixture)[0])
-            startup=installation_startup(journal,root,manifest)
+        from writer_control import control_writers
+        startup_path=maintenance/'install-startup.json'
+        if journal['startup_record'] is None:
+            journal['startup_record']=str(startup_path)
+            save_install_journal(journal_path,journal)
+            control_writers([service['name'] for service in manifest['services']],startup_path,120,
+                            fresh=True,unit_directory=SYSTEM_UNIT_DIRECTORY)
+        installation_startup(journal,root,manifest)
         import_configuration_files(root,provided,report,journal,journal_path)
         checked=journal['phase'] in ('initialized','publish-intent','published','units-intent','units-installed')
         if checked:
@@ -1061,28 +1054,24 @@ def install(args):
         if journal['phase']=='publish-intent':phase('published')
         if journal['phase']=='published':phase('units-intent')
         for service in manifest['services']:
-            destination=installation_unit_roots(root,args.fixture)[0]/service['name']
+            destination=SYSTEM_UNIT_DIRECTORY/service['name']
             rendered=template_bytes(package.bytes_regular(root/service['path']),root,product)
             dropin=destination.with_name(destination.name+'.d')
-            if args.fixture and not destination.parent.exists():
-                managed_directory(destination.parent,journal,journal_path,0o755)
             for selected,value in ((destination,rendered),(dropin/'state.conf',writable_bytes(report['writable_paths'],report['readonly_paths']))):
                 if not selected.parent.exists():managed_directory(selected.parent,journal,journal_path,0o755)
                 publish_recorded_unit(selected,value,journal,journal_path)
-        if not args.fixture:process(['/usr/bin/systemctl','daemon-reload'])
+        process(['/usr/bin/systemctl','daemon-reload'])
         phase('units-installed')
-        if not args.fixture:installation_startup(journal,root,manifest)
-        verify_installation_permissions(root,manifest,report,identity,journal,args.fixture)
+        installation_startup(journal,root,manifest)
+        verify_installation_permissions(root,manifest,report,identity,journal)
         phase('permissions-verified')
-        if not args.fixture:
-            from writer_control import restore_startup
-            restore_startup(Path(journal['startup_record']),120)
+        from writer_control import restore_startup
+        restore_startup(Path(journal['startup_record']),120)
         phase('startup-restored')
         cleanup_recorded_directory(stage,journal,'stage_seal')
         journal['stage_seal']=None
-        if not args.fixture:
-            import material_store
-            material_store.record_install(root,journal['operation_id'],lock)
+        import material_store
+        material_store.record_install(root,journal['operation_id'],lock)
         phase('complete')
         print(json.dumps({'product':product,'root':str(root),'status':'installed','services_started':False,
                           'state_checked':True,'permissions_verified':True}))
@@ -1104,7 +1093,7 @@ def main():
                         help='Import an exact declared read-only file below ROOT/config; REL is relative to config')
     parser.add_argument('--username',default='admin')
     parser.add_argument('--json',action='store_true',help='Emit the machine-readable installation result')
-    args=parser.parse_args();args.fixture=False
+    args=parser.parse_args()
     args.package=args.package.absolute()
     try: install(args)
     except ServiceIdentityError as failure:

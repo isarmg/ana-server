@@ -158,8 +158,8 @@ def stage_server(binary, destination, expected_digest):
 def stage_notices(source, destination):
     for relative, name in (
         ('LICENSE', 'LICENSE'),
-        ('crates/server-foundation/LICENSE', 'XCSS-LICENSE-APACHE'),
-        ('tools/install/foundation/LICENSE', 'XCSC-LICENSE-APACHE'),
+        ('crates/server/src/platform/LICENSE', 'XCSS-LICENSE-APACHE'),
+        ('tools/install/src/support/LICENSE', 'XCSC-LICENSE-APACHE'),
     ):
         shutil.copyfile(source / relative, destination / name)
 

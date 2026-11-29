@@ -63,7 +63,9 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     assert_eq!(hashes.len(), 2);
     assert_ne!(hashes[0], hashes[1]);
     for hash in hashes {
-        assert!(xcss::admin_auth::verify_password(PASSWORD, &hash));
+        assert!(crate::platform::admin_auth::verify_password(
+            PASSWORD, &hash
+        ));
     }
 
     send(

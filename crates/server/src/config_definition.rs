@@ -71,11 +71,11 @@ pub(crate) fn current_rules(source_bound: bool) -> serde_json::Value {
     use serde_json::json;
     let mut rules = intrinsic_rules().as_array().unwrap().clone();
     rules.extend([
-        json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[data_path_spec()],"protected":xcss::server_layout::ROOT_RESERVED_DIRECTORIES}}),
+        json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[data_path_spec()],"protected":crate::platform::server_layout::ROOT_RESERVED_DIRECTORIES}}),
         json!({"kind":"external-web-override","fields":["/development_web_dir"],"arguments":{"development_pointer":"/development","source_bound":source_bound}}),
     ]);
     rules.extend([
-        json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[storage_path_spec()],"protected":xcss::server_layout::ROOT_RESERVED_DIRECTORIES}}),
+        json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[storage_path_spec()],"protected":crate::platform::server_layout::ROOT_RESERVED_DIRECTORIES}}),
         json!({"kind":"path-relation","fields":[],"arguments":{"parent":data_path_spec(),"child":storage_path_spec(),"allow_child_subtree":true,"forbidden_child_first_component_prefixes":["ana-server.sqlite3",".state-"]}}),
     ]);
     json!(rules)
@@ -84,14 +84,18 @@ pub(crate) fn current_rules(source_bound: bool) -> serde_json::Value {
 #[cfg(test)]
 pub(crate) fn validate_intrinsic(
     settings: &Settings,
-    source: xcss::config::ConfigSource,
-) -> Result<(), xcss::config::ConfigError> {
+    source: crate::platform::config::ConfigSource,
+) -> Result<(), crate::platform::config::ConfigError> {
     let value = serde_json::to_value(settings).map_err(|_| {
-        xcss::config::ConfigError::new(xcss::config::Reason::InvalidMapping, "", source)
+        crate::platform::config::ConfigError::new(
+            crate::platform::config::Reason::InvalidMapping,
+            "",
+            source,
+        )
     })?;
     // Intrinsic rules do not refer to an installation root. Runtime additionally
     // validates all root-dependent rules with its explicit physical ROOT.
-    xcss::configuration_contract::validate_rules(
+    crate::platform::configuration_contract::validate_rules(
         &intrinsic_rules(),
         &value,
         Path::new("/configuration-validation"),
@@ -103,10 +107,19 @@ pub(crate) fn validate(
     settings: &Settings,
     root: &Path,
     source_bound: bool,
-    source: xcss::config::ConfigSource,
-) -> Result<(), xcss::config::ConfigError> {
+    source: crate::platform::config::ConfigSource,
+) -> Result<(), crate::platform::config::ConfigError> {
     let value = serde_json::to_value(settings).map_err(|_| {
-        xcss::config::ConfigError::new(xcss::config::Reason::InvalidMapping, "", source)
+        crate::platform::config::ConfigError::new(
+            crate::platform::config::Reason::InvalidMapping,
+            "",
+            source,
+        )
     })?;
-    xcss::configuration_contract::validate_rules(&current_rules(source_bound), &value, root, source)
+    crate::platform::configuration_contract::validate_rules(
+        &current_rules(source_bound),
+        &value,
+        root,
+        source,
+    )
 }

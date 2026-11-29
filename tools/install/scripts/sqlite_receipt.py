@@ -6,7 +6,7 @@ import shutil
 import tomllib
 import package
 import release_sbom as sbom
-from release_manifest import bounded
+from release_sbom import bounded
 
 
 def sha(path):

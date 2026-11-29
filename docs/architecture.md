@@ -4,7 +4,7 @@
 
 ## 目录约定
 
-根 `Cargo.toml` 是多包 workspace；所有依赖版本与 Rust lint 在根声明。`crates/server/` 保存 Server 源码、构建入口和业务测试；`crates/protocol/` 保存 `ana-protocol` 唯一业务协议源码。内部包继承 workspace 依赖和 `unsafe_code = "forbid"`，不各自维护公共版本。
+根 `Cargo.toml` 管理服务端和协议包。`crates/server/` 保存 Server 源码、构建入口和业务测试，`crates/server/src/platform/` 提供服务端的配置、认证、日志、生命周期和 SQLite 模块。`crates/protocol/` 保存 `ana-protocol` 唯一业务协议源码。
 
 `web/` 保存 React 管理界面。`config/` 保存配置示例，`schema/` 保存当前 DDL 和生成定义，`scripts/` 保存构建、检查与打包入口。主机安装和服务模板位于 `tools/install/`。服务端、安装工具和 Web 分别维护根 `Cargo.lock`、`tools/install/Cargo.lock` 和 `web/package-lock.json`。
 
@@ -14,13 +14,13 @@
 
 领域按 config / lifecycle / administration / media / upload / storage 划分。`routes.rs` 与 `admin.rs` 执行入口授权，`library.rs` 管理媒体语义，`upload_commit.rs` 管理持久提交与恢复，`storage.rs` / `rooted_fs.rs` 管理实际文件边界，`database.rs` 管理当前 Schema。 `main.rs` 仅解析 ROOT 并进入运行；`config_definition.rs`、`installation_definition.rs` 和构建导出的契约材料定义当前配置、DDL、凭据与资源；初始化、只读维护和密码重置由包内的独立 setup 辅助程序实施。
 
-软件身份来自 Cargo，发行配置须与其一致；业务协议来自 `crates/protocol/`，当前 DDL 来自 `schema/`。数据库修订和指纹由 `crates/server/src/database_definition.rs` 定义。XCSS 基础库、样式、字体和许可证随源码维护。Cargo 和 npm 依据锁文件下载第三方包。
+软件身份来自 Cargo，发行配置须与其一致。业务协议来自 `crates/protocol/`，当前 DDL 来自 `schema/`。数据库修订和指纹由 `crates/server/src/database_definition.rs` 定义。管理后台在 `web/src/styles` 维护样式和字体。Cargo 和 npm 依据锁文件下载注册表依赖。
 
 ## 运行与安全边界
 
 正式目标保持 `x86_64-unknown-linux-gnu`；其他目标的 Server 构建明确拒绝。业务代码及必要管理 Web 嵌入单个可执行程序，外部传输加密、权限和环境依赖见部署文档。
 
-公共配置、CLI、日志、认证、运行生命周期、SQLite 和安全状态文件来自 xcss；产品维护实例归属、权限语义、业务持久条件及资源上限。业务程序仅接受显式绝对路径 `--root ROOT`，严格验证现有状态并使用实际运行锁；包内的安装和维护入口使用 ROOT 内的工具操作锁，并在离线写入前通过系统服务管理确认所有写入者退出。两类锁承担不同职责。未满足当前契约时不得重建或猜测修复。
+服务端维护实例归属、权限、持久化条件和资源上限。业务程序接受显式绝对路径 `--root ROOT`，验证状态后锁定实际运行资源。包内安装器只在确认服务已停止后离线写入，并持有 ROOT 内的工具操作锁。两类锁承担不同职责。
 
 ## 验证与支持限制
 
@@ -32,10 +32,10 @@ Rust 固定 [官方当前稳定版 1.99.0](https://blog.rust-lang.org/releases/)
 
 | 条款 | 实现与证据 | 验证边界 |
 |---|---|---|
-| 二～五：职责、方向、目录与权威来源 | 根 workspace 统一依赖/lint；`crates/server` 与 `crates/protocol` 单向依赖；xcss 位于本仓库的 Rust workspace；配置、DDL、protocol 各有唯一来源 | 保持既有规范目录，没有随意重命名或迁移 |
-| 六～九：错误、当前契约、授权、配置/CLI | xcss 类型化错误、request ID、Session/CSRF；业务入口验证归属/许可；业务 binary 仅运行，独立 setup 共享配置与现行结构校验 | 仅运行 CLI、offline 权限与坏输入拒绝测试在 Linux CI 运行；跨编译不能代替运行 |
+| 二～五：职责、方向、目录与权威来源 | `crates/server` 单向依赖 `crates/protocol`。平台模块随服务端编译，配置、DDL、协议各有唯一来源 | 构建契约和运行时复用产品定义 |
+| 六～九：错误、当前契约、授权、配置/CLI | 类型化错误、request ID 和 Session/CSRF。业务入口验证归属与许可，独立 setup 执行离线操作 | Linux CI 验证运行入口、离线权限和无效输入 |
 | 十～十二：交付、生命周期、状态/文件 | `build.rs` 从受控 Web manifest 嵌入资源；打包脚本验证单二进制及 Source/资产身份；runtime 锁、当前 schema、数据与实际文件身份检查 | release 工具离线测试已执行；最终 Linux 安装、systemd 和实际恢复需发行验收 |
-| 十三～十五：任务、上限、日志/实例 | 业务操作区分接收、提交与观察；当前任务/上传恢复不猜测历史；分页/响应预算、队列或上传额度控制资源；xcss 文件日志与产品实例事件共同关联 request ID | 本次相关协议/分页/能力回归见发行说明；真实网络和设备不能由夹具代替 |
+| 十三～十五：任务、上限、日志/实例 | 业务操作区分接收、提交与观察。分页、响应和上传限制控制资源，文件日志与产品实例事件通过 request ID 关联 | 协议、分页和上传恢复回归见发行说明 |
 | 十六：界面一致性 | 共享 Shell/UI、内存会话、正确空/错误/等待状态；能力和权限最终由 Server 执行；嵌入 UI 与 Server 同批发行 | Chromium/Firefox 行为、布局与 WCAG 自动检查；不是实际设备验证 |
 | 十七：摄像头适配 | 本产品没有摄像头适配职责 | 不适用，不创建产品无关分支 |
 | 十九～二十五：依赖、CI、测试、文档与交付 | Rust 1.99.0 当前稳定线、真实 Cargo/npm 锁、不可变来源和全目标 CI；`docs/unsafe-audit.md` 记录产品边界；发行工具作为独立职责，业务 Server 不包含其实现或专用集成 | 本地协议、Web、release-tool 检查与 Linux 静态编译分别记录；以精准提交 CI 和最终资产决定是否可发布 |

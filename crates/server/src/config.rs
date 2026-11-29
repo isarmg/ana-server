@@ -1,14 +1,14 @@
 #[cfg(test)]
 use crate::config_definition::DEFAULT_BIND;
+#[cfg(test)]
+use crate::platform::config::Override;
+use crate::platform::config::{ConfigSource, EnvMapping, EnvValueKind};
 use std::{
     collections::BTreeMap,
     env,
     net::SocketAddr,
     path::{Path, PathBuf},
 };
-#[cfg(test)]
-use xcss::config::Override;
-use xcss::config::{ConfigSource, EnvMapping, EnvValueKind};
 
 use anyhow::{Context, Result};
 
@@ -46,12 +46,13 @@ impl Config {
         };
 
         let config = normalize_config_path(config)?;
-        let file = xcss::config::read_managed_file(
+        let file = crate::platform::config::read_managed_file(
             &config,
             cfg!(debug_assertions) && env!("ANA_SERVER_SOURCE_REVISION") == "unbound",
         )?;
-        let environment = xcss::config::read_environment(ENVIRONMENT, |name| env::var(name).ok())?;
-        let loaded = xcss::config::resolve_validated(
+        let environment =
+            crate::platform::config::read_environment(ENVIRONMENT, |name| env::var(name).ok())?;
+        let loaded = crate::platform::config::resolve_validated(
             &defaults,
             Some(&file),
             &environment,
@@ -80,7 +81,7 @@ impl Config {
                 "development_web_dir requires an unbound development build"
             );
             anyhow::ensure!(path.is_absolute(), "development_web_dir must be absolute");
-            xcss::web_assets::DirectoryAssets::new(path)?;
+            crate::platform::web_assets::DirectoryAssets::new(path)?;
         }
         Ok(Self {
             root: root.to_path_buf(),
@@ -167,7 +168,7 @@ fn bind_address(value: Option<String>) -> Result<SocketAddr> {
 
 #[cfg(test)]
 fn configured_administrator_username(value: String) -> Result<String> {
-    xcss::admin_auth::normalize_administrator_username(&value)
+    crate::platform::admin_auth::normalize_administrator_username(&value)
         .map_err(|error| anyhow::anyhow!("ADMIN_USERNAME is invalid: {error}"))
 }
 
@@ -240,7 +241,7 @@ mod precedence_contract_tests {
             validate_intrinsic(&settings, ConfigSource::File).unwrap();
         }
         let file = serde_json::to_vec(&serde_json::json!({"max_part_bytes": 1})).unwrap();
-        let error = xcss::config::resolve_validated(
+        let error = crate::platform::config::resolve_validated(
             &Settings::default(),
             Some(&file),
             &[Override::new(
@@ -259,7 +260,7 @@ mod precedence_contract_tests {
     #[test]
     fn a_higher_priority_override_cannot_hide_an_invalid_file_value() {
         let file = serde_json::to_vec(&serde_json::json!({"upload_global_concurrency":0})).unwrap();
-        let error = xcss::config::resolve_validated(
+        let error = crate::platform::config::resolve_validated(
             &Settings::default(),
             Some(&file),
             &[Override::new(
@@ -324,7 +325,7 @@ mod unified_configuration_tests {
     fn runtime_configuration_rejects_bootstrap_passwords() {
         let file = br#"{"bootstrap_admin_password":"never-persist-this"}"#;
         assert!(
-            xcss::config::resolve_validated(
+            crate::platform::config::resolve_validated(
                 &Settings::default(),
                 Some(file),
                 &[],
@@ -337,11 +338,11 @@ mod unified_configuration_tests {
     #[test]
     fn prefixed_environment_overrides_the_required_file() {
         let file = br#"{"bind":"127.0.0.1:19001"}"#;
-        let environment = xcss::config::read_environment(ENVIRONMENT, |name| {
+        let environment = crate::platform::config::read_environment(ENVIRONMENT, |name| {
             (name == "ANA_SERVER_BIND").then(|| "127.0.0.1:19002".into())
         })
         .unwrap();
-        let loaded = xcss::config::resolve_validated(
+        let loaded = crate::platform::config::resolve_validated(
             &Settings::default(),
             Some(file),
             &environment,
@@ -360,8 +361,14 @@ mod unified_configuration_tests {
         let defaults = Settings::default();
         let file = br#"{"administrator_http":false}"#;
         assert!(
-            xcss::config::resolve_validated(&defaults, Some(file), &[], &[], validate_intrinsic)
-                .is_err()
+            crate::platform::config::resolve_validated(
+                &defaults,
+                Some(file),
+                &[],
+                &[],
+                validate_intrinsic
+            )
+            .is_err()
         );
     }
 }
@@ -389,7 +396,7 @@ mod state_configuration_tests {
             br#"{"trusted_proxy_cidrs":"127.0.0.1"}"#.as_slice(),
         ] {
             assert!(
-                xcss::config::resolve_validated(
+                crate::platform::config::resolve_validated(
                     &Settings::default(),
                     Some(file),
                     &[],
@@ -404,7 +411,7 @@ mod state_configuration_tests {
     fn log_level_is_a_simple_validated_level() {
         let file = br#"{"log_level":"invalid-secret-level"}"#;
         assert!(
-            xcss::config::resolve_validated(
+            crate::platform::config::resolve_validated(
                 &Settings::default(),
                 Some(file),
                 &[],

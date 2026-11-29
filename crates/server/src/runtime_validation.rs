@@ -1,7 +1,7 @@
 //! Checks of already installed runtime state; never initializes or repairs.
 use std::path::PathBuf;
 
-use xcss::state_file::PrivateStateDirectory;
+use crate::platform::state_file::PrivateStateDirectory;
 
 use crate::{config::Config, database, storage::LocalStorage};
 #[cfg(test)]
@@ -34,18 +34,18 @@ pub(crate) async fn validate_database(
     crate::web_assets::verify()?;
     let temporary_root = config.root.join("run");
     let snapshot = tokio::task::spawn_blocking(move || {
-        xcss::sqlite::ValidationSnapshot::capture_in(database_path, temporary_root)
+        crate::platform::sqlite::ValidationSnapshot::capture_in(database_path, temporary_root)
     })
     .await??
     .into_pool_with_connection_limits(database::connection_limits())
     .await?;
     let result = async {
         database::require_runtime_schema(snapshot.pool()).await?;
-        xcss::sqlite::integrity_check(snapshot.pool()).await?;
-        xcss::sqlite::foreign_key_check(snapshot.pool()).await?;
+        crate::platform::sqlite::integrity_check(snapshot.pool()).await?;
+        crate::platform::sqlite::foreign_key_check(snapshot.pool()).await?;
         let administrator =
-            xcss::admin_sqlite::SqliteAdministratorStore::new(snapshot.pool().clone());
-        use xcss::admin_core::AdministratorStore as _;
+            crate::platform::admin_sqlite::SqliteAdministratorStore::new(snapshot.pool().clone());
+        use crate::platform::admin_core::AdministratorStore as _;
         anyhow::ensure!(
             administrator.administrator_count().await? > 0,
             "administrator initialization is required"
@@ -56,7 +56,7 @@ pub(crate) async fn validate_database(
             sqlx::query_scalar::<_, String>("SELECT password_hash FROM account_credentials")
                 .fetch(snapshot.pool());
         while let Some(hash) = hashes.try_next().await? {
-            xcss::admin_auth::require_current_password_hash(&hash)?;
+            crate::platform::admin_auth::require_current_password_hash(&hash)?;
         }
         drop(hashes);
         Ok::<_, anyhow::Error>(())

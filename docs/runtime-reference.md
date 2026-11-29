@@ -8,7 +8,7 @@
 `POST /api/v1/auth/logout`。登录 body 精确为 `{username,password}`；登录和 session 成功体精确为
 `{authenticated:true,user_id,username,role:"admin",csrf_token}`。备份账号与管理后台属于独立身份域。手机客户端使用备份账号，浏览器管理端使用管理员账号。
 用户管理等业务位于 `/api/v1/admin/*`，移动端仍只使用 `/v1/*`。管理员 username 规范化、严格
-当前 Argon2id、登录准入、Session/CSRF 生命周期、Cookie 和安全审计均由 xcss 的
+当前 Argon2id、登录准入、Session/CSRF 生命周期、Cookie 和安全审计均由服务端平台的
 Admin Core、SQLite Store、Axum Adapter 拥有。空闲 30 分钟、绝对 12 小时、每管理员 32 个/全局 1024 个
 Session 是固定平台策略，不提供产品级 TTL 配置。管理员登录按实际数据库每 60 秒最多 60 次尝试；所有已接收尝试计入，成功不清空计数，达到上限返回 429 且不会延长窗口。请求体和密码计算仍受全局资源预算约束，不按 IP、任意账号或会话创建计数桶。
 
@@ -68,7 +68,7 @@ blob rooted unlink/删行及 committed/orphan staging 清理。协调不周期�
 
 ## 公共接口标识
 
-当前 Server 使用 `.state-instance.lock`、数据库和存储的实际运行互斥锁。工具互斥由独立安装维护程序管理。服务身份头为 `x-service`，健康状态中的公共源码修订字段为 `common_revision`。经代理使用 HTTPS 时，管理会话采用 `__Host-admin-ana-server-session` 和 `Secure`。直接 HTTP 使用 `admin-http-ana-server-session`，开发模式使用 `admin-ana-server-session`。三种会话都使用 HttpOnly、SameSite=Strict、Path=/，写操作验证同源和 CSRF。资源清单格式为 `web-assets-v1`，公共数据库内部表及索引采用 `_common_` 前缀。
+当前 Server 使用 `.state-instance.lock`、数据库和存储的实际运行互斥锁。工具互斥由独立安装维护程序管理。服务身份头为 `x-service`，健康状态中的平台源码修订字段为 `common_revision`。经代理使用 HTTPS 时，管理会话采用 `__Host-admin-ana-server-session` 和 `Secure`。直接 HTTP 使用 `admin-http-ana-server-session`，开发模式使用 `admin-ana-server-session`。三种会话都使用 HttpOnly、SameSite=Strict、Path=/，写操作验证同源和 CSRF。资源清单格式为 `web-assets-v1`，公共数据库内部表及索引采用 `_common_` 前缀。
 
 ### 上传创建重试标识
 
@@ -81,4 +81,4 @@ blob rooted unlink/删行及 committed/orphan staging 清理。协调不周期�
 真实的新版本（包括 A→B→A 或只更新 metadata）必须使用新的准备 generation UUID；相同内容的新 operation 不与未完成旧 operation 合并。
 本契约不改变资源 manifest JSON 或数据库 Schema。
 
-设备撤销使用 `POST /api/v1/admin/instances/{id}/revoke`，同时撤销设备令牌和相关 API 密钥。永久删除使用 `DELETE /api/v1/admin/instances/{id}`，仅接受已撤销且没有备份记录或待回收文件的设备。详见 [Web 生命周期合同](xcss-web.md#实例取消与永久删除)。
+设备撤销使用 `POST /api/v1/admin/instances/{id}/revoke`，同时撤销设备令牌和相关 API 密钥。永久删除使用 `DELETE /api/v1/admin/instances/{id}`，仅接受已撤销且没有备份记录或待回收文件的设备。详见 [Web 生命周期合同](admin-web.md#实例取消与永久删除)。
