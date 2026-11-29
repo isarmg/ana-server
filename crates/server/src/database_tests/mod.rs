@@ -150,8 +150,6 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
         upload_per_instance_concurrency: 4,
         metrics_token: None,
         development: true,
-        development_web_dir: None,
-        sources: Default::default(),
     };
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&config.data_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -169,8 +167,7 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
         .await
         .unwrap();
     }
-    let state =
-        crate::startup::build_state(&config, pool.clone(), storage).expect("build test state");
+    let state = crate::startup::build_state(&config, pool.clone(), storage);
     upload_commit::reconcile_all(&state)
         .await
         .expect("reconcile uploads on test startup");
@@ -178,22 +175,9 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
 }
 
 async fn test_router(state: AppState) -> Router {
-    let runtime = crate::platform::server_runtime::ServerRuntime::builder(
-        crate::platform::server_runtime::ProductDescriptor {
-            id: "ana-server".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            common_revision: env!("ANA_SERVER_PLATFORM_REVISION").into(),
-            profile: "server-control-plane".into(),
-            capabilities: vec![
-                "embedded-web".into(),
-                "admin-persistent".into(),
-                "server-runtime".into(),
-            ],
-        },
-    )
-    .build()
-    .await
-    .expect("build test runtime");
+    let runtime = crate::platform::server_runtime::ServerRuntime::builder("ana-server")
+        .build()
+        .expect("build test runtime");
     router(state, runtime.handle())
         .expect("build current product router")
         .layer(axum::middleware::from_fn(

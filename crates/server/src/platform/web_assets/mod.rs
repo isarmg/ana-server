@@ -1,30 +1,19 @@
 //! Build-bound Web resources and shared HTTP semantics, independent of the server framework.
-//!
-//! [`DirectoryAssets`] is an explicitly selected development provider. It never replaces
-//! embedded resources automatically, and rereads each requested file for hot reload.
 
-use crate::platform::fs_safety::{DIRECTORY_FLAGS, open_directory};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use http::{HeaderMap, Method, Response, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{
-    fs::{self, File},
-    io::Read,
-    os::unix::fs::MetadataExt,
-    path::{Component, Path},
-    sync::Arc,
-};
 
 #[cfg(test)]
 mod build;
 
 /// Inventory format identity. Its canonical compact JSON bytes are hashed verbatim.
 pub const MANIFEST_FORMAT: &str = "web-assets-v1";
-const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_FILES: usize = 16_384;
+pub(super) const MAX_FILES: usize = 16_384;
 
 /// A generated resource; `sha256` binds the exact bytes, not its filename.
 #[derive(Clone, Copy, Debug)]
@@ -146,147 +135,6 @@ pub fn response(
         method,
         headers,
     )
-}
-
-/// Descriptor-bound development root, with no-follow reads on Unix.
-/// File changes are visible on the next request. Symlinks, hardlinks, special files,
-/// unsafe paths, and oversized reads are rejected instead of being served.
-#[derive(Clone, Debug)]
-pub struct DirectoryAssets {
-    directory: Arc<File>,
-}
-
-impl DirectoryAssets {
-    /// Open an absolute development directory. No production mode is selected here.
-    pub fn new(root: impl AsRef<Path>) -> Result<Self> {
-        let root = root.as_ref();
-        ensure!(root.is_absolute(), "web directory must be absolute");
-        let directory = Arc::new(open_directory(root)?);
-        // Fail configuration early for unsafe initial trees; later reads still
-        // validate descriptors because the development tree can change.
-        collect_paths(root, false)?;
-        Ok(Self { directory })
-    }
-
-    pub fn response(&self, path: &str, method: &Method, headers: &HeaderMap) -> Response<Bytes> {
-        if method != Method::GET && method != Method::HEAD {
-            return error_response(StatusCode::METHOD_NOT_ALLOWED, method);
-        }
-        let Some(path) = request_path(path) else {
-            return error_response(StatusCode::NOT_FOUND, method);
-        };
-        match self.read(path) {
-            Ok(bytes) => {
-                let digest = sha256(&bytes);
-                asset_response(
-                    Bytes::from(bytes),
-                    content_type(path),
-                    &digest,
-                    method,
-                    headers,
-                )
-            }
-            Err(_) => error_response(StatusCode::NOT_FOUND, method),
-        }
-    }
-
-    pub(crate) fn read(&self, path: &str) -> Result<Vec<u8>> {
-        ensure!(safe_relative(path), "unsafe web asset path");
-        use rustix::fs::{FileType, Mode, OFlags, fstat, openat};
-        let mut parent = self.directory.try_clone()?;
-        let mut components = Path::new(path).components().peekable();
-        while let Some(Component::Normal(name)) = components.next() {
-            if components.peek().is_some() {
-                parent = File::from(openat(&parent, name, DIRECTORY_FLAGS, Mode::empty())?);
-            } else {
-                let file = File::from(openat(
-                    &parent,
-                    name,
-                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )?);
-                let metadata = fstat(&file)?;
-                ensure!(
-                    FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile
-                        && metadata.st_nlink == 1,
-                    "unsafe web asset file"
-                );
-                return read_bounded(file);
-            }
-        }
-        bail!("empty web asset path");
-    }
-}
-
-fn read_bounded(file: File) -> Result<Vec<u8>> {
-    ensure!(
-        file.metadata()?.len() <= MAX_ASSET_BYTES,
-        "web asset exceeds budget"
-    );
-    let mut bytes = Vec::new();
-    file.take(MAX_ASSET_BYTES + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= MAX_ASSET_BYTES,
-        "web asset exceeds budget"
-    );
-    Ok(bytes)
-}
-
-pub(crate) fn collect_paths(root: &Path, watch: bool) -> Result<Vec<String>> {
-    let mut paths = Vec::new();
-    let mut visited = 0_usize;
-    collect(root, root, &mut paths, &mut visited, watch)?;
-    paths.sort();
-    Ok(paths)
-}
-
-fn collect(
-    root: &Path,
-    directory: &Path,
-    paths: &mut Vec<String>,
-    visited: &mut usize,
-    watch: bool,
-) -> Result<()> {
-    if watch {
-        println!("cargo:rerun-if-changed={}", directory.display());
-    }
-    for entry in fs::read_dir(directory)? {
-        *visited += 1;
-        ensure!(
-            *visited <= MAX_FILES,
-            "web asset inventory exceeds entry budget"
-        );
-        let entry = entry?;
-        let path = entry.path();
-        let relative = path
-            .strip_prefix(root)?
-            .to_str()
-            .context("web asset path must be UTF-8")?
-            .to_owned();
-        ensure!(
-            safe_relative(&relative),
-            "unsafe web asset path: {relative}"
-        );
-        let metadata = fs::symlink_metadata(&path)?;
-        ensure!(
-            !metadata.file_type().is_symlink(),
-            "web asset symlink is forbidden: {relative}"
-        );
-        if metadata.is_dir() {
-            collect(root, &path, paths, visited, watch)?;
-        } else {
-            ensure!(metadata.is_file(), "web asset must be regular: {relative}");
-            ensure!(
-                metadata.nlink() == 1,
-                "web asset hardlink is forbidden: {relative}"
-            );
-            if watch {
-                println!("cargo:rerun-if-changed={}", path.display());
-            }
-            paths.push(relative);
-        }
-    }
-    Ok(())
 }
 
 fn request_path(path: &str) -> Option<&str> {

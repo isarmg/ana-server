@@ -216,23 +216,6 @@ fn generated_inventory_is_deterministic_and_snapshots_exact_bytes() {
 }
 
 #[test]
-fn development_provider_refreshes_bytes_and_validators() {
-    let input = directory();
-    let directory = DirectoryAssets::new(input.path()).unwrap();
-    let before = directory.response("/assets/app.js", &Method::GET, &HeaderMap::new());
-    fs::write(input.path().join("assets/app.js"), b"updated").unwrap();
-    let after = directory.response("/assets/app.js", &Method::GET, &HeaderMap::new());
-    assert_eq!(after.body().as_ref(), b"updated");
-    assert_ne!(
-        before.headers()[header::ETAG],
-        after.headers()[header::ETAG]
-    );
-    let head = directory.response("/assets/app.js", &Method::HEAD, &HeaderMap::new());
-    assert!(head.body().is_empty());
-    assert_eq!(head.headers(), after.headers());
-}
-
-#[test]
 fn generation_rejects_unsafe_names_and_empty_trees() {
     let empty = tempfile::tempdir().unwrap();
     let output = tempfile::tempdir().unwrap();
@@ -244,23 +227,21 @@ fn generation_rejects_unsafe_names_and_empty_trees() {
 
 #[cfg(unix)]
 #[test]
-fn links_are_rejected_during_generation_and_hot_reload() {
+fn links_are_rejected_during_generation_and_descriptor_reads() {
     use std::os::unix::fs::symlink;
+
+    use crate::platform::fs_safety::open_directory;
+
     let input = directory();
     let output = tempfile::tempdir().unwrap();
-    let directory = DirectoryAssets::new(input.path()).unwrap();
+    let directory = open_directory(input.path()).unwrap();
     fs::hard_link(
         input.path().join("index.html"),
         input.path().join("hard.html"),
     )
     .unwrap();
     assert!(build::generate_at(input.path(), output.path(), "web.rs").is_err());
-    assert_eq!(
-        directory
-            .response("/hard.html", &Method::GET, &HeaderMap::new())
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    assert!(build::read_asset(&directory, "hard.html").is_err());
     fs::remove_file(input.path().join("hard.html")).unwrap();
     fs::remove_file(input.path().join("assets/app.js")).unwrap();
     symlink(
@@ -269,36 +250,26 @@ fn links_are_rejected_during_generation_and_hot_reload() {
     )
     .unwrap();
     assert!(build::generate_at(input.path(), output.path(), "web.rs").is_err());
-    assert_eq!(
-        directory
-            .response("/assets/app.js", &Method::GET, &HeaderMap::new())
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    assert!(build::read_asset(&directory, "assets/app.js").is_err());
     let aliased_root = input.path().with_extension("alias");
     symlink(input.path(), &aliased_root).unwrap();
-    assert!(DirectoryAssets::new(&aliased_root).is_err());
+    assert!(build::generate_at(&aliased_root, output.path(), "web.rs").is_err());
     fs::remove_file(aliased_root).unwrap();
 }
 
 #[cfg(unix)]
 #[test]
-fn replaced_directory_cannot_redirect_dev_reads() {
+fn replaced_directory_cannot_redirect_build_reads() {
     use std::os::unix::fs::symlink;
     let input = directory();
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("app.js"), b"must not serve").unwrap();
-    let directory = DirectoryAssets::new(input.path()).unwrap();
+    let directory = crate::platform::fs_safety::open_directory(input.path()).unwrap();
     fs::rename(
         input.path().join("assets"),
         input.path().join("original-assets"),
     )
     .unwrap();
     symlink(outside.path(), input.path().join("assets")).unwrap();
-    assert_eq!(
-        directory
-            .response("/assets/app.js", &Method::GET, &HeaderMap::new())
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    assert!(build::read_asset(&directory, "assets/app.js").is_err());
 }

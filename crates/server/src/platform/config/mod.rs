@@ -1,6 +1,6 @@
 //! Current JSON configuration with explicit, typed sources. Product Serde
 //! definitions own fields, defaults and business validation; this crate owns
-//! strict parsing, precedence, provenance and safe contract diagnostics.
+//! strict parsing, precedence and safe contract diagnostics.
 
 mod managed;
 mod strict;
@@ -12,7 +12,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
-use std::{collections::BTreeMap, fmt};
+use std::fmt;
 
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub const MAX_OVERRIDES: usize = 256;
@@ -113,7 +113,6 @@ pub enum ConfigSource {
     Default,
     File,
     Environment,
-    CommandLine,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -319,14 +318,7 @@ pub fn read_environment(
     Ok(overrides)
 }
 
-pub struct Loaded<T> {
-    pub value: T,
-    /// JSON pointers to effective leaves. Values and environment contents are
-    /// absent: this map can be safely included in configuration diagnostics.
-    pub sources: BTreeMap<String, ConfigSource>,
-}
-
-/// Defaults < current JSON file < explicitly mapped environment < CLI.
+/// Defaults < current JSON file < explicitly mapped environment.
 ///
 /// Validate each layer before applying the next: a higher-priority value must
 /// not hide an unknown field, incorrect type or invalid lower-priority value.
@@ -337,15 +329,8 @@ pub fn resolve<T: Serialize + DeserializeOwned>(
     defaults: &T,
     file_json: Option<&[u8]>,
     environment: &[Override],
-    command_line: &[Override],
-) -> Result<Loaded<T>, ConfigError> {
-    resolve_validated(
-        defaults,
-        file_json,
-        environment,
-        command_line,
-        |_, _| Ok(()),
-    )
+) -> Result<T, ConfigError> {
+    resolve_validated(defaults, file_json, environment, |_, _| Ok(()))
 }
 
 /// Validate product-owned field constraints at each source boundary. The hook
@@ -357,9 +342,8 @@ pub fn resolve_validated<T: Serialize + DeserializeOwned>(
     defaults: &T,
     file_json: Option<&[u8]>,
     environment: &[Override],
-    command_line: &[Override],
     validate: impl Fn(&T, ConfigSource) -> Result<(), ConfigError>,
-) -> Result<Loaded<T>, ConfigError> {
+) -> Result<T, ConfigError> {
     let mut effective = serde_json::to_value(defaults)
         .map_err(|_| ConfigError::new(Reason::InvalidValue, "", ConfigSource::Default))?;
     if !effective.is_object() {
@@ -377,9 +361,7 @@ pub fn resolve_validated<T: Serialize + DeserializeOwned>(
         })?;
         Ok::<T, ConfigError>(typed)
     };
-    check(effective.clone(), ConfigSource::Default)?;
-    let mut sources = BTreeMap::new();
-    record_sources(&effective, "", ConfigSource::Default, &mut sources);
+    let mut validated = check(effective.clone(), ConfigSource::Default)?;
     if let Some(bytes) = file_json {
         let file = strict::parse_json(bytes, ConfigSource::File)?;
         if !file.is_object() {
@@ -389,52 +371,43 @@ pub fn resolve_validated<T: Serialize + DeserializeOwned>(
                 ConfigSource::File,
             ));
         }
-        merge(&mut effective, file, "", &mut sources);
-        check(effective.clone(), ConfigSource::File)?;
+        merge(&mut effective, file);
+        validated = check(effective.clone(), ConfigSource::File)?;
     }
-    for (overrides, source) in [
-        (environment, ConfigSource::Environment),
-        (command_line, ConfigSource::CommandLine),
-    ] {
-        if overrides.len() > MAX_OVERRIDES {
-            return Err(ConfigError::new(Reason::LimitExceeded, "", source));
+    if environment.is_empty() {
+        return Ok(validated);
+    }
+
+    let source = ConfigSource::Environment;
+    if environment.len() > MAX_OVERRIDES {
+        return Err(ConfigError::new(Reason::LimitExceeded, "", source));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for item in environment {
+        if !seen.insert(&item.path) {
+            return Err(ConfigError::new(Reason::DuplicateField, &item.path, source));
         }
-        let mut seen = std::collections::BTreeSet::new();
-        for item in overrides {
-            if !seen.insert(&item.path) {
-                return Err(ConfigError::new(Reason::DuplicateField, &item.path, source));
-            }
-            let segments = pointer_segments(&item.path)
-                .ok_or_else(|| ConfigError::new(Reason::InvalidMapping, &item.path, source))?;
-            let mut parent = &mut effective;
-            for segment in &segments[..segments.len() - 1] {
-                parent = parent
-                    .as_object_mut()
-                    .and_then(|map| map.get_mut(segment))
-                    .ok_or_else(|| ConfigError::new(Reason::UnknownField, &item.path, source))?;
-            }
-            let map = parent
+        let segments = pointer_segments(&item.path)
+            .ok_or_else(|| ConfigError::new(Reason::InvalidMapping, &item.path, source))?;
+        let mut parent = &mut effective;
+        for segment in &segments[..segments.len() - 1] {
+            parent = parent
                 .as_object_mut()
-                .ok_or_else(|| ConfigError::new(Reason::TypeMismatch, &item.path, source))?;
-            map.insert(
-                segments.last().expect("nonempty pointer").clone(),
-                item.value.clone(),
-            );
-            // Reject structural errors immediately so later entries cannot hide
-            // unknown fields or invalid types. Product constraints are checked
-            // after the complete source, not against a partly applied layer.
-            strict::deserialize::<T>(effective.clone(), source)?;
-            remove_sources(&item.path, &mut sources);
-            record_sources(&item.value, &item.path, source, &mut sources);
+                .and_then(|map| map.get_mut(segment))
+                .ok_or_else(|| ConfigError::new(Reason::UnknownField, &item.path, source))?;
         }
-        if !overrides.is_empty() {
-            check(effective.clone(), source)?;
-        }
+        let map = parent
+            .as_object_mut()
+            .ok_or_else(|| ConfigError::new(Reason::TypeMismatch, &item.path, source))?;
+        map.insert(
+            segments.last().expect("nonempty pointer").clone(),
+            item.value.clone(),
+        );
+        // Reject malformed values as soon as they are applied. Validate product
+        // constraints once the complete environment layer has been applied.
+        strict::deserialize::<T>(effective.clone(), source)?;
     }
-    // Every intermediate layer has already been checked. Do not label a final
-    // default/file value as CLI merely because there were no explicit args.
-    let value = strict::deserialize(effective, ConfigSource::Default)?;
-    Ok(Loaded { value, sources })
+    check(effective, source)
 }
 
 fn pointer_segments(pointer: &str) -> Option<Vec<String>> {
@@ -462,54 +435,17 @@ fn pointer_segments(pointer: &str) -> Option<Vec<String>> {
         .collect()
 }
 
-fn child_path(parent: &str, key: &str) -> String {
-    format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))
-}
-
-fn remove_sources(path: &str, sources: &mut BTreeMap<String, ConfigSource>) {
-    let prefix = format!("{path}/");
-    sources.retain(|key, _| key != path && !key.starts_with(&prefix));
-}
-
-fn record_sources(
-    value: &Value,
-    path: &str,
-    source: ConfigSource,
-    sources: &mut BTreeMap<String, ConfigSource>,
-) {
-    if let Value::Object(map) = value
-        && !map.is_empty()
-    {
-        for (key, child) in map {
-            record_sources(child, &child_path(path, key), source, sources);
-        }
-    } else {
-        sources.insert(path.to_string(), source);
-    }
-}
-
-fn merge(
-    current: &mut Value,
-    overlay: Value,
-    path: &str,
-    sources: &mut BTreeMap<String, ConfigSource>,
-) {
+fn merge(current: &mut Value, overlay: Value) {
     match (current, overlay) {
         (Value::Object(current), Value::Object(overlay)) => {
             for (key, value) in overlay {
-                let child = child_path(path, &key);
                 if let Some(existing) = current.get_mut(&key) {
-                    merge(existing, value, &child, sources);
+                    merge(existing, value);
                 } else {
-                    record_sources(&value, &child, ConfigSource::File, sources);
                     current.insert(key, value);
                 }
             }
         }
-        (current, overlay) => {
-            remove_sources(path, sources);
-            record_sources(&overlay, path, ConfigSource::File, sources);
-            *current = overlay;
-        }
+        (current, overlay) => *current = overlay,
     }
 }

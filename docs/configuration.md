@@ -11,7 +11,7 @@
 - **反向代理**在代理上配置 TLS，将 `bind` 设为代理可访问的私有地址，例如 `127.0.0.1:8080`。代理以 HTTP 转发并保留浏览器请求的 `Host`（含非默认端口）和来源相关请求头。浏览器访问代理的 HTTPS 地址，管理会话使用 Secure Cookie。
 - **WireGuard** 将 `bind` 设为 WireGuard 接口地址，例如 `"bind": "10.112.0.1:8080"`，然后访问 `http://10.112.0.1:8080/admin/`。HTTP 管理会话使用独立 Cookie，管理操作继续检查同源及 CSRF 令牌。手机在隧道内可使用同一个 HTTP 根地址。
 
-HTTP 管理会话默认可用。旧版配置升级时，请从 JSON 删除 `administrator_http`，并清理环境变量 `ANA_SERVER_ADMINISTRATOR_HTTP`。`development` 用于显式回环开发模式。只有未绑定发行源码的 debug 构建允许使用开发目录 Web 资源和开发用户所有的私有配置。
+HTTP 管理会话默认可用。旧版配置升级时，请从 JSON 删除 `administrator_http`，并清理环境变量 `ANA_SERVER_ADMINISTRATOR_HTTP`。`development` 用于显式回环开发模式。只有未绑定发行源码的 debug 构建允许读取开发用户所有的私有配置。开发后台页面请使用 Vite，流程见 [管理后台维护说明](admin-web.md)。
 
 产品前缀环境变量的明确映射见 `crates/server/src/config.rs`，优先于 JSON；命令行只选择 ROOT。包内只读维护工具核对当前材料和实际有效配置，诊断不输出凭据。业务程序没有代理或访客 IP 配置。
 

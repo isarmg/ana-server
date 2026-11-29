@@ -325,24 +325,6 @@ fn apply(rule: &Rule, value: &Value, root: &Path) -> Result<()> {
                 }
             }
         }
-        "external-web-override" => {
-            fields(rule, 1)?;
-            keys(args, &["development_pointer", "source_bound"])?;
-            let pointer = text(args, "development_pointer")?;
-            if !valid_pointer(pointer) {
-                return mapping();
-            }
-            let development = candidate(value, pointer)?
-                .as_bool()
-                .ok_or(Reason::TypeMismatch)?;
-            let bound = args
-                .get("source_bound")
-                .and_then(Value::as_bool)
-                .ok_or(Reason::InvalidMapping)?;
-            if !candidate(value, &rule.fields[0])?.is_null() && (!development || bound) {
-                return Err(Reason::InvalidValue);
-            }
-        }
         _ => return mapping(),
     }
     Ok(())

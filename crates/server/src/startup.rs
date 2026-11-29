@@ -18,7 +18,7 @@ pub(crate) fn build_state(
     config: &Config,
     pool: sqlx::SqlitePool,
     storage: LocalStorage,
-) -> Result<AppState> {
+) -> AppState {
     let administrator = Arc::new(crate::platform::admin_core::AdministratorService::new(
         crate::platform::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
     ));
@@ -27,20 +27,7 @@ pub(crate) fn build_state(
     } else {
         crate::platform::admin_axum::AdministratorOriginPolicy::HttpWithTlsProxy
     };
-    let web_directory = match &config.development_web_dir {
-        Some(path) => {
-            anyhow::ensure!(
-                config.development && env!("ANA_SERVER_SOURCE_REVISION") == "unbound",
-                "ANA_SERVER_DEVELOPMENT_WEB_DIR requires an unbound development build"
-            );
-            Some(Arc::new(crate::platform::web_assets::DirectoryAssets::new(
-                path,
-            )?))
-        }
-        None => None,
-    };
-    Ok(AppState {
-        web_directory,
+    AppState {
         pool,
         storage,
         config: Arc::new(config.clone()),
@@ -52,7 +39,7 @@ pub(crate) fn build_state(
         completion_admission: UploadAdmission::new(2, 1),
         administrator,
         administrator_origin,
-    })
+    }
 }
 
 pub async fn serve(config: Config) -> Result<()> {
@@ -68,68 +55,51 @@ pub async fn serve(config: Config) -> Result<()> {
     tracing::info!(event = "common.config.loaded");
     let pool = database::connect_validated_location(&_runtime_lock.database_path()?).await?;
     let storage = LocalStorage::open_existing(config.storage_dir.clone())?;
-    let state = build_state(&config, pool, storage)?;
+    let state = build_state(&config, pool, storage);
     reconcile_at_startup(&state, &_runtime_lock).await?;
     let health_pool = state.pool.clone();
     let health_storage = state.storage.clone();
     let reconcile_state = state.clone();
-    let runtime = crate::platform::server_runtime::ServerRuntime::builder(
-        crate::platform::server_runtime::ProductDescriptor {
-            id: APPLICATION.into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            common_revision: env!("ANA_SERVER_PLATFORM_REVISION").into(),
-            profile: "server-control-plane".into(),
-            capabilities: vec![
-                "embedded-web".into(),
-                "admin-persistent".into(),
-                "server-runtime".into(),
-                "server-health".into(),
-                "chunked-upload".into(),
-                "media-library".into(),
-            ],
-        },
-    )
-    .with_schema_identity(database::current_schema_identity()?)
-    .register_health_check(
-        "database",
-        crate::platform::server_runtime::health_check(move || {
-            let pool = health_pool.clone();
-            async move { database::ready(&pool).await }
-        }),
-    )
-    .register_health_check(
-        "storage",
-        crate::platform::server_runtime::health_check(move || {
-            let storage = health_storage.clone();
-            async move { storage.probe_readiness().await.is_ok() }
-        }),
-    )
-    .register_background_task(
-        "upload-reconciliation",
-        crate::platform::server_runtime::TaskCriticality::Degrading,
-        move |shutdown| async move {
-            upload_commit::reconcile_periodically(
-                &reconcile_state,
-                shutdown,
-                std::time::Duration::from_secs(120),
-            )
-            .await;
-            Ok(())
-        },
-    )
-    .register_background_task(
-        "shutdown-log",
-        crate::platform::server_runtime::TaskCriticality::Degrading,
-        |mut shutdown| async move {
-            if !*shutdown.borrow() {
-                let _ = shutdown.changed().await;
-            }
-            tracing::info!(event = "common.runtime.shutdown_started");
-            Ok(())
-        },
-    )
-    .build()
-    .await?;
+    let runtime = crate::platform::server_runtime::ServerRuntime::builder(APPLICATION)
+        .register_health_check(
+            "database",
+            crate::platform::server_runtime::health_check(move || {
+                let pool = health_pool.clone();
+                async move { database::ready(&pool).await }
+            }),
+        )
+        .register_health_check(
+            "storage",
+            crate::platform::server_runtime::health_check(move || {
+                let storage = health_storage.clone();
+                async move { storage.probe_readiness().await.is_ok() }
+            }),
+        )
+        .register_background_task(
+            "upload-reconciliation",
+            crate::platform::server_runtime::TaskCriticality::NonCritical,
+            move |shutdown| async move {
+                upload_commit::reconcile_periodically(
+                    &reconcile_state,
+                    shutdown,
+                    std::time::Duration::from_secs(120),
+                )
+                .await;
+                Ok(())
+            },
+        )
+        .register_background_task(
+            "shutdown-log",
+            crate::platform::server_runtime::TaskCriticality::NonCritical,
+            |mut shutdown| async move {
+                if !*shutdown.borrow() {
+                    let _ = shutdown.changed().await;
+                }
+                tracing::info!(event = "common.runtime.shutdown_started");
+                Ok(())
+            },
+        )
+        .build()?;
     let runtime_handle = runtime.handle();
     tracing::info!(event = "common.runtime.started");
     let app =

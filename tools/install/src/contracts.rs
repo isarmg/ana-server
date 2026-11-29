@@ -739,18 +739,6 @@ pub fn validate_rule(rule: &Rule, value: &Value, root: &Path) -> anyhow::Result<
                 );
             }
         }
-        "external-web-override" => {
-            fields(1)?;
-            keys(&["development_pointer", "source_bound"])?;
-            let development = candidate(text("development_pointer")?)?
-                .as_bool()
-                .context("development flag missing")?;
-            ensure!(
-                candidate(&rule.fields[0])?.is_null()
-                    || development && !flag("source_bound", true)?,
-                "external Web override is unavailable"
-            );
-        }
         "enum" => {
             fields(1)?;
             keys(&["values"])?;

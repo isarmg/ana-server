@@ -19,7 +19,6 @@ pub(crate) struct Settings {
     pub(crate) upload_per_instance_concurrency: usize,
     pub(crate) metrics_token: Option<String>,
     pub(crate) development: bool,
-    pub(crate) development_web_dir: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -34,7 +33,6 @@ impl Default for Settings {
             upload_per_instance_concurrency: 4,
             metrics_token: None,
             development: false,
-            development_web_dir: None,
         }
     }
 }
@@ -55,7 +53,6 @@ pub(crate) fn intrinsic_rules() -> serde_json::Value {
         json!({"kind":"enum","fields":["/log_level"],"arguments":{"values":["off","error","warn","info","debug","trace"]}}),
         json!({"kind":"socket-address","fields":["/bind"],"arguments":{"loopback_when":"/development"}}),
         json!({"kind":"path","fields":["/data_dir"],"arguments":{"absolute":true}}),
-        json!({"kind":"path","fields":["/development_web_dir"],"arguments":{"absolute":true,"optional":true}}),
     ];
     rules.extend([
         json!({"kind":"path","fields":["/storage_dir"],"arguments":{"absolute":true,"optional":true}}),
@@ -67,14 +64,11 @@ pub(crate) fn intrinsic_rules() -> serde_json::Value {
     json!(rules)
 }
 
-pub(crate) fn current_rules(source_bound: bool) -> serde_json::Value {
+pub(crate) fn current_rules() -> serde_json::Value {
     use serde_json::json;
     let mut rules = intrinsic_rules().as_array().unwrap().clone();
     rules.extend([
         json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[data_path_spec()],"protected":crate::platform::server_layout::ROOT_RESERVED_DIRECTORIES}}),
-        json!({"kind":"external-web-override","fields":["/development_web_dir"],"arguments":{"development_pointer":"/development","source_bound":source_bound}}),
-    ]);
-    rules.extend([
         json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[storage_path_spec()],"protected":crate::platform::server_layout::ROOT_RESERVED_DIRECTORIES}}),
         json!({"kind":"path-relation","fields":[],"arguments":{"parent":data_path_spec(),"child":storage_path_spec(),"allow_child_subtree":true,"forbidden_child_first_component_prefixes":["ana-server.sqlite3",".state-"]}}),
     ]);
@@ -106,7 +100,6 @@ pub(crate) fn validate_intrinsic(
 pub(crate) fn validate(
     settings: &Settings,
     root: &Path,
-    source_bound: bool,
     source: crate::platform::config::ConfigSource,
 ) -> Result<(), crate::platform::config::ConfigError> {
     let value = serde_json::to_value(settings).map_err(|_| {
@@ -116,10 +109,5 @@ pub(crate) fn validate(
             source,
         )
     })?;
-    crate::platform::configuration_contract::validate_rules(
-        &current_rules(source_bound),
-        &value,
-        root,
-        source,
-    )
+    crate::platform::configuration_contract::validate_rules(&current_rules(), &value, root, source)
 }

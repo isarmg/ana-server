@@ -76,7 +76,7 @@ fn defaults() -> Config {
 }
 
 #[test]
-fn explicit_sources_have_one_precedence_and_nested_leaf_provenance() {
+fn environment_overrides_file_and_nested_file_settings_merge_with_defaults() {
     let env = read_environment(
         &[
             EnvMapping {
@@ -98,23 +98,11 @@ fn explicit_sources_have_one_precedence_and_nested_leaf_provenance() {
     )
     .unwrap();
     let file = br#"{"listen":"127.0.0.1:8080","workers":8,"tls":{"password":"file-secret"}}"#;
-    let result = resolve(
-        &defaults(),
-        Some(file),
-        &env,
-        &[Override::new("/listen", "127.0.0.1:10000")],
-    )
-    .unwrap();
-    assert_eq!(result.value.listen, "127.0.0.1:10000");
-    assert_eq!(result.value.workers, 12);
-    assert!(result.value.tls.enabled);
-    assert_eq!(result.value.tls.password, "file-secret");
-    assert_eq!(result.sources["/listen"], ConfigSource::CommandLine);
-    assert_eq!(result.sources["/workers"], ConfigSource::Environment);
-    assert_eq!(result.sources["/tls/password"], ConfigSource::File);
-    assert_eq!(result.sources["/tls/enabled"], ConfigSource::Default);
-    let diagnostic = serde_json::to_string(&result.sources).unwrap();
-    assert!(!diagnostic.contains("secret"));
+    let result = resolve(&defaults(), Some(file), &env).unwrap();
+    assert_eq!(result.listen, "127.0.0.1:9000");
+    assert_eq!(result.workers, 12);
+    assert!(result.tls.enabled);
+    assert_eq!(result.tls.password, "file-secret");
 }
 
 #[test]
@@ -122,7 +110,6 @@ fn malformed_lower_priority_input_cannot_be_hidden_by_an_override() {
     let error = resolve(
         &defaults(),
         Some(br#"{"workers":"secret-number"}"#),
-        &[],
         &[Override::new("/workers", 2)],
     )
     .err()
@@ -149,7 +136,6 @@ fn product_value_constraints_are_checked_before_higher_priority_overrides() {
     let result = resolve_validated(
         &defaults(),
         Some(br#"{"workers":0}"#),
-        &[],
         &[Override::new("/workers", 2)],
         validate,
     );
@@ -158,6 +144,12 @@ fn product_value_constraints_are_checked_before_higher_priority_overrides() {
         (error.reason, error.path.as_str(), error.source),
         (Reason::InvalidValue, "/workers", ConfigSource::File)
     );
+    let mut invalid_defaults = defaults();
+    invalid_defaults.workers = 0;
+    let error = resolve_validated(&invalid_defaults, Some(br#"{"workers":2}"#), &[], validate)
+        .err()
+        .unwrap();
+    assert_eq!(error.source, ConfigSource::Default);
 }
 
 #[test]
@@ -166,7 +158,7 @@ fn rejects_unknown_fields_without_requiring_a_serde_annotation() {
         (&br#"{"old_listen":"secret"}"#[..], "/old_listen"),
         (&br#"{"tls":{"unknown":"secret"}}"#[..], "/tls/unknown"),
     ] {
-        let error = resolve(&defaults(), Some(bytes), &[], &[]).err().unwrap();
+        let error = resolve(&defaults(), Some(bytes), &[]).err().unwrap();
         assert_eq!(error.reason, Reason::UnknownField);
         assert_eq!(error.path, path);
     }
@@ -193,13 +185,12 @@ fn rejects_duplicate_fields_invalid_arrays_missing_fields_and_null() {
         ),
         (&br#"[]"#[..], Reason::TypeMismatch, ""),
     ] {
-        let error = resolve(&defaults(), Some(bytes), &[], &[]).err().unwrap();
+        let error = resolve(&defaults(), Some(bytes), &[]).err().unwrap();
         assert_eq!((error.reason, error.path.as_str()), (reason, path));
     }
     let error = resolve(
         &defaults(),
         None,
-        &[],
         &[Override::new("/tls", json!({"enabled":true}))],
     )
     .err()
@@ -248,22 +239,16 @@ fn environment_types_are_explicit_and_errors_never_expose_values() {
 
 #[test]
 fn input_budgets_invalid_pointers_and_ambiguous_overrides_fail() {
-    let error = resolve(
-        &defaults(),
-        Some(&vec![b' '; MAX_CONFIG_BYTES + 1]),
-        &[],
-        &[],
-    )
-    .err()
-    .unwrap();
+    let error = resolve(&defaults(), Some(&vec![b' '; MAX_CONFIG_BYTES + 1]), &[])
+        .err()
+        .unwrap();
     assert_eq!(error.reason, Reason::LimitExceeded);
     for path in ["workers", "/tls/~2", "/targets/0"] {
-        assert!(resolve(&defaults(), None, &[], &[Override::new(path, 1)]).is_err());
+        assert!(resolve(&defaults(), None, &[Override::new(path, 1)]).is_err());
     }
     let error = resolve(
         &defaults(),
         None,
-        &[],
         &[Override::new("/workers", 1), Override::new("/workers", 2)],
     )
     .err()
@@ -298,12 +283,9 @@ fn normal_current_serde_enum_contracts_work_with_safe_value_failures() {
         ),
         (&br#"{"mode":{"Port":80}}"#[..], Mode::Port(80)),
     ] {
-        assert_eq!(
-            resolve(&default, Some(bytes), &[], &[]).unwrap().value.mode,
-            expected
-        );
+        assert_eq!(resolve(&default, Some(bytes), &[]).unwrap().mode, expected);
     }
-    let error = resolve(&default, Some(br#"{"mode":"enum-secret"}"#), &[], &[])
+    let error = resolve(&default, Some(br#"{"mode":"enum-secret"}"#), &[])
         .err()
         .unwrap();
     assert_eq!(error.reason, Reason::InvalidValue);
@@ -678,23 +660,15 @@ fn cross_field_constraints_are_checked_for_the_complete_override_source() {
             Override::new("/queue_capacity", 32),
         ],
     ] {
-        for (environment, command_line, source) in [
-            (overrides.as_slice(), &[][..], ConfigSource::Environment),
-            (&[][..], overrides.as_slice(), ConfigSource::CommandLine),
-        ] {
-            let loaded = resolve_validated(&defaults, None, environment, command_line, validate)
-                .expect("a valid complete source must not depend on field application order");
-            assert_eq!(loaded.value.queue_capacity, 32);
-            assert_eq!(loaded.value.batch_size, 16);
-            assert_eq!(loaded.sources["/queue_capacity"], source);
-            assert_eq!(loaded.sources["/batch_size"], source);
-        }
+        let loaded = resolve_validated(&defaults, None, &overrides, validate)
+            .expect("a valid complete source must not depend on field application order");
+        assert_eq!(loaded.queue_capacity, 32);
+        assert_eq!(loaded.batch_size, 16);
     }
     let error = resolve_validated(
         &defaults,
         None,
         &[Override::new("/queue_capacity", 32)],
-        &[Override::new("/batch_size", 16)],
         validate,
     )
     .err()

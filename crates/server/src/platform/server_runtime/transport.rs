@@ -80,11 +80,11 @@ impl ServerRuntime {
             || server.shutdown_limits.grace.is_zero()
             || server.shutdown_limits.forced.is_zero()
         {
-            return Err(Error::InvalidDescriptor("HTTP/1 or shutdown limits"));
+            return Err(Error::InvalidLimits);
         }
         crate::platform::server_runtime::install_panic_hook();
         let handle = self.handle();
-        let logging_service = handle.state.read().await.product.id.clone();
+        let logging_service = self.service;
         let mut runtime_shutdown = handle.shutdown_signal();
         let stop = CancellationToken::new();
         if *runtime_shutdown.borrow() {
@@ -108,12 +108,11 @@ impl ServerRuntime {
                 request_service(service.clone()),
             );
             let label = listener.get_ref().local_addr()?.to_string();
-            let logging_service = logging_service.clone();
             listeners.spawn(async move {
                 let mut backoff = AcceptBackoff::default();
                 while let Some((socket, permit)) = accept_with_backoff(
                     &listener,
-                    &logging_service,
+                    logging_service,
                     &label,
                     &stop,
                     &slots,
@@ -122,7 +121,6 @@ impl ServerRuntime {
                 .await
                 {
                     let service = service.clone();
-                    let logging_service = logging_service.clone();
                     let (stop, force) = (stop.clone(), force.clone());
                     connections.spawn(async move {
                         serve_connection(
@@ -148,7 +146,6 @@ impl ServerRuntime {
             () = &mut runtime => { handle.shutdown(); },
             () = listeners.wait() => { listeners_failed = true; handle.shutdown(); },
         }
-        handle.state.write().await.shutting_down = true;
         stop.cancel();
         if let Some(participant) = &server.participant {
             participant.quiesce();
@@ -225,13 +222,7 @@ impl ServerRuntime {
             .participant
             .as_ref()
             .map_or((0, 0), |p| p.active_tasks());
-        let background = handle
-            .diagnostics()
-            .await
-            .tasks
-            .values()
-            .filter(|task| task.state == crate::platform::server_runtime::TaskState::Running)
-            .count();
+        let background = handle.background.len();
         let report = ShutdownReport {
             clean,
             phase: if clean {
@@ -261,7 +252,7 @@ impl ServerRuntime {
 
 async fn serve_connection<S>(
     socket: tokio::net::TcpStream,
-    logging_service: String,
+    logging_service: &'static str,
     service: S,
     limits: Http1Limits,
     stop: CancellationToken,
@@ -302,14 +293,13 @@ async fn serve_connection<S>(
         result = &mut connection => result,
     };
     if let Err(error) = result {
-        log_connection_error(&logging_service, seen.load(Ordering::Relaxed), &error);
+        log_connection_error(logging_service, seen.load(Ordering::Relaxed), &error);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::server_runtime::ProductDescriptor;
     use axum::{Router, routing::get};
     use std::net::SocketAddr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -330,16 +320,7 @@ mod tests {
         let address = listeners.addresses()[0];
         let mut server = HttpServer::new(listeners, ProcessSignals::install().unwrap());
         server.limits = limits;
-        let runtime = ServerRuntime::builder(ProductDescriptor {
-            id: "fixture".into(),
-            version: "1.0.0".into(),
-            common_revision: "0123456789abcdef0123456789abcdef01234567".into(),
-            profile: "server-filesystem".into(),
-            capabilities: vec![],
-        })
-        .build()
-        .await
-        .unwrap();
+        let runtime = ServerRuntime::builder("fixture").build().unwrap();
         let handle = runtime.handle();
         (address, handle, tokio::spawn(runtime.serve(server, router)))
     }
@@ -373,34 +354,27 @@ mod tests {
         let checking = scope.clone();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (entered, mut entry) = tokio::sync::mpsc::channel(1);
-        let runtime = ServerRuntime::builder(ProductDescriptor {
-            id: "fixture".into(),
-            version: "1.0.0".into(),
-            common_revision: "0123456789abcdef0123456789abcdef01234567".into(),
-            profile: "server-filesystem".into(),
-            capabilities: vec![],
-        })
-        .register_health_check(
-            "scoped",
-            crate::platform::server_runtime::health_check(move || {
-                let scope = checking.clone();
-                let calls = calls.clone();
-                let entered = entered.clone();
-                async move {
-                    let Some(_request) = scope.enter_request().await else {
-                        return false;
-                    };
-                    if calls.fetch_add(1, Ordering::SeqCst) > 0 {
-                        entered.send(()).await.unwrap();
-                        scope.shutdown.cancelled().await;
+        let runtime = ServerRuntime::builder("fixture")
+            .register_health_check(
+                "scoped",
+                crate::platform::server_runtime::health_check(move || {
+                    let scope = checking.clone();
+                    let calls = calls.clone();
+                    let entered = entered.clone();
+                    async move {
+                        let Some(_request) = scope.enter_request().await else {
+                            return false;
+                        };
+                        if calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                            entered.send(()).await.unwrap();
+                            scope.shutdown.cancelled().await;
+                        }
+                        true
                     }
-                    true
-                }
-            }),
-        )
-        .build()
-        .await
-        .unwrap();
+                }),
+            )
+            .build()
+            .unwrap();
         let handle = runtime.handle();
         let listeners = BoundListeners::bind(["127.0.0.1:0".parse().unwrap()]).unwrap();
         let mut server = HttpServer::new(listeners, ProcessSignals::install().unwrap());
@@ -430,16 +404,7 @@ mod tests {
         scope.commit_tasks.spawn(async move {
             let _ = blocked.await;
         });
-        let runtime = ServerRuntime::builder(ProductDescriptor {
-            id: "fixture".into(),
-            version: "1.0.0".into(),
-            common_revision: "0123456789abcdef0123456789abcdef01234567".into(),
-            profile: "server-filesystem".into(),
-            capabilities: vec![],
-        })
-        .build()
-        .await
-        .unwrap();
+        let runtime = ServerRuntime::builder("fixture").build().unwrap();
         runtime.handle().shutdown();
         let listeners = BoundListeners::bind(["127.0.0.1:0".parse().unwrap()]).unwrap();
         let mut server = HttpServer::new(listeners, ProcessSignals::install().unwrap());

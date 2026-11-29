@@ -346,8 +346,8 @@ pub(crate) async fn update_user(
         ));
     }
     ensure_unique_username(&mut transaction, username, Some(id)).await?;
-    ensure_unique_path(&mut transaction, &state.storage, storage_path, Some(id)).await?;
     if current.storage_path != storage_path {
+        ensure_unique_path(&mut transaction, &state.storage, storage_path, Some(id)).await?;
         let has_media_or_active_upload: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM blobs WHERE account_id = ?1) OR EXISTS(\
              SELECT 1 FROM uploads WHERE account_id = ?1\
@@ -362,8 +362,9 @@ pub(crate) async fn update_user(
                 "storage_path cannot change while media or active uploads exist",
             ));
         }
+        // Only a new storage assignment needs the write probe and directory setup.
+        state.storage.validate_account_path(storage_path).await?;
     }
-    state.storage.validate_account_path(storage_path).await?;
     let changed = sqlx::query(
         "UPDATE accounts SET username=?,display_name=?,storage_path=?,quota_bytes=? WHERE id=?",
     )

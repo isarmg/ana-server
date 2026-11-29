@@ -255,7 +255,7 @@ async fn production_auth_uses_origin_and_secure_cookie_without_forwarded_proto()
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let mut config = (*state.config).clone();
     config.development = false;
-    let state = crate::startup::build_state(&config, pool.clone(), state.storage).unwrap();
+    let state = crate::startup::build_state(&config, pool.clone(), state.storage);
     let app = test_router(state.clone()).await;
     let page = Request::builder()
         .uri("/admin")
@@ -337,7 +337,7 @@ async fn production_http_administrator_keeps_origin_and_csrf_protection() {
     let mut config = (*state.config).clone();
     config.bind = "10.112.0.1:8080".parse().unwrap();
     config.development = false;
-    let state = crate::startup::build_state(&config, pool.clone(), state.storage).unwrap();
+    let state = crate::startup::build_state(&config, pool.clone(), state.storage);
     let app = test_router(state.clone()).await;
     let host = "10.112.0.1:8080";
     let origin = "http://10.112.0.1:8080";

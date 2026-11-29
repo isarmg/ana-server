@@ -24,115 +24,26 @@ use axum::{
     routing::get,
 };
 use futures_util::FutureExt;
-use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::{RwLock, watch};
+use tokio_util::task::TaskTracker;
 
 pub const LIVENESS_PATH: &str = "/healthz";
 pub const READINESS_PATH: &str = "/readyz";
 pub const HEALTH_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 pub const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct ProductDescriptor {
-    pub id: String,
-    pub version: String,
-    pub common_revision: String,
-    pub profile: String,
-    pub capabilities: Vec<String>,
-}
-
-impl ProductDescriptor {
-    pub fn validate(&self) -> Result<(), Error> {
-        for (label, value) in [
-            ("id", &self.id),
-            ("version", &self.version),
-            ("profile", &self.profile),
-        ] {
-            if value.is_empty()
-                || value.len() > crate::platform::log::MAX_IDENTIFIER_BYTES
-                || !value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-            {
-                return Err(Error::InvalidDescriptor(label));
-            }
-        }
-        let bound = self.common_revision.len() == 40
-            && self
-                .common_revision
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'));
-        let development = cfg!(debug_assertions) && self.common_revision == "unbound";
-        if !bound && !development {
-            return Err(Error::InvalidDescriptor("common_revision"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskCriticality {
     Critical,
-    Degrading,
+    NonCritical,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskState {
-    Running,
-    Stopped,
-    Completed,
-    Failed,
-    Panicked,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct TaskSnapshot {
-    pub criticality: TaskCriticality,
-    pub state: TaskState,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HealthSnapshot {
     pub live: bool,
     pub ready: bool,
-    pub degraded: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct Diagnostics {
-    pub request_id: Option<String>,
-    pub schema_identity: Option<crate::platform::schema_identity::SchemaIdentity>,
-    pub metrics: BTreeMap<DiagnosticMetric, Option<u64>>,
-    pub product: ProductDescriptor,
-    pub health: HealthSnapshot,
-    pub checks: BTreeMap<String, bool>,
-    pub tasks: BTreeMap<String, TaskSnapshot>,
-}
-
-/// Stable numeric field names for in-process diagnostic snapshots.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagnosticMetric {
-    AuditBacklog,
-    OperationBacklog,
-    SpoolPendingBytes,
-    SpoolPendingRecords,
-}
-
-fn empty_metrics() -> BTreeMap<DiagnosticMetric, Option<u64>> {
-    [
-        DiagnosticMetric::AuditBacklog,
-        DiagnosticMetric::OperationBacklog,
-        DiagnosticMetric::SpoolPendingBytes,
-        DiagnosticMetric::SpoolPendingRecords,
-    ]
-    .into_iter()
-    .map(|metric| (metric, None))
-    .collect()
 }
 
 #[async_trait]
@@ -165,6 +76,7 @@ where
 pub struct RuntimeHandle {
     state: Arc<RwLock<RuntimeState>>,
     shutdown: watch::Sender<bool>,
+    background: TaskTracker,
 }
 
 impl RuntimeHandle {
@@ -176,57 +88,24 @@ impl RuntimeHandle {
         self.shutdown.subscribe()
     }
     pub async fn health(&self) -> HealthSnapshot {
-        let mut health = self.state.read().await.health();
-        health.ready &= !*self.shutdown.borrow();
-        health
-    }
-    pub async fn diagnostics(&self) -> Diagnostics {
-        self.state.read().await.diagnostics()
+        let state = self.state.read().await;
+        let live = !state.critical_failed;
+        HealthSnapshot {
+            live,
+            ready: live && state.checks_ready && !*self.shutdown.borrow(),
+        }
     }
 }
 
 struct RuntimeState {
-    product: ProductDescriptor,
-    schema_identity: Option<crate::platform::schema_identity::SchemaIdentity>,
-    checks: BTreeMap<String, bool>,
-    tasks: BTreeMap<String, TaskSnapshot>,
-    shutting_down: bool,
-}
-
-impl RuntimeState {
-    fn health(&self) -> HealthSnapshot {
-        let critical_failed = self.tasks.values().any(|t| {
-            t.criticality == TaskCriticality::Critical
-                && !matches!(t.state, TaskState::Running | TaskState::Stopped)
-        });
-        let degraded = self.tasks.values().any(|t| {
-            t.criticality == TaskCriticality::Degrading
-                && !matches!(t.state, TaskState::Running | TaskState::Stopped)
-        });
-        HealthSnapshot {
-            live: !critical_failed,
-            ready: !self.shutting_down
-                && !critical_failed
-                && self.checks.values().all(|ready| *ready),
-            degraded,
-        }
-    }
-    fn diagnostics(&self) -> Diagnostics {
-        Diagnostics {
-            request_id: None,
-            schema_identity: self.schema_identity.clone(),
-            metrics: empty_metrics(),
-            product: self.product.clone(),
-            health: self.health(),
-            checks: self.checks.clone(),
-            tasks: self.tasks.clone(),
-        }
-    }
+    checks_ready: bool,
+    critical_failed: bool,
 }
 
 pub struct ServerRuntime {
+    service: &'static str,
     handle: RuntimeHandle,
-    checks: Vec<(String, Arc<dyn HealthCheck>)>,
+    checks: Vec<Arc<dyn HealthCheck>>,
     tasks: Vec<TaskRegistration>,
 }
 struct TaskRegistration {
@@ -238,17 +117,15 @@ type SupervisedTask = dyn FnOnce(watch::Receiver<bool>) -> Pin<Box<dyn Future<Ou
     + Send;
 
 pub struct ServerRuntimeBuilder {
-    product: ProductDescriptor,
-    schema_identity: Option<crate::platform::schema_identity::SchemaIdentity>,
+    service: &'static str,
     checks: Vec<(String, Arc<dyn HealthCheck>)>,
     tasks: Vec<TaskRegistration>,
 }
 
 impl ServerRuntime {
-    pub fn builder(product: ProductDescriptor) -> ServerRuntimeBuilder {
+    pub fn builder(service: &'static str) -> ServerRuntimeBuilder {
         ServerRuntimeBuilder {
-            product,
-            schema_identity: None,
+            service,
             checks: vec![],
             tasks: vec![],
         }
@@ -259,30 +136,21 @@ impl ServerRuntime {
 
     pub async fn run_until_shutdown(mut self) {
         let mut runtime_shutdown = self.handle.shutdown_signal();
-        let joins = tokio_util::task::TaskTracker::new();
         for registration in self.tasks.drain(..) {
-            let state = self.handle.state.clone();
             let shutdown = self.handle.shutdown_signal();
             let shutdown_requested = shutdown.clone();
             let task_handle = self.handle.clone();
-            joins.spawn(async move {
+            self.handle.background.spawn(async move {
                 let outcome =
                     std::panic::AssertUnwindSafe(
                         async move { (registration.task)(shutdown).await },
                     )
                     .catch_unwind()
                     .await;
-                let task_state = match outcome {
-                    Ok(Ok(())) if *shutdown_requested.borrow() => TaskState::Stopped,
-                    Ok(Ok(())) => TaskState::Completed,
-                    Ok(Err(_)) => TaskState::Failed,
-                    Err(_) => TaskState::Panicked,
-                };
-                let mut guard = state.write().await;
-                if let Some(snapshot) = guard.tasks.get_mut(&registration.name) {
-                    snapshot.state = task_state;
-                }
-                if !guard.health().live {
+                if registration.criticality == TaskCriticality::Critical
+                    && (!matches!(outcome, Ok(Ok(()))) || !*shutdown_requested.borrow())
+                {
+                    task_handle.state.write().await.critical_failed = true;
                     task_handle.shutdown();
                 }
             });
@@ -299,32 +167,29 @@ impl ServerRuntime {
                 _ = health_interval.tick() => self.refresh_health().await,
             }
         }
-        self.handle.state.write().await.shutting_down = true;
         self.handle.shutdown();
         // The process HTTP owner enforces the hard deadline. Dropping its
         // waiter must not abort tasks that still hold persistent obligations.
-        joins.close();
-        joins.wait().await;
+        self.handle.background.close();
+        self.handle.background.wait().await;
     }
 
-    pub fn refresh_health(&self) -> impl Future<Output = ()> + Send + use<> {
-        let checks = self.checks.clone();
-        let handle = self.handle.clone();
+    pub fn refresh_health(&self) -> impl Future<Output = ()> + Send + '_ {
+        let (checks, state) = (&self.checks, &self.handle.state);
         async move {
-            let checks = checks.into_iter().map(|(name, check)| async move {
-                let ready = tokio::time::timeout(
+            let checks = checks.iter().map(|check| async move {
+                tokio::time::timeout(
                     HEALTH_CHECK_TIMEOUT,
                     std::panic::AssertUnwindSafe(async { check.check().await }).catch_unwind(),
                 )
                 .await
-                .is_ok_and(|result| matches!(result, Ok(true)));
-                (name, ready)
+                .is_ok_and(|result| matches!(result, Ok(true)))
             });
-            let checks = futures_util::future::join_all(checks).await;
-            let mut state = handle.state.write().await;
-            for (name, ready) in checks {
-                state.checks.insert(name, ready);
-            }
+            let ready = futures_util::future::join_all(checks)
+                .await
+                .into_iter()
+                .all(|ready| ready);
+            state.write().await.checks_ready = ready;
         }
     }
 }
@@ -340,14 +205,6 @@ pub async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
 }
 
 impl ServerRuntimeBuilder {
-    pub fn with_schema_identity(
-        mut self,
-        identity: crate::platform::schema_identity::SchemaIdentity,
-    ) -> Self {
-        self.schema_identity = Some(identity);
-        self
-    }
-
     pub fn register_health_check(
         mut self,
         name: impl Into<String>,
@@ -373,47 +230,40 @@ impl ServerRuntimeBuilder {
         });
         self
     }
-    pub async fn build(self) -> Result<ServerRuntime, Error> {
-        self.product.validate()?;
-        if let Some(schema) = &self.schema_identity
-            && (schema.validate().is_err() || schema.application != self.product.id)
+    pub fn build(self) -> Result<ServerRuntime, Error> {
+        if self.service.is_empty()
+            || self.service.len() > crate::platform::log::MAX_IDENTIFIER_BYTES
+            || !self
+                .service
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
         {
-            return Err(Error::InvalidDescriptor("schema_identity"));
+            return Err(Error::InvalidService);
         }
-        let mut task_states = BTreeMap::new();
+        let mut task_names = BTreeSet::new();
         for task in &self.tasks {
-            if task_states
-                .insert(
-                    task.name.clone(),
-                    TaskSnapshot {
-                        criticality: task.criticality,
-                        state: TaskState::Running,
-                    },
-                )
-                .is_some()
-            {
+            if !task_names.insert(&task.name) {
                 return Err(Error::DuplicateName(task.name.clone()));
             }
         }
-        let mut check_states = BTreeMap::new();
+        let mut check_names = BTreeSet::new();
         for (name, _) in &self.checks {
-            if check_states.insert(name.clone(), false).is_some() {
+            if !check_names.insert(name) {
                 return Err(Error::DuplicateName(name.clone()));
             }
         }
         let (shutdown, _) = watch::channel(false);
         Ok(ServerRuntime {
+            service: self.service,
             handle: RuntimeHandle {
                 state: Arc::new(RwLock::new(RuntimeState {
-                    product: self.product,
-                    schema_identity: self.schema_identity,
-                    checks: check_states,
-                    tasks: task_states,
-                    shutting_down: false,
+                    checks_ready: self.checks.is_empty(),
+                    critical_failed: false,
                 })),
                 shutdown,
+                background: TaskTracker::new(),
             },
-            checks: self.checks,
+            checks: self.checks.into_iter().map(|(_, check)| check).collect(),
             tasks: self.tasks,
         })
     }
@@ -659,8 +509,10 @@ pub fn install_panic_hook() {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid product descriptor field: {0}")]
-    InvalidDescriptor(&'static str),
+    #[error("invalid runtime service name")]
+    InvalidService,
+    #[error("invalid HTTP/1 or shutdown limits")]
+    InvalidLimits,
     #[error("duplicate runtime registration: {0}")]
     DuplicateName(String),
     #[error("HTTP server failed")]
@@ -686,25 +538,15 @@ mod tests {
             true
         }
     }
-    fn descriptor() -> ProductDescriptor {
-        ProductDescriptor {
-            id: "example".into(),
-            version: "1.0.0".into(),
-            common_revision: "0123456789abcdef0123456789abcdef01234567".into(),
-            profile: "server-control-plane".into(),
-            capabilities: vec!["server-runtime".into()],
-        }
-    }
 
     #[tokio::test]
     async fn readiness_requires_checks_and_critical_exit_stops_runtime() {
-        let runtime = ServerRuntime::builder(descriptor())
+        let runtime = ServerRuntime::builder("example")
             .register_health_check("database", Arc::new(Ready))
             .register_background_task("worker", TaskCriticality::Critical, |_shutdown| async {
                 Err("stopped".into())
             })
             .build()
-            .await
             .unwrap();
         runtime.refresh_health().await;
         assert!(runtime.handle().health().await.ready);
@@ -929,21 +771,27 @@ mod tests {
     }
 
     #[test]
-    fn revision_requires_a_full_immutable_commit() {
-        let mut product = descriptor();
-        assert!(product.validate().is_ok());
-        product.common_revision.truncate(7);
-        assert!(product.validate().is_err());
-        product.common_revision = "A".repeat(40);
-        assert!(product.validate().is_err());
-        product = descriptor();
-        product.id = "p".repeat(crate::platform::log::MAX_IDENTIFIER_BYTES + 1);
-        assert!(product.validate().is_err());
+    fn transport_service_name_is_validated() {
+        static TOO_LONG: [u8; crate::platform::log::MAX_IDENTIFIER_BYTES + 1] =
+            [b'a'; crate::platform::log::MAX_IDENTIFIER_BYTES + 1];
+        assert!(ServerRuntime::builder("example").build().is_ok());
+        for service in [
+            "",
+            "example service",
+            "服务",
+            "example/",
+            std::str::from_utf8(&TOO_LONG).unwrap(),
+        ] {
+            assert!(matches!(
+                ServerRuntime::builder(service).build(),
+                Err(Error::InvalidService)
+            ));
+        }
     }
 
     #[tokio::test]
     async fn shutdown_before_subscribing_is_retained() {
-        let runtime = ServerRuntime::builder(descriptor()).build().await.unwrap();
+        let runtime = ServerRuntime::builder("example").build().unwrap();
         let handle = runtime.handle();
         handle.shutdown();
         let mut signal = handle.shutdown_signal();
@@ -958,12 +806,11 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn uncooperative_worker_is_reported_without_aborting_at_the_deadline() {
-        let runtime = ServerRuntime::builder(descriptor())
+        let runtime = ServerRuntime::builder("example")
             .register_background_task("stalled", TaskCriticality::Critical, |_| {
                 std::future::pending()
             })
             .build()
-            .await
             .unwrap();
         let handle = runtime.handle();
         handle.shutdown();
@@ -975,19 +822,25 @@ mod tests {
         };
         assert!(!failure.report.clean);
         assert_eq!(failure.report.unfinished_ordinary_work, 1);
-        assert_eq!(
-            handle.diagnostics().await.tasks["stalled"].state,
-            TaskState::Running
-        );
         assert!(!handle.health().await.ready);
     }
 
     #[tokio::test]
     async fn http_lifecycle_observes_shutdown_requested_before_start() {
         let listeners = BoundListeners::bind(["127.0.0.1:0".parse().unwrap()]).unwrap();
-        let runtime = ServerRuntime::builder(descriptor()).build().await.unwrap();
+        let runtime = ServerRuntime::builder("example")
+            .register_background_task(
+                "worker",
+                TaskCriticality::Critical,
+                |mut shutdown| async move {
+                    wait_for_shutdown(&mut shutdown).await;
+                    Ok(())
+                },
+            )
+            .build()
+            .unwrap();
         runtime.handle().shutdown();
-        tokio::time::timeout(
+        let report = tokio::time::timeout(
             Duration::from_secs(2),
             runtime.serve(
                 HttpServer::new(listeners, ProcessSignals::install().unwrap()),
@@ -997,17 +850,18 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+        assert!(report.clean);
+        assert_eq!(report.unfinished_ordinary_work, 0);
     }
 
     #[tokio::test]
     async fn http_lifecycle_propagates_critical_worker_failure() {
         let listeners = BoundListeners::bind(["127.0.0.1:0".parse().unwrap()]).unwrap();
-        let runtime = ServerRuntime::builder(descriptor())
+        let runtime = ServerRuntime::builder("example")
             .register_background_task("failed", TaskCriticality::Critical, |_| async {
                 Err("failure".into())
             })
             .build()
-            .await
             .unwrap();
         let result = tokio::time::timeout(
             Duration::from_secs(2),
@@ -1022,134 +876,101 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn panicking_task_factory_is_recorded_and_stops_critical_runtime() {
-        let runtime = ServerRuntime::builder(descriptor())
+    async fn panicking_task_factory_stops_critical_runtime() {
+        let runtime = ServerRuntime::builder("example")
             .register_background_task("factory", TaskCriticality::Critical, |_| {
                 panic!("factory panic");
                 #[allow(unreachable_code)]
                 std::future::ready(Ok(()))
             })
             .build()
-            .await
             .unwrap();
         let handle = runtime.handle();
         tokio::time::timeout(Duration::from_secs(1), runtime.run_until_shutdown())
             .await
             .unwrap();
-        assert_eq!(
-            handle.diagnostics().await.tasks["factory"].state,
-            TaskState::Panicked
-        );
         assert!(!handle.health().await.live);
     }
 
     #[tokio::test]
-    async fn degrading_task_failure_does_not_stop_the_service() {
-        let runtime = ServerRuntime::builder(descriptor())
-            .register_background_task("maintenance", TaskCriticality::Degrading, |_| async {
+    async fn noncritical_task_failure_does_not_stop_the_service() {
+        let (started, task_started) = tokio::sync::oneshot::channel();
+        let (finish, task_finish) = tokio::sync::oneshot::channel();
+        let runtime = ServerRuntime::builder("example")
+            .register_background_task("maintenance", TaskCriticality::NonCritical, |_| async {
+                started.send(()).unwrap();
+                task_finish.await.unwrap();
                 Err("failure".into())
             })
             .build()
-            .await
             .unwrap();
         let handle = runtime.handle();
         let task = tokio::spawn(runtime.run_until_shutdown());
         tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let diagnostic = handle.diagnostics().await;
-                if diagnostic
-                    .tasks
-                    .values()
-                    .all(|task| task.state == TaskState::Failed)
-                {
-                    assert!(
-                        diagnostic.health.ready
-                            && diagnostic.health.live
-                            && diagnostic.health.degraded
-                    );
-                    break;
-                }
+            task_started.await.unwrap();
+            assert_eq!(handle.background.len(), 1);
+            finish.send(()).unwrap();
+            while !handle.background.is_empty() {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .unwrap();
+        let health = handle.health().await;
+        assert!(health.ready && health.live);
         assert!(!task.is_finished());
         handle.shutdown();
         task.await.unwrap();
     }
 
-    #[tokio::test]
-    async fn slow_or_panicking_checks_fail_closed_without_locking_diagnostics() {
-        let runtime = ServerRuntime::builder(descriptor())
-            .register_health_check("stalled", health_check(std::future::pending))
-            .register_health_check("panic", health_check(|| async { panic!("check panic") }))
-            .build()
-            .await
-            .unwrap();
-        let handle = runtime.handle();
-        let refresh = runtime.refresh_health();
-        tokio::pin!(refresh);
-        tokio::select! {
-            () = &mut refresh => panic!("stalled check completed without its deadline"),
-            () = tokio::time::sleep(Duration::from_millis(10)) => {}
-        }
-        let health = tokio::time::timeout(Duration::from_millis(100), handle.health())
-            .await
-            .unwrap();
-        assert!(!health.ready);
-        tokio::time::timeout(HEALTH_CHECK_TIMEOUT + Duration::from_secs(1), refresh)
-            .await
-            .unwrap();
-        assert!(
-            handle
-                .diagnostics()
-                .await
-                .checks
-                .values()
-                .all(|ready| !ready)
-        );
-    }
+    #[tokio::test(start_paused = true)]
+    async fn slow_or_panicking_checks_fail_closed_without_locking_health() {
+        use std::sync::atomic::AtomicBool;
 
-    #[tokio::test]
-    async fn patch_release_reports_its_version_while_retaining_the_data_format_identity() {
-        let mut product = descriptor();
-        product.version = "1.0.1".into();
-        let schema = crate::platform::schema_identity::SchemaIdentity::new(
-            "example",
-            "1.0.0",
-            1,
-            "a".repeat(64),
-        )
-        .unwrap();
-        let runtime = ServerRuntime::builder(product)
-            .with_schema_identity(schema.clone())
-            .build()
-            .await
-            .unwrap();
-        let diagnostics = runtime.handle().diagnostics().await;
-        assert_eq!(diagnostics.product.version, "1.0.1");
-        assert_eq!(diagnostics.schema_identity, Some(schema));
-    }
-
-    #[tokio::test]
-    async fn schema_must_match_product() {
-        let invalid = ServerRuntime::builder(descriptor())
-            .with_schema_identity(
-                crate::platform::schema_identity::SchemaIdentity::new(
-                    "different",
-                    "1.0.0",
-                    1,
-                    "a".repeat(64),
+        for panics in [false, true] {
+            let failing = Arc::new(AtomicBool::new(false));
+            let check_failing = failing.clone();
+            let runtime = ServerRuntime::builder("example")
+                .register_health_check("ready", Arc::new(Ready))
+                .register_health_check(
+                    "flaky",
+                    health_check(move || {
+                        let failing = check_failing.load(Ordering::Relaxed);
+                        async move {
+                            if !failing {
+                                return true;
+                            }
+                            assert!(!panics, "check panic");
+                            std::future::pending().await
+                        }
+                    }),
                 )
-                .unwrap(),
-            )
-            .build()
-            .await;
-        assert!(matches!(
-            invalid,
-            Err(Error::InvalidDescriptor("schema_identity"))
-        ));
+                .build()
+                .unwrap();
+            let handle = runtime.handle();
+            assert!(!handle.health().await.ready);
+            runtime.refresh_health().await;
+            assert!(handle.health().await.ready);
+
+            failing.store(true, Ordering::Relaxed);
+            let refresh = runtime.refresh_health();
+            tokio::pin!(refresh);
+            if !panics {
+                tokio::select! {
+                    () = &mut refresh => panic!("stalled check completed without its deadline"),
+                    () = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+                let health = tokio::time::timeout(Duration::from_millis(100), handle.health())
+                    .await
+                    .unwrap();
+                assert!(health.ready && health.live);
+            }
+            tokio::time::timeout(HEALTH_CHECK_TIMEOUT + Duration::from_secs(1), refresh)
+                .await
+                .unwrap();
+            let health = handle.health().await;
+            assert!(!health.ready && health.live);
+        }
     }
 
     #[tokio::test]
@@ -1158,19 +979,9 @@ mod tests {
         use axum::{body::Body, http::header};
         let store =
             crate::platform::testkit::administrator_fixture("admin", "correct horse battery").await;
-        let runtime = ServerRuntime::builder(descriptor())
-            .with_schema_identity(
-                crate::platform::schema_identity::SchemaIdentity::new(
-                    "example",
-                    "1.0.0",
-                    3,
-                    "a".repeat(64),
-                )
-                .unwrap(),
-            )
+        let runtime = ServerRuntime::builder("example")
             .register_health_check("database", health_check(|| async { true }))
             .build()
-            .await
             .unwrap();
         runtime.refresh_health().await;
         let app = platform_router(

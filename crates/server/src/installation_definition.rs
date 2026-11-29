@@ -69,7 +69,7 @@ fn config_cases(defaults: &Value) -> Vec<Value> {
             false,
         ),
         (
-            "bound-release-web",
+            "removed-development-web-directory",
             "development_web_dir",
             json!("$ROOT/external-web"),
             false,
@@ -123,7 +123,6 @@ fn config_cases(defaults: &Value) -> Vec<Value> {
                 crate::config_definition::validate(
                     &settings,
                     Path::new("/installation-vector"),
-                    true,
                     crate::platform::config::ConfigSource::File,
                 )
                 .is_ok()
@@ -178,7 +177,7 @@ pub(crate) fn emit(
     relocate(&mut config["defaults"]);
     config["data_dir"] = crate::config_definition::data_path_spec();
     config["bind_pointer"] = json!("/bind");
-    config["rules"] = crate::config_definition::current_rules(true);
+    config["rules"] = crate::config_definition::current_rules();
     config["cases"] = json!(config_cases(&config["defaults"]));
     material["config"] = config;
     material["secrets"] = json!([]);

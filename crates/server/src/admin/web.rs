@@ -1,20 +1,12 @@
 use axum::{
-    extract::{Request, State},
+    extract::Request,
     http::{HeaderValue, header},
     response::Response,
 };
 
-use crate::routes::AppState;
-
-pub(crate) async fn web_page(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn web_page(request: Request) -> Response {
     let path = request.uri().path().strip_prefix("/admin").unwrap_or("");
-    let mut response = if let Some(directory) = state.web_directory.as_deref() {
-        directory
-            .response(path, request.method(), request.headers())
-            .map(axum::body::Body::from)
-    } else {
-        crate::web_assets::response(path, request.method(), request.headers())
-    };
+    let mut response = crate::web_assets::response(path, request.method(), request.headers());
     if path.is_empty() || path == "/" {
         secure_page(&mut response);
     }

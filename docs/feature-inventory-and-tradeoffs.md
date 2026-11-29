@@ -155,7 +155,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | MED-R-004 | ana-server open 使用 WAL、foreign keys、busy timeout，离线 setup 做 integrity/FK 校验 | `database.rs`、生成材料和 包内安装辅助程序 | 保障 | 高 | 并发/损坏行为不可预测 | PRAGMA、corruption、FK violation |
 | MED-R-005 | runtime lock 同时绑定数据库与 DATA_DIR，防止两个 ana-server 管同一状态 | `runtime_lock.rs` | 保障 | 高 | 双实例可同时提交、清理和改账户路径 | 同 DB/不同 data、同 data/不同 DB、symlink/hardlink |
 | MED-R-006 | 包内 setup 只读核对当前结构、完整性和管理员状态。HTTP 上传与读取验证实际内容 | 生成契约、安装工具、`storage.rs` | 开发运维 | 高 | 数据损坏可能遗漏 | 源字节及 mtime 不变、结构漂移、文件完整性 |
-| MED-R-007 | `/healthz` 为最小存活检查；`/readyz` 检查 DB/storage；详细诊断要求管理员 | 服务生命周期模块 | 开发运维 | 中 | 负载均衡需区分可响应与可写服务 | 匿名无内部信息、诊断认证、任务监督 |
+| MED-R-007 | `/healthz` 返回存活状态；`/readyz` 根据数据库、存储和运行状态返回 `ready`。故障排查使用结构化应用日志 | 服务生命周期模块 | 开发运维 | 中 | 负载均衡需区分可响应与可写服务 | HTTP 状态及响应体、任务监督、关闭报告 |
 | MED-R-008 | Prometheus 文本只暴露聚合 user/device/resource/bytes/upload 指标 | `metrics.rs` | 开发运维 | 中 | 容量不可监控；若加 labels 不慎会泄漏用户名/路径 | content type、token、无高基数/Secret |
 | MED-R-009 | 同次构建导出 source revision、target、现行 Schema 与 Web 清单，发行包身份与 SHA-256 校验元数据 | `build.rs`、安装工具 | 保障 | 高 | 不同代制品可混用 | 校验摘要与身份一致、精确pin |
 | MED-R-010 | 发行包的 SHA-256 校验清单约束文件、mode、size、SHA，拒绝额外/缺失/链接 | 安装工具的 `package.py` | 保障 | 高 | 安装树内容无法证明 | missing/extra/tamper/symlink/hardlink/mode |

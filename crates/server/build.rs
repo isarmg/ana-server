@@ -29,12 +29,6 @@ fn main() {
         git_revision(imported_revision),
         "the local XCSS import requires a full lowercase Git revision for provenance",
     );
-    let platform_revision = if revision == "unbound" {
-        imported_revision
-    } else {
-        &revision
-    };
-    println!("cargo:rustc-env=ANA_SERVER_PLATFORM_REVISION={platform_revision}");
     println!("cargo:rerun-if-changed=src/platform/IMPORT_REVISION");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
     let web_root = env::var_os("ANA_SERVER_WEB_DIST")

@@ -70,24 +70,6 @@ fn state_paths_resolve_fallbacks_and_reject_reserved_or_overlapping_namespaces()
 }
 
 #[test]
-fn external_assets_require_explicit_development_and_unbound_source() {
-    for bound in [false, true] {
-        let rule = json!([{"kind":"external-web-override","fields":["/web"],"arguments":{"development_pointer":"/development","source_bound":bound}}]);
-        for development in [false, true] {
-            validate(rule.clone(), json!({"web":null,"development":development})).unwrap();
-            assert_eq!(
-                validate(
-                    rule.clone(),
-                    json!({"web":"/tmp/assets","development":development})
-                )
-                .is_ok(),
-                development && !bound
-            );
-        }
-    }
-}
-
-#[test]
 fn unknown_rules_arguments_missing_values_and_definition_bounds_fail_closed() {
     for rule in [
         json!({"kind":"future-rule","fields":[],"arguments":{}}),

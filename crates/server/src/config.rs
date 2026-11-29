@@ -1,10 +1,9 @@
 #[cfg(test)]
 use crate::config_definition::DEFAULT_BIND;
 #[cfg(test)]
-use crate::platform::config::Override;
-use crate::platform::config::{ConfigSource, EnvMapping, EnvValueKind};
+use crate::platform::config::{ConfigSource, Override};
+use crate::platform::config::{EnvMapping, EnvValueKind};
 use std::{
-    collections::BTreeMap,
     env,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -25,8 +24,6 @@ pub struct Config {
     pub upload_per_instance_concurrency: usize,
     pub metrics_token: Option<String>,
     pub development: bool,
-    pub development_web_dir: Option<PathBuf>,
-    pub sources: BTreeMap<String, ConfigSource>,
 }
 
 impl Config {
@@ -52,51 +49,30 @@ impl Config {
         )?;
         let environment =
             crate::platform::config::read_environment(ENVIRONMENT, |name| env::var(name).ok())?;
-        let loaded = crate::platform::config::resolve_validated(
+        let settings = crate::platform::config::resolve_validated(
             &defaults,
             Some(&file),
             &environment,
-            &[],
-            |settings, source| {
-                crate::config_definition::validate(
-                    settings,
-                    root,
-                    env!("ANA_SERVER_SOURCE_REVISION") != "unbound",
-                    source,
-                )
-            },
+            |settings, source| crate::config_definition::validate(settings, root, source),
         )?;
-        let settings = loaded.value;
         let data_dir = settings.data_dir.context("data_dir is required")?;
         let database_url = format!("sqlite://{}", data_dir.join("ana-server.sqlite3").display());
         crate::database::database_path(&database_url)?;
         let storage_dir = settings
             .storage_dir
             .unwrap_or_else(|| data_dir.join("media"));
-        let bind = settings.bind;
-        validate_security_mode(bind, settings.development)?;
-        if let Some(path) = &settings.development_web_dir {
-            anyhow::ensure!(
-                settings.development && env!("ANA_SERVER_SOURCE_REVISION") == "unbound",
-                "development_web_dir requires an unbound development build"
-            );
-            anyhow::ensure!(path.is_absolute(), "development_web_dir must be absolute");
-            crate::platform::web_assets::DirectoryAssets::new(path)?;
-        }
         Ok(Self {
             root: root.to_path_buf(),
             database_url,
             data_dir,
             storage_dir,
             log_level: settings.log_level,
-            bind,
+            bind: settings.bind,
             max_part_bytes: settings.max_part_bytes,
             upload_global_concurrency: settings.upload_global_concurrency,
             upload_per_instance_concurrency: settings.upload_per_instance_concurrency,
             metrics_token: settings.metrics_token,
             development: settings.development,
-            development_web_dir: settings.development_web_dir,
-            sources: loaded.sources,
         })
     }
 }
@@ -114,11 +90,6 @@ const ENVIRONMENT: &[EnvMapping<'static>] = &[
     EnvMapping {
         variable: "ANA_SERVER_LOG_LEVEL",
         path: "/log_level",
-        kind: EnvValueKind::String,
-    },
-    EnvMapping {
-        variable: "ANA_SERVER_DEVELOPMENT_WEB_DIR",
-        path: "/development_web_dir",
         kind: EnvValueKind::String,
     },
     EnvMapping {
@@ -172,16 +143,11 @@ fn configured_administrator_username(value: String) -> Result<String> {
         .map_err(|error| anyhow::anyhow!("ADMIN_USERNAME is invalid: {error}"))
 }
 
-fn validate_security_mode(bind: SocketAddr, development: bool) -> Result<()> {
-    if development && !bind.ip().is_loopback() {
-        anyhow::bail!("DEVELOPMENT=true requires a loopback BIND address");
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{bind_address, configured_administrator_username, validate_security_mode};
+    use super::{
+        ConfigSource, Settings, bind_address, configured_administrator_username, validate_intrinsic,
+    };
 
     #[test]
     fn omitted_bind_is_exact_loopback_default() {
@@ -208,11 +174,23 @@ mod tests {
 
     #[test]
     fn development_mode_still_requires_loopback() {
-        assert!(validate_security_mode("127.0.0.1:8080".parse().unwrap(), true).is_ok());
-        assert!(validate_security_mode("[::1]:8080".parse().unwrap(), true).is_ok());
-        assert!(validate_security_mode("0.0.0.0:8080".parse().unwrap(), true).is_err());
-        assert!(validate_security_mode("127.0.0.1:8080".parse().unwrap(), false).is_ok());
-        assert!(validate_security_mode("0.0.0.0:8080".parse().unwrap(), false).is_ok());
+        for (bind, development, valid) in [
+            ("127.0.0.1:8080", true, true),
+            ("[::1]:8080", true, true),
+            ("0.0.0.0:8080", true, false),
+            ("127.0.0.1:8080", false, true),
+            ("0.0.0.0:8080", false, true),
+        ] {
+            let settings = Settings {
+                bind: bind.parse().unwrap(),
+                development,
+                ..Default::default()
+            };
+            assert_eq!(
+                validate_intrinsic(&settings, ConfigSource::File).is_ok(),
+                valid
+            );
+        }
     }
 }
 
@@ -248,7 +226,6 @@ mod precedence_contract_tests {
                 "/max_part_bytes",
                 serde_json::json!(64 * 1024 * 1024),
             )],
-            &[],
             validate_intrinsic,
         )
         .err()
@@ -267,7 +244,6 @@ mod precedence_contract_tests {
                 "/upload_global_concurrency",
                 serde_json::json!(16),
             )],
-            &[],
             validate_intrinsic,
         )
         .err()
@@ -329,7 +305,6 @@ mod unified_configuration_tests {
                 &Settings::default(),
                 Some(file),
                 &[],
-                &[],
                 validate_intrinsic
             )
             .is_err()
@@ -346,12 +321,11 @@ mod unified_configuration_tests {
             &Settings::default(),
             Some(file),
             &environment,
-            &[],
             validate_intrinsic,
         )
         .unwrap();
         assert_eq!(
-            loaded.value.bind,
+            loaded.bind,
             "127.0.0.1:19002".parse::<SocketAddr>().unwrap()
         );
     }
@@ -365,11 +339,31 @@ mod unified_configuration_tests {
                 &defaults,
                 Some(file),
                 &[],
-                &[],
                 validate_intrinsic
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn configuration_rejects_removed_web_directory_field() {
+        for file in [
+            br#"{"development_web_dir":null}"#.as_slice(),
+            br#"{"development":true,"development_web_dir":"/tmp/private-web"}"#.as_slice(),
+        ] {
+            let error = crate::platform::config::resolve_validated(
+                &Settings::default(),
+                Some(file),
+                &[],
+                validate_intrinsic,
+            )
+            .err()
+            .unwrap();
+            assert_eq!(error.reason, crate::platform::config::Reason::UnknownField);
+            assert_eq!(error.path, "/development_web_dir");
+            assert_eq!(error.source, ConfigSource::File);
+            assert!(!error.to_string().contains("/tmp/private-web"));
+        }
     }
 }
 
@@ -400,7 +394,6 @@ mod state_configuration_tests {
                     &Settings::default(),
                     Some(file),
                     &[],
-                    &[],
                     validate_intrinsic
                 )
                 .is_err()
@@ -414,7 +407,6 @@ mod state_configuration_tests {
             crate::platform::config::resolve_validated(
                 &Settings::default(),
                 Some(file),
-                &[],
                 &[],
                 validate_intrinsic
             )

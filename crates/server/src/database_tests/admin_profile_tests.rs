@@ -14,6 +14,8 @@ async fn profile_update_rejects_stale_basis_and_accepts_the_current_profile() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let (account, _) = seed_account(&pool, "blobs/profile", "profile").await;
+    let storage_path = workspace.data().join("blobs/profile");
+    assert!(!storage_path.exists());
     let app = test_router(state).await;
     let login = send(
         &app,
@@ -67,4 +69,16 @@ async fn profile_update_rejects_stale_basis_and_accepts_the_current_profile() {
         json_body(send(&app, request(Method::PUT, rebased_update), StatusCode::OK).await).await;
     assert_eq!(updated["display_name"], "Edited elsewhere");
     assert_eq!(updated["quota_bytes"], 123_456_789);
+    assert!(
+        !storage_path.exists(),
+        "profile edits must not probe storage"
+    );
+
+    let mut move_storage = profile_basis(&updated);
+    move_storage["basis"] = profile_basis(&updated);
+    move_storage["storage_path"] = json!("blobs/profile-next");
+    let moved =
+        json_body(send(&app, request(Method::PUT, move_storage), StatusCode::OK).await).await;
+    assert_eq!(moved["storage_path"], "blobs/profile-next");
+    assert!(workspace.data().join("blobs/profile-next").is_dir());
 }

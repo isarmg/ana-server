@@ -242,7 +242,6 @@
             "distinct-sockets",
             "path",
             "root-state-paths",
-            "external-web-override",
             "enum",
             "url",
             "string-bytes",

@@ -1,12 +1,21 @@
 //! Build-script inventory generation. Input bytes are snapshotted into `OUT_DIR`
 //! so the manifest and `include_bytes!` always describe the same resource bytes.
 
-use crate::platform::web_assets::{
-    AssetManifest, AssetRecord, DirectoryAssets, MANIFEST_FORMAT, MAX_TOTAL_BYTES, collect_paths,
-    content_type, safe_relative, sha256,
+use crate::platform::{
+    fs_safety::{DIRECTORY_FLAGS, open_directory},
+    web_assets::{
+        AssetManifest, AssetRecord, MANIFEST_FORMAT, MAX_ASSET_BYTES, MAX_FILES, MAX_TOTAL_BYTES,
+        content_type, safe_relative, sha256,
+    },
 };
-use anyhow::{Context, Result, ensure};
-use std::{env, fs, path::Path};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    env,
+    fs::{self, File},
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path},
+};
 
 #[cfg(not(test))]
 #[derive(serde::Serialize)]
@@ -80,8 +89,8 @@ pub fn generate_at(root: &Path, output: &Path, filename: &str) -> Result<()> {
     } else {
         env::current_dir()?.join(root)
     };
-    let directory = DirectoryAssets::new(&root)?;
-    let paths = collect_paths(&root, true)?;
+    let directory = open_directory(&root)?;
+    let paths = collect_paths(&root)?;
     ensure!(!paths.is_empty(), "web asset directory is empty");
     fs::create_dir_all(output)?;
     let snapshots = output.join(format!("{filename}.assets"));
@@ -92,9 +101,8 @@ pub fn generate_at(root: &Path, output: &Path, filename: &str) -> Result<()> {
     );
     let mut total = 0_u64;
     for (index, path) in paths.iter().enumerate() {
-        let bytes = directory
-            .read(path)
-            .with_context(|| format!("read web asset {path}"))?;
+        let bytes =
+            read_asset(&directory, path).with_context(|| format!("read web asset {path}"))?;
         total = total
             .checked_add(bytes.len() as u64)
             .context("web asset byte overflow")?;
@@ -130,5 +138,98 @@ pub fn generate_at(root: &Path, output: &Path, filename: &str) -> Result<()> {
     ));
     fs::write(output.join(filename), declarations)?;
     fs::write(output.join(format!("{filename}.manifest.json")), manifest)?;
+    Ok(())
+}
+
+pub(super) fn read_asset(directory: &File, path: &str) -> Result<Vec<u8>> {
+    ensure!(safe_relative(path), "unsafe web asset path");
+    use rustix::fs::{FileType, Mode, OFlags, fstat, openat};
+    let mut parent = directory.try_clone()?;
+    let mut components = Path::new(path).components().peekable();
+    while let Some(Component::Normal(name)) = components.next() {
+        if components.peek().is_some() {
+            parent = File::from(openat(&parent, name, DIRECTORY_FLAGS, Mode::empty())?);
+        } else {
+            let file = File::from(openat(
+                &parent,
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?);
+            let metadata = fstat(&file)?;
+            ensure!(
+                FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile
+                    && metadata.st_nlink == 1,
+                "unsafe web asset file"
+            );
+            return read_bounded(file);
+        }
+    }
+    bail!("empty web asset path");
+}
+
+fn read_bounded(file: File) -> Result<Vec<u8>> {
+    ensure!(
+        file.metadata()?.len() <= MAX_ASSET_BYTES,
+        "web asset exceeds budget"
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_ASSET_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_ASSET_BYTES,
+        "web asset exceeds budget"
+    );
+    Ok(bytes)
+}
+
+fn collect_paths(root: &Path) -> Result<Vec<String>> {
+    let mut paths = Vec::new();
+    let mut visited = 0_usize;
+    collect(root, root, &mut paths, &mut visited)?;
+    paths.sort();
+    Ok(paths)
+}
+
+fn collect(
+    root: &Path,
+    directory: &Path,
+    paths: &mut Vec<String>,
+    visited: &mut usize,
+) -> Result<()> {
+    println!("cargo:rerun-if-changed={}", directory.display());
+    for entry in fs::read_dir(directory)? {
+        *visited += 1;
+        ensure!(
+            *visited <= MAX_FILES,
+            "web asset inventory exceeds entry budget"
+        );
+        let entry = entry?;
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)?
+            .to_str()
+            .context("web asset path must be UTF-8")?
+            .to_owned();
+        ensure!(
+            safe_relative(&relative),
+            "unsafe web asset path: {relative}"
+        );
+        let metadata = fs::symlink_metadata(&path)?;
+        ensure!(
+            !metadata.file_type().is_symlink(),
+            "web asset symlink is forbidden: {relative}"
+        );
+        if metadata.is_dir() {
+            collect(root, &path, paths, visited)?;
+        } else {
+            ensure!(metadata.is_file(), "web asset must be regular: {relative}");
+            ensure!(
+                metadata.nlink() == 1,
+                "web asset hardlink is forbidden: {relative}"
+            );
+            println!("cargo:rerun-if-changed={}", path.display());
+            paths.push(relative);
+        }
+    }
     Ok(())
 }

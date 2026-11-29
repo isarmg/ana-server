@@ -26,7 +26,6 @@ use self::admission::UploadAdmission;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub web_directory: Option<Arc<crate::platform::web_assets::DirectoryAssets>>,
     pub pool: SqlitePool,
     pub storage: LocalStorage,
     pub config: Arc<Config>,

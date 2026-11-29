@@ -1,7 +1,7 @@
 //! Serde's field definitions remain authoritative. Rejecting ignored values
 //! makes unknown fields strict even when a product omits deny_unknown_fields.
 
-use crate::platform::config::{ConfigError, ConfigSource, MAX_CONFIG_BYTES, Reason, child_path};
+use crate::platform::config::{ConfigError, ConfigSource, MAX_CONFIG_BYTES, Reason};
 use serde::{
     Deserialize, Deserializer,
     de::{
@@ -10,6 +10,10 @@ use serde::{
 };
 use serde_json::{Map, Number, Value};
 use std::{cell::RefCell, fmt, rc::Rc};
+
+fn child_path(parent: &str, key: &str) -> String {
+    format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))
+}
 
 pub(super) fn parse_json(bytes: &[u8], source: ConfigSource) -> Result<Value, ConfigError> {
     if bytes.len() > MAX_CONFIG_BYTES {

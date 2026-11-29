@@ -68,7 +68,7 @@ blob rooted unlink/删行及 committed/orphan staging 清理。协调不周期�
 
 ## 公共接口标识
 
-当前 Server 使用 `.state-instance.lock`、数据库和存储的实际运行互斥锁。工具互斥由独立安装维护程序管理。服务身份头为 `x-service`，健康状态中的平台源码修订字段为 `common_revision`。经代理使用 HTTPS 时，管理会话采用 `__Host-admin-ana-server-session` 和 `Secure`。直接 HTTP 使用 `admin-http-ana-server-session`，开发模式使用 `admin-ana-server-session`。三种会话都使用 HttpOnly、SameSite=Strict、Path=/，写操作验证同源和 CSRF。资源清单格式为 `web-assets-v1`，公共数据库内部表及索引采用 `_common_` 前缀。
+当前 Server 使用 `.state-instance.lock`、数据库和存储的实际运行互斥锁。工具互斥由独立安装维护程序管理。服务身份头为 `x-service`，请求标识头为 `x-request-id`。`GET /healthz` 返回存活状态码，`GET /readyz` 返回包含 `ready` 布尔值的 JSON。经代理使用 HTTPS 时，管理会话采用 `__Host-admin-ana-server-session` 和 `Secure`。直接 HTTP 使用 `admin-http-ana-server-session`，开发模式使用 `admin-ana-server-session`。三种会话都使用 HttpOnly、SameSite=Strict、Path=/，写操作验证同源和 CSRF。资源清单格式为 `web-assets-v1`，公共数据库内部表及索引采用 `_common_` 前缀。
 
 ### 上传创建重试标识
 
