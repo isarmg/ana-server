@@ -302,7 +302,7 @@ async fn instance_deletion_preserves_pending_blob_reclamation() {
     );
     std::fs::remove_dir(&object_path).unwrap();
     std::fs::write(&object_path, content).unwrap();
-    let report = library::reclamation::reconcile_orphan_blobs(&state, Some(account_id))
+    let report = library::reclamation::reconcile_orphan_blobs(&state)
         .await
         .unwrap();
     assert_eq!(report.removed, 1);

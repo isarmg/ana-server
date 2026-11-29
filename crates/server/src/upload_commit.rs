@@ -10,6 +10,9 @@ use uuid::Uuid;
 use crate::{
     audit,
     error::AppError,
+    library::reclamation::{
+        OrphanBlobReconcileReport, reclaim_blob_candidates, reconcile_orphan_blobs,
+    },
     routes::AppState,
     storage::{CommitKeys, ObjectState},
     upload_records::{
@@ -90,7 +93,7 @@ enum MetadataResult {
     Committed(CommitOutcome),
     ValidateCandidate(BlobCandidate),
     AccountPathChanged,
-    Superseded,
+    Superseded { blob_id: Uuid },
 }
 
 pub(crate) async fn complete(
@@ -415,7 +418,7 @@ async fn commit_metadata_with_race_retry(
                 )
                 .await;
             }
-            MetadataResult::Superseded => {
+            MetadataResult::Superseded { blob_id } => {
                 remove_terminal_upload_parts(state, ready.upload_id);
                 if let Some(staged_key) = ready.staged_key
                     && let Err(error) = state.storage.remove_commit_stage(
@@ -426,9 +429,10 @@ async fn commit_metadata_with_race_retry(
                 {
                     tracing::warn!(upload_id = %ready.upload_id, ?error, "superseded staging cleanup needs retry");
                 }
-                if let Err(error) = crate::library::reclamation::reconcile_orphan_blobs(
+                if let Err(error) = reclaim_blob_candidates(
                     state,
-                    Some(ready.account_id),
+                    [(blob_id, ready.account_id)],
+                    &mut OrphanBlobReconcileReport::default(),
                 )
                 .await
                 {
@@ -528,7 +532,7 @@ async fn commit_metadata(
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
-        return Ok(MetadataResult::Superseded);
+        return Ok(MetadataResult::Superseded { blob_id: actual.id });
     }
     let resource_id =
         upsert_resource(&mut transaction, ready.asset_id, actual.id, ready.request).await?;
@@ -1018,7 +1022,7 @@ pub(crate) async fn reconcile_all(state: &AppState) -> Result<ReconcileReport, A
     let commits = reconcile_upload_commits(state)
         .await
         .inspect_err(|error| tracing::warn!(?error, "upload commit recovery scan failed"));
-    let blobs = crate::library::reclamation::reconcile_orphan_blobs(state, None)
+    let blobs = reconcile_orphan_blobs(state)
         .await
         .inspect_err(|error| tracing::warn!(?error, "orphan blob scan failed"));
     let parts = reconcile_upload_parts(state)

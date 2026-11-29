@@ -117,15 +117,17 @@ pub(super) async fn representative_instances(
         return Ok(instances);
     }
     let mut query = QueryBuilder::<Sqlite>::new(INSTANCE_SELECT);
-    query.push(" WHERE d.account_id IN (");
+    // Rank devices once for each selected account, then load the winning rows.
+    query.push(
+        " WHERE d.id IN (SELECT (SELECT first.id FROM devices first WHERE first.account_id=a.id \
+         ORDER BY (first.status='active') DESC,first.last_seen_at DESC,first.id LIMIT 1) \
+         FROM accounts a WHERE a.id IN (",
+    );
     let mut ids = query.separated(",");
     for id in accounts {
         ids.push_bind(id);
     }
-    ids.push_unseparated(
-        ") AND d.id=(SELECT first.id FROM devices first WHERE first.account_id=d.account_id \
-        ORDER BY (first.status='active') DESC,first.last_seen_at DESC,first.id LIMIT 1)",
-    );
+    ids.push_unseparated("))");
     for row in query.build().fetch_all(pool).await? {
         instances.insert(row.try_get::<Uuid, _>("account_id")?, row_to_instance(row)?);
     }

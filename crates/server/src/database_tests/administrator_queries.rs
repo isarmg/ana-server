@@ -344,6 +344,98 @@ async fn administrator_logs_page_every_event_on_the_selected_utc_day() {
 }
 
 #[tokio::test]
+async fn administrator_overview_chooses_each_accounts_representative_device() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (owner, old_device) = seed_account(&pool, "blobs/representative", "representative").await;
+    let (other, other_device) =
+        seed_account(&pool, "blobs/representative-other", "representative-other").await;
+    let (empty, empty_device) =
+        seed_account(&pool, "blobs/representative-empty", "representative-empty").await;
+    sqlx::query("DELETE FROM devices WHERE id=?")
+        .bind(empty_device)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE devices SET last_seen_at='2000-01-01 00:00:00' WHERE id=?")
+        .bind(old_device)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let winner = Uuid::from_u128(1);
+    for (id, status, last_seen) in [
+        (Uuid::from_u128(2), "active", "2025-01-01 00:00:00"),
+        (winner, "active", "2025-01-01 00:00:00"),
+        (Uuid::from_u128(3), "revoked", "2099-01-01 00:00:00"),
+    ] {
+        sqlx::query(
+            "INSERT INTO devices(id,account_id,name,platform,status,created_at,last_seen_at) \
+             VALUES(?,?,'candidate','test',?,datetime('now'),?)",
+        )
+        .bind(id)
+        .bind(owner)
+        .bind(status)
+        .bind(last_seen)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let app = test_router(state.clone()).await;
+    let login = send(
+        &app,
+        json_request(
+            Method::POST,
+            "/api/v1/auth/login",
+            json!({"username":ADMIN_USERNAME,"password":ADMIN_PASSWORD}),
+            None,
+            None,
+        ),
+        StatusCode::OK,
+    )
+    .await;
+    let cookie = login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let login_body = json_body(login).await;
+    let csrf = login_body["csrf_token"].as_str().unwrap();
+    let get = |uri: &str| json_request(Method::GET, uri, json!({}), None, Some((&cookie, csrf)));
+    let overview = json_body(send(&app, get("/api/v1/admin/overview"), StatusCode::OK).await).await;
+    let users = overview["users"].as_array().unwrap();
+    let instances = |account: Uuid| {
+        let user = users.iter().find(|user| user["id"] == account.to_string());
+        user.unwrap()["instances"].as_array().unwrap()
+    };
+    let selected = instances(owner);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0]["id"], winner.to_string());
+    assert_eq!(selected[0]["status"], "active");
+    assert_eq!(selected[0]["online"], false);
+    assert_eq!(instances(other).len(), 1);
+    assert_eq!(instances(other)[0]["id"], other_device.to_string());
+    assert!(instances(empty).is_empty());
+
+    let detail = json_body(
+        send(
+            &app,
+            get(&format!("/api/v1/admin/users/{owner}")),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(detail["instances"].as_array().unwrap().len(), 4);
+    assert_eq!(selected[0], detail["instances"][0]);
+    drop(app);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
 async fn administrator_instance_pages_keep_global_statistics_and_direct_details() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;

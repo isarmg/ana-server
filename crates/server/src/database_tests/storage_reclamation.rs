@@ -390,7 +390,7 @@ async fn orphan_blob_reclamation_keeps_a_durable_row_until_unlink_succeeds() {
     std::fs::remove_file(&object_path).expect("replace blob with a failing object type");
     std::fs::create_dir(&object_path).expect("create non-regular object at blob key");
 
-    let failed = library::reclamation::reconcile_orphan_blobs(&state, Some(account_id))
+    let failed = library::reclamation::reconcile_orphan_blobs(&state)
         .await
         .expect("scan orphan blobs despite one storage failure");
     assert_eq!(failed.removed, 0);
@@ -407,7 +407,7 @@ async fn orphan_blob_reclamation_keeps_a_durable_row_until_unlink_succeeds() {
 
     std::fs::remove_dir(&object_path).expect("remove injected non-regular object");
     std::fs::write(&object_path, content).expect("restore retryable blob object");
-    let recovered = library::reclamation::reconcile_orphan_blobs(&state, Some(account_id))
+    let recovered = library::reclamation::reconcile_orphan_blobs(&state)
         .await
         .expect("retry orphan blob reclamation");
     assert_eq!(recovered.removed, 1);

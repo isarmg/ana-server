@@ -24,7 +24,6 @@ const ORPHAN_BLOB_FILTER: &str = "NOT EXISTS (SELECT 1 FROM resources r WHERE r.
 
 pub(crate) async fn reconcile_orphan_blobs(
     state: &AppState,
-    account_filter: Option<Uuid>,
 ) -> Result<OrphanBlobReconcileReport, AppError> {
     const BATCH_SIZE: i64 = 256;
     let mut after = None::<Uuid>;
@@ -33,13 +32,10 @@ pub(crate) async fn reconcile_orphan_blobs(
         // Bound each page before checking references. Advance over pinned and
         // failed rows as well so they cannot prevent later rows being reclaimed.
         let mut query = QueryBuilder::<Sqlite>::new(
-            "WITH batch AS MATERIALIZED (SELECT id, account_id, storage_path FROM blobs WHERE 1=1",
+            "WITH batch AS MATERIALIZED (SELECT id, account_id, storage_path FROM blobs",
         );
-        if let Some(account_id) = account_filter {
-            query.push(" AND account_id = ").push_bind(account_id);
-        }
         if let Some(id) = after {
-            query.push(" AND id > ").push_bind(id);
+            query.push(" WHERE id > ").push_bind(id);
         }
         query
             .push(" ORDER BY id LIMIT ")
@@ -71,7 +67,7 @@ pub(crate) async fn reconcile_orphan_blobs(
 /// the next startup/periodic reconciliation pass. If commit fails after
 /// unlink, the restored row points to a missing unreferenced file and the next
 /// pass safely finishes the metadata deletion.
-pub(super) async fn reclaim_blob_candidates(
+pub(crate) async fn reclaim_blob_candidates(
     state: &AppState,
     candidates: impl IntoIterator<Item = (Uuid, Uuid)>,
     report: &mut OrphanBlobReconcileReport,

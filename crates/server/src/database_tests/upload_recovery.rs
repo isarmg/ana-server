@@ -416,6 +416,8 @@ async fn late_older_upload_cannot_replace_a_newer_committed_resource() {
     let (account_id, device_id) =
         seed_account(&pool, "blobs/ordered-commits", "ordered-commits").await;
     let older = seed_received_upload(&state, account_id, device_id, b"older", "ordered-old").await;
+    let pending =
+        seed_received_upload(&state, account_id, device_id, b"older", "ordered-pending").await;
     let newer = seed_received_upload(&state, account_id, device_id, b"newer", "ordered-new").await;
     let (asset_id, old_request): (Uuid, Value) =
         sqlx::query_as("SELECT asset_id, request FROM uploads WHERE id = ?")
@@ -423,27 +425,71 @@ async fn late_older_upload_cannot_replace_a_newer_committed_resource() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    let mut new_request: Value = sqlx::query_scalar("SELECT request FROM uploads WHERE id = ?")
-        .bind(newer)
-        .fetch_one(&pool)
+    for upload_id in [pending, newer] {
+        let mut request: Value = sqlx::query_scalar("SELECT request FROM uploads WHERE id = ?")
+            .bind(upload_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        request["source_asset_id"] = old_request["source_asset_id"].clone();
+        request["source_resource_id"] = old_request["source_resource_id"].clone();
+        sqlx::query(
+            "UPDATE uploads SET asset_id = ?, source_resource_id = ?, request = ? WHERE id = ?",
+        )
+        .bind(asset_id)
+        .bind(old_request["source_resource_id"].as_str().unwrap())
+        .bind(request)
+        .bind(upload_id)
+        .execute(&pool)
         .await
         .unwrap();
-    new_request["source_asset_id"] = old_request["source_asset_id"].clone();
-    new_request["source_resource_id"] = old_request["source_resource_id"].clone();
-    let source_resource_id = new_request["source_resource_id"]
-        .as_str()
+    }
+
+    let unrelated =
+        seed_received_upload(&state, account_id, device_id, b"unrelated", "unrelated").await;
+    let unrelated_asset = upload_commit::complete(&state, unrelated, account_id)
+        .await
         .unwrap()
-        .to_owned();
-    sqlx::query(
-        "UPDATE uploads SET asset_id = ?, source_resource_id = ?, request = ? WHERE id = ?",
+        .asset_id;
+    let unrelated_key: String =
+        sqlx::query_scalar("SELECT commit_final_key FROM uploads WHERE id = ?")
+            .bind(unrelated)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    // Simulate a crash after deleting the asset but before reclaiming its blob.
+    sqlx::query("DELETE FROM assets WHERE id = ?")
+        .bind(unrelated_asset)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let unrelated_path = workspace.data().join(unrelated_key);
+
+    for upload_id in [older, pending] {
+        upload_commit::complete_with_failpoint(
+            &state,
+            upload_id,
+            account_id,
+            CommitFailpoint::Finalizing,
+        )
+        .await
+        .expect_err("stop before either receipt publishes the shared blob");
+    }
+    let claims: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT commit_blob_id, commit_final_key FROM uploads \
+         WHERE id IN (?, ?) AND commit_state = 'finalizing' ORDER BY rowid",
     )
-    .bind(asset_id)
-    .bind(source_resource_id)
-    .bind(new_request)
-    .bind(newer)
-    .execute(&pool)
+    .bind(older)
+    .bind(pending)
+    .fetch_all(&pool)
     .await
     .unwrap();
+    let [(older_blob, final_key), (pending_blob, pending_key)] = claims.as_slice() else {
+        panic!("expected two pending receipts");
+    };
+    assert_ne!(older_blob, pending_blob);
+    assert_eq!(final_key, pending_key);
+    let old_object = workspace.data().join(final_key);
 
     let newest = upload_commit::complete(&state, newer, account_id)
         .await
@@ -464,6 +510,27 @@ async fn late_older_upload_cannot_replace_a_newer_committed_resource() {
         json_body(retry.into_response()).await["code"],
         "upload_superseded"
     );
+    let installed_blob: Uuid =
+        sqlx::query_scalar("SELECT id FROM blobs WHERE account_id = ? AND storage_path = ?")
+            .bind(account_id)
+            .bind(final_key)
+            .fetch_one(&pool)
+            .await
+            .expect("the other pending receipt pins this path even with a different blob ID");
+    assert_eq!(installed_blob, *older_blob);
+    assert_eq!(std::fs::read(&old_object).unwrap(), b"older");
+    let rejected = upload_commit::complete(&state, pending, account_id)
+        .await
+        .expect_err("the second older receipt must also be superseded");
+    assert_eq!(
+        json_body(rejected.into_response()).await["code"],
+        "upload_superseded"
+    );
+    assert!(
+        !old_object.exists(),
+        "unpinning must reclaim the installed blob, which has a different ID than the last receipt"
+    );
+    assert_eq!(std::fs::read(&unrelated_path).unwrap(), b"unrelated");
     let visible_hash: String = sqlx::query_scalar(
         "SELECT b.content_blake3 FROM resources r JOIN blobs b ON b.id = r.blob_id WHERE r.id = ?",
     )
@@ -473,34 +540,28 @@ async fn late_older_upload_cannot_replace_a_newer_committed_resource() {
     .unwrap();
     assert_eq!(visible_hash, blake3::hash(b"newer").to_hex().to_string());
     let states: Vec<String> =
-        sqlx::query_scalar("SELECT commit_state FROM uploads WHERE id IN (?1, ?2) ORDER BY id")
+        sqlx::query_scalar("SELECT commit_state FROM uploads WHERE id IN (?, ?, ?) ORDER BY rowid")
             .bind(older)
+            .bind(pending)
             .bind(newer)
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(
-        states
-            .iter()
-            .filter(|state| state.as_str() == "failed")
-            .count(),
-        1
-    );
-    assert_eq!(
-        states
-            .iter()
-            .filter(|state| state.as_str() == "committed")
-            .count(),
-        1
-    );
+    assert_eq!(states, ["failed", "failed", "committed"]);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM blobs WHERE account_id = ?")
             .bind(account_id)
             .fetch_one(&pool)
             .await
             .unwrap(),
-        1,
-        "superseded upload blob should be reclaimed without deleting the visible version"
+        2,
+        "superseded upload cleanup should leave the unrelated orphan and the visible version"
+    );
+    let report = upload_commit::reconcile_all(&state).await.unwrap();
+    assert_eq!(report.orphan_blobs_removed, 1);
+    assert!(
+        !unrelated_path.exists(),
+        "periodic reconciliation still reclaims unrelated orphans"
     );
     close_test_state(state, pool).await;
 }
