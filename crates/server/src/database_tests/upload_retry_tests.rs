@@ -675,6 +675,13 @@ async fn create_operation_resumes_parts_after_restart_and_replays_committed_and_
     assert_eq!(resumed["missing_parts"], json!([1]));
     operation_part(&app, operation, 1, &bytes[bytes.len() / 2..], token).await;
     let completed = operation_complete(&app, operation, token).await;
+    let resource_id = completed["resource_id"].as_str().unwrap();
+    let resource = get_json(&app, &format!("/v1/resources/{resource_id}"), token).await;
+    assert_eq!(resource["parts"], manifest["parts"]);
+    assert_eq!(
+        get_json(&app, "/v1/resources", token).await,
+        json!([resource])
+    );
     let replay = json_body(
         send(
             &app,

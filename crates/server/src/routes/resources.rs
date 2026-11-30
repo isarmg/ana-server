@@ -4,7 +4,6 @@ use axum::{
     extract::{Extension, State},
     routing::get,
 };
-use serde_json::Value;
 use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
@@ -106,7 +105,7 @@ fn resource_manifest_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ResourceM
         content_blake3: row.get("content_blake3"),
         storage_encoding: StorageEncoding::PlainV1,
         metadata: row.get("metadata"),
-        parts: serde_json::from_value(row.get::<Value, _>("part_manifest"))?,
+        parts: serde_json::from_str(row.try_get("part_manifest")?)?,
         content_path: format!("{API_BASE_PATH}/resources/{resource_id}/content"),
     })
 }
