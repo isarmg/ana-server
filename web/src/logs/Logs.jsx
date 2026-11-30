@@ -113,7 +113,7 @@ function LogScope({ userId, deviceId }) {
           </table>
         </div>
       )}
-      <Pagination page={page} cursor={cursor} onCursor={move} onFirst={refreshLogs}
+      <Pagination page={page} cursor={cursor} onCursor={move}
         label={t("日志分页", "Log pages")} />
     </section>
   );

@@ -494,6 +494,13 @@ try {
       await expect(navigation.getByRole("button",{name:"下一页",exact:true})).toBeDisabled();
       await navigation.getByRole("button",{name:"上一页",exact:true}).click();
       await expect(rows.first().getByRole("link")).toHaveAttribute("href",`#details/${users[50].id}`);
+      const firstPage = navigation.getByRole("button", { name: "首页", exact: true });
+      await firstPage.click();
+      await expect(rows.first().getByRole("link")).toHaveAttribute("href", `#details/${users[0].id}`);
+      assert.equal(overviewQueries.at(-1), null, "first overview page omits the cursor");
+      await expect(firstPage).toBeDisabled();
+      await navigation.getByRole("button", { name: "下一页", exact: true }).click();
+      await expect(rows.first().getByRole("link")).toHaveAttribute("href", `#details/${users[50].id}`);
       const overviewBeforeDetails = overviewQueries.length;
       await page.evaluate(id=>{window.location.hash=`details/${id}`},users[124].id);
       await expect(page.getByRole("form",{name:"编辑备份账号 同名账号",exact:true})).toBeVisible();

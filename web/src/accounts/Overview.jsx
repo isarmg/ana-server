@@ -144,7 +144,6 @@ export function Overview() {
         page={data}
         cursor={cursor}
         onCursor={selectPage}
-        onFirst={() => selectPage(null)}
         label={t("账号分页", "Account pages")}
       />
     </>

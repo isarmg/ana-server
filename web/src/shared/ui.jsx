@@ -71,13 +71,13 @@ export function Failure({ error, message, onRetry }) {
   </div>;
 }
 
-export function Pagination({ page, cursor, onCursor, onFirst, label }) {
+export function Pagination({ page, cursor, onCursor, label }) {
   const { t } = useApp();
   const previous = page?.previous_cursor;
   const next = page?.next_cursor;
   return <nav className="xcss-actions" aria-label={label ?? t("账号分页", "Account pages")}>
     <button type="button" className="xcss-button" disabled={!cursor}
-      onClick={onFirst ?? (() => onCursor(""))}>{t("首页", "First page")}</button>
+      onClick={() => onCursor(null)}>{t("首页", "First page")}</button>
     <button type="button" className="xcss-button" disabled={!previous}
       onClick={() => onCursor(previous)}>{t("上一页", "Previous page")}</button>
     <button type="button" className="xcss-button" disabled={!next}
