@@ -33,13 +33,13 @@ Session 是固定平台策略，不提供产品级 TTL 配置。管理员登录�
 
 上传分片并发默认全局 16、每个已认证实例 4；等候实例配额的请求不占用其他实例可用的全局名额。
 预览解码最多并发 2 个任务，取消页面请求后，已开始的解码仍占用名额直到实际结束。
-缓存命中的预览也先经过同一并发入口。上述限制是运行预算，不代表实测吞吐或内存使用量。
+缓存命中的预览无需获取解码名额。上述限制是运行预算，不代表实测吞吐或内存使用量。
 
 手机向 `POST /v1/auth/login` 提交 `{username,password,device_name,platform,device_id?}`。成功响应包含 `account_id`、`device_id` 和设备 `bearer_token`。密码使用 Argon2id 存储。服务器限制单账号的登录尝试和同时运行的密码校验。已登录设备可向 `POST /v1/auth/logout` 撤销当前令牌。
 
 ## 当前数据库合同
 
-服务端软件版本是 `1.0.5`，数据库合同使用 `v1`。`product_metadata` 必须精确为
+服务端软件版本是 `2.0.0`，数据库合同使用 `v1`。`product_metadata` 必须精确为
 `application=ana-server`、`application_version=v1`、
 `schema_revision=2`。旧结构的处理见[安装与切换说明](server-release-readme.md)。移动队列对应
 `ana` 1.0.0、schema revision 1 与 SHA-256
