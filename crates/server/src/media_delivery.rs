@@ -182,13 +182,34 @@ pub async fn content(
     Ok(response)
 }
 
+const PREVIEW_DECODERS: u32 = 2;
 static PREVIEW_WORK: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
-    std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
+    std::sync::LazyLock::new(|| {
+        std::sync::Arc::new(tokio::sync::Semaphore::new(PREVIEW_DECODERS as usize))
+    });
 struct CachedPreview {
     key: String,
     bytes: Bytes,
 }
 static PREVIEWS: std::sync::Mutex<Vec<CachedPreview>> = std::sync::Mutex::new(Vec::new());
+
+fn cached_preview(key: &str) -> Option<Bytes> {
+    let cache = PREVIEWS.lock().unwrap_or_else(|p| p.into_inner());
+    cache.iter().find(|c| c.key == key).map(|c| c.bytes.clone())
+}
+
+fn jpeg_preview_response(bytes: Bytes) -> Response {
+    ([(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response()
+}
+
+#[cfg(test)]
+pub(crate) async fn reserve_preview_workers_for_test() -> tokio::sync::OwnedSemaphorePermit {
+    PREVIEW_WORK
+        .clone()
+        .acquire_many_owned(PREVIEW_DECODERS)
+        .await
+        .unwrap()
+}
 
 async fn run_preview_worker<T, F>(
     permit: tokio::sync::OwnedSemaphorePermit,
@@ -234,17 +255,16 @@ pub async fn preview(
     let etag = format!("\"{key}\"");
     let mut response = if matches_if_none_match(&headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
+    } else if let Some(bytes) = cached_preview(&key) {
+        jpeg_preview_response(bytes)
     } else {
         let permit = PREVIEW_WORK
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| AppError::conflict("preview worker unavailable"))?;
-        let cached = {
-            let cache = PREVIEWS.lock().unwrap_or_else(|p| p.into_inner());
-            cache.iter().find(|c| c.key == key).map(|c| c.bytes.clone())
-        };
-        let bytes = if let Some(bytes) = cached {
+        // A queued request may have been filled while it waited for a decoder.
+        let bytes = if let Some(bytes) = cached_preview(&key) {
             bytes
         } else {
             let (file, _) = state
@@ -283,7 +303,7 @@ pub async fn preview(
             }
             bytes
         };
-        ([(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response()
+        jpeg_preview_response(bytes)
     };
     set_cache_headers(&mut response, &etag)?;
     Ok(response)

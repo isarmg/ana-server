@@ -915,13 +915,30 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
         response.headers()[header::CACHE_CONTROL],
         "private, max-age=0, must-revalidate"
     );
-    let preview = image::load_from_memory(
-        &to_bytes(response.into_body(), 8 * 1024 * 1024)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    let preview_bytes = to_bytes(response.into_body(), 8 * 1024 * 1024)
+        .await
+        .unwrap();
+    let preview = image::load_from_memory(&preview_bytes).unwrap();
     assert_eq!((preview.width(), preview.height()), (1600, 800));
+
+    // Leave no decoder permit available while serving the already-warm preview.
+    let decoders = crate::media_delivery::reserve_preview_workers_for_test().await;
+    let cached = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        send(
+            &app,
+            authorized_request(Method::GET, &preview_path, "token-gallery", Body::empty()),
+            StatusCode::OK,
+        ),
+    )
+    .await
+    .expect("a cached preview must not wait for a decoder");
+    assert_eq!(cached.headers()[header::ETAG], derived_etag);
+    assert_eq!(cached.headers()[header::CONTENT_TYPE], "image/jpeg");
+    let cached_bytes = to_bytes(cached.into_body(), 8 * 1024 * 1024).await.unwrap();
+    assert_eq!(cached_bytes, preview_bytes);
+    drop(decoders);
+
     let mut conditional =
         authorized_request(Method::GET, &preview_path, "token-gallery", Body::empty());
     conditional
