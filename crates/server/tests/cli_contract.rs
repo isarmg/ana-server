@@ -101,9 +101,11 @@ async fn runtime_rejects_invalid_installed_administrator_without_repair() {
     let (_temp, root, _config) = fixture();
     fixture_database::initialize_root(&root).await.unwrap();
     let path = root.join("state").join("ana-server.sqlite3");
-    let mut connection = sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
-        .await
-        .unwrap();
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+    )
+    .await
+    .unwrap();
     sqlx::query("UPDATE _common_administrators SET password_hash='invalid-persisted-hash'")
         .execute(&mut connection)
         .await

@@ -14,7 +14,6 @@ use anyhow::{Context, Result};
 #[derive(Clone)]
 pub struct Config {
     pub root: PathBuf,
-    pub database_url: String,
     pub data_dir: PathBuf,
     pub storage_dir: PathBuf,
     pub log_level: String,
@@ -56,14 +55,11 @@ impl Config {
             |settings, source| crate::config_definition::validate(settings, root, source),
         )?;
         let data_dir = settings.data_dir.context("data_dir is required")?;
-        let database_url = format!("sqlite://{}", data_dir.join("ana-server.sqlite3").display());
-        crate::database::database_path(&database_url)?;
         let storage_dir = settings
             .storage_dir
             .unwrap_or_else(|| data_dir.join("media"));
         Ok(Self {
             root: root.to_path_buf(),
-            database_url,
             data_dir,
             storage_dir,
             log_level: settings.log_level,

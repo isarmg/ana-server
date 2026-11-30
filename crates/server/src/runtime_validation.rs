@@ -20,7 +20,7 @@ pub(crate) fn open_runtime_inputs(
     PrivateStateDirectory::open(config.root.join("logs"))?;
     PrivateStateDirectory::open(config.root.join("run"))?;
     let state = PrivateStateDirectory::open(&config.data_dir)?;
-    let database_path = database::database_path(&config.database_url)?;
+    let database_path = config.data_dir.join("ana-server.sqlite3");
     database::require_secure_database_file(&database_path)?;
     LocalStorage::open_existing(config.storage_dir.clone())?;
     Ok((state, database_path))

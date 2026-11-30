@@ -29,10 +29,9 @@ pub(crate) use crate::database_definition::{
 };
 
 #[cfg(test)]
-pub(crate) async fn connect(database_url: &str) -> anyhow::Result<SqlitePool> {
-    let path = database_path(database_url)?;
-    validate_current_database(&path)?;
-    connect_validated_location(&path).await
+pub(crate) async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
+    validate_current_database(path)?;
+    connect_validated_location(path).await
 }
 
 /// Only call after validating the original path and retaining its RuntimeLock.
@@ -68,13 +67,12 @@ pub(crate) async fn connect_validated_location(path: &Path) -> anyhow::Result<Sq
 }
 
 #[cfg(test)]
-pub(crate) fn initialize(database_url: &str) -> anyhow::Result<()> {
-    let path = database_path(database_url)?;
-    require_real_parent(&path)?;
-    match fs::symlink_metadata(&path) {
+pub(crate) fn initialize(path: &Path) -> anyhow::Result<()> {
+    require_real_parent(path)?;
+    match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            require_absent_sidecars(&path)?;
-            initialize_current_database(&path)
+            require_absent_sidecars(path)?;
+            initialize_current_database(path)
         }
         Err(error) => Err(error.into()),
         Ok(_) => {
@@ -144,31 +142,6 @@ fn validate_current_snapshot(
         closed?;
         Ok(())
     })
-}
-
-pub(crate) fn database_path(database_url: &str) -> anyhow::Result<PathBuf> {
-    let value = database_url
-        .strip_prefix("sqlite://")
-        .context("DATABASE_URL must use the sqlite scheme")?;
-    ensure!(!value.is_empty(), "SQLite database path must not be empty");
-    ensure!(value != ":memory:", "in-memory SQLite is not supported");
-    ensure!(
-        !value.contains('\0'),
-        "SQLite database path must not contain NUL"
-    );
-    let path = PathBuf::from(value);
-    ensure!(path.is_absolute(), "SQLite database path must be absolute");
-    ensure!(
-        path.file_name().is_some(),
-        "SQLite database path must name a file"
-    );
-    ensure!(
-        !path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir)),
-        "SQLite database path must not contain parent traversal"
-    );
-    Ok(path)
 }
 
 #[cfg(test)]
@@ -323,9 +296,8 @@ mod tests {
     async fn a_working_connection_with_altered_schema_metadata_is_not_ready() {
         let temporary = tempfile::tempdir().unwrap();
         let database = temporary.path().join("current.sqlite3");
-        let url = format!("sqlite://{}", database.display());
         initialize_current_database(&database).unwrap();
-        let pool = connect(&url).await.unwrap();
+        let pool = connect(&database).await.unwrap();
         assert!(ready(&pool).await);
         sqlx::query("UPDATE product_metadata SET schema_revision = schema_revision + 1")
             .execute(&pool)
@@ -346,9 +318,8 @@ mod tests {
     async fn an_existing_database_with_the_wrong_platform_profile_is_rejected() {
         let temporary = tempfile::tempdir().unwrap();
         let database = temporary.path().join("current.sqlite3");
-        let url = format!("sqlite://{}", database.display());
         initialize_current_database(&database).unwrap();
-        let pool = connect(&url).await.unwrap();
+        let pool = connect(&database).await.unwrap();
         sqlx::query("UPDATE _common_platform_metadata SET profile = 'another-platform'")
             .execute(&pool)
             .await
@@ -356,7 +327,7 @@ mod tests {
         assert!(!ready(&pool).await);
         pool.close().await;
 
-        let error = connect(&url).await.unwrap_err();
+        let error = connect(&database).await.unwrap_err();
         assert!(matches!(
             error.downcast_ref::<crate::platform::platform_db::Error>(),
             Some(crate::platform::platform_db::Error::PlatformProfileMismatch { .. })
@@ -444,7 +415,7 @@ mod tests {
         let wal = sqlite_sidecar(&database, "-wal");
         fs::write(&wal, b"orphan-wal-evidence").unwrap();
         let before = fs::read(&wal).unwrap();
-        let error = initialize(&format!("sqlite://{}", database.display())).unwrap_err();
+        let error = initialize(&database).unwrap_err();
         assert!(format!("{error:#}").contains("sidecar"));
         assert!(!database.exists());
         assert_eq!(fs::read(wal).unwrap(), before);
@@ -608,8 +579,7 @@ mod tests {
 
     async fn assert_rejected_without_byte_changes(path: &Path) {
         let before = generation_bytes(path);
-        let url = format!("sqlite://{}", path.display());
-        let error = connect(&url).await.unwrap_err();
+        let error = connect(path).await.unwrap_err();
         assert!(
             format!("{error:#}").contains("database")
                 || format!("{error:#}").contains("product_metadata")

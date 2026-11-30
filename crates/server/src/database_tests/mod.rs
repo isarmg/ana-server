@@ -123,16 +123,11 @@ async fn table_counts(pool: &SqlitePool, tables: &[&str]) -> Vec<i64> {
     counts
 }
 
-fn database_url(path: &Path) -> String {
-    format!("sqlite://{}", path.display())
-}
-
 async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
-    let database_url = database_url(database);
     if !database.exists() {
-        database::initialize(&database_url).expect("explicit test initialization");
+        database::initialize(database).expect("explicit test initialization");
     }
-    let pool = database::connect(&database_url)
+    let pool = database::connect(database)
         .await
         .expect("connect test SQLite");
     let storage = LocalStorage::new(data.to_path_buf())
@@ -140,7 +135,6 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
         .expect("create test storage");
     let config = Config {
         root: database.parent().unwrap().join("root"),
-        database_url,
         data_dir: database.parent().unwrap().to_path_buf(),
         storage_dir: data.to_path_buf(),
         log_level: "info".into(),

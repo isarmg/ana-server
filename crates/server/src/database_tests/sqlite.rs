@@ -1,14 +1,50 @@
 use super::*;
 
 #[tokio::test]
+async fn runtime_opens_and_locks_the_database_below_a_literal_data_directory() {
+    use crate::{runtime_lock::RuntimeLock, runtime_validation};
+    use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt as _};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("root");
+    let data_dir = temporary.path().join("state #?%20");
+    for path in [&root, &root.join("logs"), &root.join("run"), &data_dir] {
+        DirBuilder::new().mode(0o700).create(path).unwrap();
+    }
+    let expected_path = data_dir.join("ana-server.sqlite3");
+    let (state, pool) = test_state(&expected_path, &data_dir.join("media")).await;
+    let mut config = (*state.config).clone();
+    config.root = root;
+    drop(state);
+    pool.close().await;
+
+    let (directory, database_path) = runtime_validation::open_runtime_inputs(&config).unwrap();
+    assert_eq!(database_path, expected_path);
+    let _instance_lock = directory.try_instance_lock().unwrap();
+    let runtime_lock = RuntimeLock::acquire(&database_path, &config.storage_dir).unwrap();
+    assert!(
+        data_dir
+            .join(".ana-server.sqlite3.ana-server.lock")
+            .is_file()
+    );
+    runtime_validation::validate_database(&config, database_path)
+        .await
+        .unwrap();
+    let pool = database::connect_validated_location(&runtime_lock.database_path().unwrap())
+        .await
+        .unwrap();
+    assert!(database::ready(&pool).await);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn production_pool_applies_pragmas_and_persists_after_reopen() {
     let workspace = TestWorkspace::new();
     let database_path = workspace.database();
     assert!(!database_path.exists());
 
-    let database_url = database_url(&database_path);
-    database::initialize(&database_url).expect("explicit production initialization");
-    let pool = database::connect(&database_url)
+    database::initialize(&database_path).expect("explicit production initialization");
+    let pool = database::connect(&database_path)
         .await
         .expect("connect production SQLite pool");
     assert!(database_path.is_file());
@@ -92,7 +128,7 @@ async fn production_pool_applies_pragmas_and_persists_after_reopen() {
             .expect("close fixture SQLite worker");
     }
     closed.await;
-    let reopened = database::connect(&database_url)
+    let reopened = database::connect(&database_path)
         .await
         .expect("reopen production SQLite pool");
     let persisted: i64 =

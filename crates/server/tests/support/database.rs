@@ -44,11 +44,7 @@ pub async fn initialize_empty(pool: &SqlitePool) -> anyhow::Result<()> {
     tx.commit().await?;
     Ok(())
 }
-pub async fn open_or_initialize(url: &str) -> anyhow::Result<SqlitePool> {
-    let path = Path::new(
-        url.strip_prefix("sqlite://")
-            .ok_or_else(|| anyhow::anyhow!("test fixture URI must be absolute sqlite://"))?,
-    );
+pub async fn open_or_initialize(path: &Path) -> anyhow::Result<SqlitePool> {
     let created = match OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -90,7 +86,7 @@ pub async fn initialize_root(root: &Path) -> anyhow::Result<()> {
         )?;
     }
     let path = state.join(format!("{PRODUCT}.sqlite3"));
-    let pool = open_or_initialize(&format!("sqlite://{}", path.display())).await?;
+    let pool = open_or_initialize(&path).await?;
     let service = ana_server::platform::admin_core::AdministratorService::new(
         ana_server::platform::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
     );
