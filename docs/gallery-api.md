@@ -54,6 +54,8 @@
 
 ## 资源内容与视频
 
+资源摘要始终包含 `content_blake3`，由 64 个小写 ASCII 十六进制字符组成。
+
 `GET /v1/resources/{id}/content` 和 HEAD 返回 ETag（内容 BLAKE3）、Accept-Ranges: bytes。
 
 - 单段显式、开放尾部、后缀 Range 返回 206、Content-Range 和准确 Content-Length。

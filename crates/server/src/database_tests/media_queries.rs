@@ -619,6 +619,18 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
         json!([])
     );
     let all = get_json(&app, "/v1/timeline", "token-gallery").await;
+    let original_summary = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|summary| summary["asset_id"] == asset)
+        .unwrap();
+    let summarized: ana_protocol::ResourceSummary =
+        serde_json::from_value(original_summary["resources"][0].clone()).unwrap();
+    let content_digest = blake3::hash(&bytes).to_hex().to_string();
+    assert_eq!(summarized.content_blake3, content_digest);
+    let manifest = get_json(&app, &summarized.manifest_path, "token-gallery").await;
+    assert_eq!(manifest["content_blake3"], content_digest);
     for summary in all["items"].as_array().unwrap() {
         assert_eq!(
             *summary,
@@ -776,6 +788,7 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
     .await;
     let full_headers = full.headers().clone();
     let etag = full_headers[header::ETAG].clone();
+    assert_eq!(etag.to_str().unwrap(), format!("\"{content_digest}\""));
     assert_eq!(
         to_bytes(full.into_body(), bytes.len() + 1)
             .await
@@ -897,6 +910,7 @@ async fn gallery_filters_snapshot_previews_and_streaming_preserve_account_bounda
     )
     .await;
     let derived_etag = response.headers()[header::ETAG].clone();
+    assert_ne!(derived_etag, etag);
     assert_eq!(
         response.headers()[header::CACHE_CONTROL],
         "private, max-age=0, must-revalidate"

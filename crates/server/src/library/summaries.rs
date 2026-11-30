@@ -58,7 +58,7 @@ pub(super) async fn load_asset_summaries(
                 filename: r.get("filename"),
                 mime_type: r.get("mime_type"),
                 content_size: r.get::<i64, _>("plaintext_size") as u64,
-                content_blake3: Some(r.get("content_blake3")),
+                content_blake3: r.get("content_blake3"),
                 storage_encoding: StorageEncoding::PlainV1,
                 metadata: r.get("metadata"),
                 manifest_path: format!("{API_BASE_PATH}/resources/{id}"),

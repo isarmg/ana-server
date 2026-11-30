@@ -126,12 +126,25 @@ pub struct ResourceSummary {
     pub filename: String,
     pub mime_type: String,
     pub content_size: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content_blake3: Option<String>,
+    #[serde(deserialize_with = "resource_digest")]
+    pub content_blake3: String,
     pub storage_encoding: StorageEncoding,
     pub metadata: Option<serde_json::Value>,
     pub manifest_path: String,
     pub content_path: String,
+}
+
+fn resource_digest<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let digest = String::deserialize(deserializer)?;
+    if digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(digest)
+    } else {
+        Err(serde::de::Error::custom("invalid resource digest"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -316,6 +329,50 @@ mod tests {
         assert!(serde_json::from_str::<EmptyRequest>("{}").is_ok());
         assert!(serde_json::from_str::<EmptyRequest>(r#"{"unknown_field":true}"#).is_err());
         assert!(serde_json::from_str::<EmptyRequest>("").is_err());
+    }
+
+    #[test]
+    fn resource_summary_requires_a_canonical_digest() {
+        let current = serde_json::json!({
+            "resource_id": Uuid::new_v4(),
+            "role": "primary",
+            "filename": "photo.jpg",
+            "mime_type": "image/jpeg",
+            "content_size": 3,
+            "content_blake3": "0123456789abcdef".repeat(4),
+            "storage_encoding": "plain-v1",
+            "metadata": null,
+            "manifest_path": "/v1/resources/fixture",
+            "content_path": "/v1/resources/fixture/content"
+        });
+        let summary: ResourceSummary = serde_json::from_value(current.clone()).unwrap();
+        assert_eq!(serde_json::to_value(summary).unwrap(), current);
+
+        let mut missing = current.clone();
+        missing.as_object_mut().unwrap().remove("content_blake3");
+        assert!(serde_json::from_value::<ResourceSummary>(missing).is_err());
+        for malformed in [serde_json::Value::Null, serde_json::json!(64)] {
+            let mut resource = current.clone();
+            resource["content_blake3"] = malformed;
+            assert!(serde_json::from_value::<ResourceSummary>(resource).is_err());
+        }
+        for invalid in [
+            String::new(),
+            "a".repeat(63),
+            "a".repeat(65),
+            "F".repeat(64),
+            "g".repeat(64),
+            "é".repeat(32),
+        ] {
+            let mut resource = current.clone();
+            resource["content_blake3"] = serde_json::json!(invalid);
+            assert_eq!(
+                serde_json::from_value::<ResourceSummary>(resource)
+                    .unwrap_err()
+                    .to_string(),
+                "invalid resource digest"
+            );
+        }
     }
 
     #[test]
