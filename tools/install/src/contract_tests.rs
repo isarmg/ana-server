@@ -1,4 +1,4 @@
-use crate::contracts::{Rule, validate_rule};
+use crate::contracts::{PathSpec, Rule, resolve, validate_rule};
 use serde_json::{Value, json};
 use std::path::Path;
 fn rule(kind: &str, fields: &[&str], arguments: Value) -> Rule {
@@ -97,6 +97,51 @@ fn installation_material_requires_one_database_with_current_operations() {
         validator
             .is_valid(&json!({"source":"literal","type":"text","value":"server-control-plane"}))
     );
+}
+
+#[test]
+fn installation_paths_use_current_storage_and_sibling_lock_encodings() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../scripts/install-contract.schema.json")).unwrap();
+    let mut path_schema = schema["$defs"]["path"].clone();
+    path_schema["$schema"] = schema["$schema"].clone();
+    path_schema["$defs"] = schema["$defs"].clone();
+    let validator = jsonschema::validator_for(&path_schema).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().join("installed");
+    let state = root.join("state");
+    let external = workspace.path().join("external-media");
+    let defaults = json!({"data_dir":state});
+    let explicit = json!({"data_dir":state,"storage_dir":external});
+    let storage_spec = |encoding, suffix| {
+        json!({"base":"config","value":"/storage_dir","encoding":encoding,"suffix":suffix,
+            "fallback":{"base":"config","value":"/data_dir","encoding":"path","suffix":"media","fallback":null}})
+    };
+    let lock_suffix = ".ana-server.lock";
+    for (encoding, suffix, default_path, external_path) in [
+        ("path", "", state.join("media"), external.clone()),
+        (
+            "sibling-lock",
+            lock_suffix,
+            state.join(".media.ana-server.lock"),
+            external.with_file_name(".external-media.ana-server.lock"),
+        ),
+    ] {
+        let spec = storage_spec(encoding, suffix);
+        assert!(validator.is_valid(&spec));
+        let spec: PathSpec = serde_json::from_value(spec).unwrap();
+        assert_eq!(resolve(&spec, &defaults, &root).unwrap(), default_path);
+        assert_eq!(resolve(&spec, &explicit, &root).unwrap(), external_path);
+    }
+    let legacy_url =
+        json!({"data_dir":state,"storage_dir":format!("sqlite://{}",external.display())});
+    for (encoding, suffix) in [("sqlite-url", ""), ("sqlite-sibling-lock", lock_suffix)] {
+        let spec = storage_spec(encoding, suffix);
+        assert!(!validator.is_valid(&spec));
+        let spec: PathSpec = serde_json::from_value(spec).unwrap();
+        assert!(resolve(&spec, &legacy_url, &root).is_err());
+        assert!(resolve(&spec, &defaults, &root).is_err());
+    }
 }
 
 #[test]

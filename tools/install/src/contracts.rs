@@ -448,6 +448,10 @@ fn resolve_at(
     depth: usize,
 ) -> anyhow::Result<PathBuf> {
     ensure!(depth < 16, "path fallback nesting exceeds limit");
+    ensure!(
+        matches!(spec.encoding.as_str(), "path" | "sibling-lock"),
+        "unknown path encoding"
+    );
     let text = match spec.base.as_str() {
         "root" => Some(spec.value.as_str()),
         "config" => match value.pointer(&spec.value) {
@@ -458,14 +462,6 @@ fn resolve_at(
         _ => anyhow::bail!("unknown path source"),
     };
     let path = if let Some(text) = text {
-        let text = match spec.encoding.as_str() {
-            "path" | "sibling-lock" => text,
-            "sqlite-url" | "sqlite-sibling-lock" => text
-                .strip_prefix("sqlite://")
-                .filter(|text| !text.contains(['?', '#']))
-                .context("database URL must identify a local current file")?,
-            _ => anyhow::bail!("unknown path encoding"),
-        };
         if spec.base == "root" {
             root.join(relative(text)?)
         } else if Path::new(text).is_absolute() {
@@ -483,10 +479,7 @@ fn resolve_at(
             depth + 1,
         )?
     };
-    let path = if matches!(
-        spec.encoding.as_str(),
-        "sibling-lock" | "sqlite-sibling-lock"
-    ) {
+    let path = if spec.encoding == "sibling-lock" {
         ensure!(
             !spec.suffix.is_empty()
                 && !spec.suffix.contains('/')
@@ -522,8 +515,6 @@ fn render_root(value: &mut Value, root: &Path) -> anyhow::Result<()> {
                     .to_str()
                     .context("root path must be UTF-8")?
                     .to_owned()
-            } else if let Some(suffix) = text.strip_prefix("sqlite://$ROOT/") {
-                *text = format!("sqlite://{}", root.join(suffix).display())
             }
         }
         Value::Array(values) => {

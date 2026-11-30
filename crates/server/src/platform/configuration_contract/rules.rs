@@ -331,7 +331,11 @@ fn apply(rule: &Rule, value: &Value, root: &Path) -> Result<()> {
 }
 
 fn resolve(spec: &PathSpec, value: &Value, root: &Path, depth: usize) -> Result<PathBuf> {
-    if depth >= MAX_PATH_DEPTH || spec.value.len() > MAX_TEXT_BYTES || spec.suffix.len() > 4096 {
+    if depth >= MAX_PATH_DEPTH
+        || spec.value.len() > MAX_TEXT_BYTES
+        || spec.suffix.len() > 4096
+        || spec.encoding != "path"
+    {
         return mapping();
     }
     let selected = match spec.base.as_str() {
@@ -344,23 +348,15 @@ fn resolve(spec: &PathSpec, value: &Value, root: &Path, depth: usize) -> Result<
         _ => return mapping(),
     };
     let mut path = if let Some(selected) = selected {
-        let decoded = match spec.encoding.as_str() {
-            "path" => selected,
-            "sqlite-url" => selected
-                .strip_prefix("sqlite://")
-                .filter(|s| !s.contains(['?', '#']))
-                .ok_or(Reason::InvalidValue)?,
-            _ => return mapping(),
-        };
         if spec.base == "root" {
-            if !relative(decoded) {
+            if !relative(selected) {
                 return Err(Reason::InvalidValue);
             }
-            root.join(decoded)
-        } else if Path::new(decoded).is_absolute() {
-            PathBuf::from(decoded)
+            root.join(selected)
+        } else if Path::new(selected).is_absolute() {
+            PathBuf::from(selected)
         } else {
-            root.join(decoded)
+            root.join(selected)
         }
     } else {
         resolve(

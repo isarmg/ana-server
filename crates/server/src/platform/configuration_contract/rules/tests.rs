@@ -54,19 +54,21 @@ fn state_paths_resolve_fallbacks_and_reject_reserved_or_overlapping_namespaces()
     ] {
         assert!(validate(rules.clone(), json!({"data":null,"media":media})).is_err());
     }
-    let sqlite = json!([{"kind":"root-state-paths","fields":[],"arguments":{"paths":[{"base":"config","value":"/database","fallback":null,"suffix":"","encoding":"sqlite-url"}],"protected":crate::platform::server_layout::ROOT_RESERVED_DIRECTORIES}}]);
-    validate(
-        sqlite.clone(),
+    let sqlite = json!([{"kind":"root-state-paths","fields":[],"arguments":{
+        "paths":[{"base":"config","value":"/database","suffix":"","encoding":"sqlite-url",
+            "fallback":{"base":"root","value":"state","fallback":null,"suffix":"","encoding":"path"}}],
+        "protected":crate::platform::server_layout::ROOT_RESERVED_DIRECTORIES
+    }}]);
+    for settings in [
         json!({"database":"sqlite:///srv/data/current.db"}),
-    )
-    .unwrap();
-    assert!(
-        validate(
-            sqlite,
-            json!({"database":"sqlite:///srv/data/current.db?mode=rw"})
-        )
-        .is_err()
-    );
+        json!({"database":null}),
+        json!({}),
+    ] {
+        assert_eq!(
+            validate(sqlite.clone(), settings).unwrap_err().reason,
+            Reason::InvalidMapping
+        );
+    }
 }
 
 #[test]

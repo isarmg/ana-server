@@ -144,9 +144,7 @@
         "encoding": {
           "enum": [
             "path",
-            "sqlite-url",
-            "sibling-lock",
-            "sqlite-sibling-lock"
+            "sibling-lock"
           ]
         }
       }
