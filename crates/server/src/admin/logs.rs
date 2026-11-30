@@ -37,29 +37,14 @@ pub(crate) struct AdminLogs {
 }
 
 fn valid_calendar_date(date: &str) -> bool {
-    let bytes = date.as_bytes();
-    if bytes.len() != 10
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || !bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
-    {
-        return false;
-    }
-    let year = date[..4].parse::<u32>().unwrap_or(0);
-    let month = date[5..7].parse::<u32>().unwrap_or(0);
-    let day = date[8..10].parse::<u32>().unwrap_or(0);
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    year > 0 && (1..=days).contains(&day)
+    // Chrono validates the calendar; the API requires a positive year and fixed-width ASCII.
+    date.len() == 10
+        && !date.starts_with("0000")
+        && date.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+        && date.parse::<chrono::NaiveDate>().is_ok()
 }
 
 // A cursor belongs to a specific date and instance scope. The sequence is the
@@ -138,15 +123,13 @@ pub(crate) async fn logs(
     State(state): State<AppState>,
     ContractQuery(query): ContractQuery<LogsQuery>,
 ) -> Result<Json<AdminLogs>, AppError> {
-    let explicit = query.date.is_some() || query.start_date.is_some() || query.end_date.is_some();
-    if query.cursor.is_some() && !explicit {
-        return Err(AppError::bad_request(
-            "cursor requires an explicit date range",
-        ));
-    }
-    let selected = select_log_range(&query)?;
-    let (date, end_date) = match selected {
+    let (date, end_date) = match select_log_range(&query)? {
         Some((start, end)) => (start.to_owned(), end.to_owned()),
+        None if query.cursor.is_some() => {
+            return Err(AppError::bad_request(
+                "cursor requires an explicit date range",
+            ));
+        }
         None => {
             let today: String = sqlx::query_scalar("SELECT date('now')")
                 .fetch_one(&state.pool)
@@ -275,7 +258,13 @@ mod tests {
 
     #[test]
     fn log_dates_are_strict_gregorian_calendar_dates() {
-        for date in ["2024-02-29", "2026-09-23", "2000-02-29"] {
+        for date in [
+            "0001-01-01",
+            "2000-02-29",
+            "2024-02-29",
+            "2026-09-23",
+            "9999-12-31",
+        ] {
             assert!(valid_calendar_date(date), "{date}");
         }
         for date in [
@@ -288,6 +277,10 @@ mod tests {
             "0000-01-01",
             "2026-01-00",
             "2026-1-01",
+            "2026- 1-01",
+            "2026-01- 1",
+            "+026-01-01",
+            "2026/01/01",
             "2026-01-01Z",
             "２０２６-01-01",
         ] {
