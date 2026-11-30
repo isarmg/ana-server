@@ -260,6 +260,20 @@ try {
       await expect(accountTable.getByRole("link", { name: "验收备份账户" })).toBeVisible();
 
       await openAccountForm(page);
+      const displayName = page.getByLabel("显示名称", { exact: true });
+      const fullName = "𠮷".repeat(32);
+      const paddedName = "\u00a0" + fullName + " ";
+      await displayName.fill(paddedName);
+      assert.deepEqual(await displayName.evaluate(input => [
+        input.validity.valid, new FormData(input.form).get(input.name),
+      ]), [true, paddedName], "32 Unicode characters survive input and form serialization");
+      await displayName.fill(fullName + "𠮷");
+      assert.ok(await displayName.evaluate(input => input.validity.patternMismatch), "33 characters are invalid");
+      await displayName.fill(" \u00a0 ");
+      assert.ok(await displayName.evaluate(input => input.validity.patternMismatch), "trimmed empty display names are invalid");
+      await displayName.fill("");
+      assert.ok(await displayName.evaluate(input => input.validity.valueMissing), "empty fields remain required");
+      await displayName.fill("新账号");
       await page.getByRole("button", { name: "创建账号", exact: true }).click();
       await expect(page.getByRole("alert")).toContainText("create-failure-123");
       await expect(page.locator("body")).not.toContainText("SECRET");

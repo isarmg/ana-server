@@ -3,6 +3,10 @@ import { Failure, useMutation } from "../shared/ui.jsx";
 import { validateEmpty } from "../shared/responses.js";
 import { validateUser } from "./models.js";
 
+// Match the server's trimmed Unicode code-point limit, not HTML's UTF-16 maxlength.
+const displayNameEdge = String.raw`[^\p{White_Space}\p{Cc}]`;
+const displayNamePattern = String.raw`\p{White_Space}*${displayNameEdge}(?:\P{Cc}{0,30}${displayNameEdge})?\p{White_Space}*`;
+
 export function CreateBackupAccount() {
   const mutation = useMutation();
   return <CredentialsForm mutation={mutation} />;
@@ -75,7 +79,14 @@ function CredentialsForm({ user, mutation, blocked = false }) {
         {creating && (
           <label className="xcss-form-field">
             <span>{t("显示名称", "Display name")}</span>
-            <input className="xcss-input" name="display_name" required maxLength={32} readOnly={busy} />
+            <input
+              className="xcss-input"
+              name="display_name"
+              required
+              pattern={displayNamePattern}
+              title={t("1 至 32 个字符，不计首尾空白，不含控制字符", "1 to 32 characters, excluding surrounding whitespace; no control characters")}
+              readOnly={busy}
+            />
           </label>
         )}
         <label className="xcss-form-field">
