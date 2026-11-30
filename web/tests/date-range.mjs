@@ -21,6 +21,21 @@ export function rangeEditor(page, id) {
 }
 export async function checkDateRangeValidation(editor, requests, start, end) {
   const before = requests();
+  const inputs = editor.root.locator("input");
+  const layout = await inputs.evaluateAll(fields => fields.map(input => [
+    input.id.split("-").slice(-2).join("-"), input.size, input.maxLength,
+  ]));
+  assert.deepEqual(layout, [
+    ["start-year", 4, 4], ["start-month", 2, 2], ["start-day", 2, 2],
+    ["end-year", 4, 4], ["end-month", 2, 2], ["end-day", 2, 2],
+  ]);
+
+  await editor.draft("2024-02", "2025-01-01");
+  await inputs.last().press("Tab");
+  await expect(inputs.last()).not.toBeFocused();
+  await expect(editor.root.locator('input[aria-invalid="true"]')).toHaveAttribute("id", /start-day$/);
+  assert.equal(requests(), before, "leaving an incomplete range does not request logs");
+
   await editor.draft("2022-02-30", "2023-02-02");
   await expect(editor.root.locator('input[aria-invalid="true"]')).toHaveCount(1);
   await expect(editor.root.locator('input[aria-invalid="true"]')).toHaveAttribute("id", /start-day$/);
@@ -42,7 +57,9 @@ export async function checkDateRangeValidation(editor, requests, start, end) {
   assert.equal(requests(), before, "invalid dates never request logs");
   await editor.draft(start, end);
   await expect(editor.root.getByRole("alert")).toHaveCount(0);
-  assert.equal(requests(), before, "editing a valid range waits for Enter");
+  await inputs.last().press("Tab");
+  await expect(inputs.last()).not.toBeFocused();
+  assert.equal(requests(), before, "leaving a valid range still waits for Enter");
   await editor.apply();
   await expect.poll(requests).toBeGreaterThan(before);
 }

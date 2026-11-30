@@ -1,7 +1,13 @@
+const dateWidths = { year: 4, month: 2, day: 2 };
+export const dateFields = Object.entries(dateWidths);
+
 export function dateParts(value) {
-  const [year = "", month = "", day = ""] = value.split("-");
-  const unpad = part => /^[0-9]+$/.test(part) ? String(Number(part)) : "";
-  return [year, unpad(month), unpad(day)];
+  const parts = value.split("-");
+  return dateFields.map(([name], index) => {
+    const part = parts[index] ?? "";
+    if (name === "year") return part;
+    return /^[0-9]+$/.test(part) ? String(Number(part)) : "";
+  });
 }
 
 function dateNumber(value, width, maximum) {
@@ -11,8 +17,8 @@ function dateNumber(value, width, maximum) {
 }
 
 export function validateDateParts([yearPart, monthPart, dayPart]) {
-  const year = dateNumber(yearPart, 4, 9999);
-  const month = dateNumber(monthPart, 2, 12);
+  const year = dateNumber(yearPart, dateWidths.year, 9999);
+  const month = dateNumber(monthPart, dateWidths.month, 12);
   let maximumDay = 31;
   if (year !== null && month === 2) {
     const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
@@ -20,10 +26,11 @@ export function validateDateParts([yearPart, monthPart, dayPart]) {
   } else if ([4, 6, 9, 11].includes(month)) {
     maximumDay = 30;
   }
-  const day = dateNumber(dayPart, 2, maximumDay);
-  const invalid = [year === null, month === null, day === null];
+  const day = dateNumber(dayPart, dateWidths.day, maximumDay);
+  const numbers = { year, month, day };
+  const invalid = dateFields.map(([name]) => numbers[name] === null);
   const date = invalid.some(Boolean) ? null
-    : [year, month, day].map((number, index) => String(number).padStart(index === 0 ? 4 : 2, "0")).join("-");
+    : dateFields.map(([name, width]) => String(numbers[name]).padStart(width, "0")).join("-");
   return { date, invalid };
 }
 
