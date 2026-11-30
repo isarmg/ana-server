@@ -74,7 +74,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | MED-A-018 | API Key 原值只在创建响应出现一次，库中存 hash/prefix，可列出和撤销 | `api_access.rs`、`api_keys` | 建议保留 | 高 | 自动化/额外客户端只能保存设备 token；明文保存会泄漏 | 创建、列表不含 token、撤销、last_used |
 | MED-A-019 | `/metrics` 使用与其他身份分离的可选 Bearer `METRICS_TOKEN` | `metrics.rs`、Config | 保障 | 中 | 聚合容量可被公开，或监控被迫保存 Administrator Cookie | 无/错/对 token；空配置语义 |
 | MED-A-020 | 登录按实际账号计数，未知账号共用限额。密码校验使用有界工作池 | `login_admission.rs`、`account_login.rs` | 保障 | 高 | 匿名请求可能耗尽校验资源 | 密码失败、账号隔离、工作池容量 |
-| MED-A-021 | 反向代理或 WireGuard 提供传输加密；管理 Cookie 随显式会话模式选择，忽略 X-Forwarded-Proto | `router`、`development` | 保障 | 高 | 安全部署边界必须由入口与防火墙保证 | Cookie 属性、伪造转发头不影响启动/业务 |
+| MED-A-021 | 服务只监听 HTTP。生产管理登录按浏览器 `Origin` 选择 WireGuard 内直连 HTTP 或反向代理 HTTPS 对应的 Cookie，忽略 `X-Forwarded-Proto` | `startup.rs`、`platform/admin_axum` | 保障 | 高 | 安全部署边界必须由入口与防火墙保证 | 两种来源的 Cookie 属性、同源和 CSRF 校验 |
 | MED-A-022 | 所有 HTTP 错误统一 `ErrorEnvelope`，429 保留 `Retry-After` | `error.rs`、`platform::error` | 保障 | 中 | Web/移动端需要项目专用错误分支，或内部文本泄漏 | 400/401/403/404/409/429/500 exact keys |
 
 ## 4. 上传协议、配额与对象存储

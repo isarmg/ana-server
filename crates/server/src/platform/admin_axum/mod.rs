@@ -167,13 +167,28 @@ where
     let id = request_id(headers)?;
     let mode = policy.into().mode_for(headers, method, product_id);
     let token = session_cookie(headers, product_id, mode, id.as_ref())?;
+    authenticate_token(service, headers, uri, method, mode, &token, id.as_ref()).await
+}
+
+async fn authenticate_token<Store>(
+    service: &AdministratorService<Store>,
+    headers: &HeaderMap,
+    uri: &Uri,
+    method: &Method,
+    mode: AdministratorOriginMode,
+    token: &str,
+    request_id: Option<&RequestId>,
+) -> Result<crate::platform::admin_core::AuthenticatedIdentity, Box<Response>>
+where
+    Store: AdministratorStore + 'static,
+{
     let now = now_micros()?;
     let identity = service
-        .authenticate_session(&token, now)
+        .authenticate_session(token, now)
         .await
-        .map_err(|failure| Box::new(service_error(failure, id.as_ref())))?;
+        .map_err(|failure| Box::new(service_error(failure, request_id)))?;
     if !method.is_safe() {
-        require_same_origin_with_uri(mode, headers, uri, id.as_ref())?;
+        require_same_origin_with_uri(mode, headers, uri, request_id)?;
         let values = header_values(headers, crate::platform::admin_auth::CSRF_HEADER);
         crate::platform::admin_auth::require_csrf_token_matches_hash(&values, &identity.csrf_hash)
             .map_err(|_| {
@@ -181,7 +196,7 @@ where
                     StatusCode::FORBIDDEN,
                     "auth.csrf_rejected",
                     false,
-                    id.as_ref(),
+                    request_id,
                 ))
             })?;
     }
@@ -315,19 +330,6 @@ where
     let mode = state
         .policy
         .mode_for(request.headers(), request.method(), &state.product_id);
-    let identity = match authenticate_request(
-        &state.service,
-        request.headers(),
-        request.uri(),
-        request.method(),
-        &state.product_id,
-        mode,
-    )
-    .await
-    {
-        Ok(identity) => identity,
-        Err(response) => return *response,
-    };
     let token = match session_cookie(
         request.headers(),
         &state.product_id,
@@ -335,6 +337,20 @@ where
         request_id.as_ref(),
     ) {
         Ok(value) => value,
+        Err(response) => return *response,
+    };
+    let identity = match authenticate_token(
+        &state.service,
+        request.headers(),
+        request.uri(),
+        request.method(),
+        mode,
+        &token,
+        request_id.as_ref(),
+    )
+    .await
+    {
+        Ok(identity) => identity,
         Err(response) => return *response,
     };
     let now = match now_micros() {

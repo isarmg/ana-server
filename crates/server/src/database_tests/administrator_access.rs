@@ -325,7 +325,32 @@ async fn production_auth_uses_origin_and_secure_cookie_without_forwarded_proto()
             .unwrap()
     };
     send(&app, restore(http_cookie), StatusCode::UNAUTHORIZED).await;
-    send(&app, restore(secure_cookie), StatusCode::OK).await;
+    let session = json_body(send(&app, restore(secure_cookie), StatusCode::OK).await).await;
+    let csrf = session["csrf_token"].as_str().unwrap();
+    let logout = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/auth/logout")
+        .header(header::HOST, "photos.example.test")
+        .header(header::ORIGIN, "https://photos.example.test")
+        .header("sec-fetch-site", "same-origin")
+        .header("x-request-id", "proxy-logout")
+        .header("x-csrf-token", csrf)
+        .header(header::COOKIE, secure_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let logout = send(&app, logout, StatusCode::NO_CONTENT).await;
+    assert_eq!(
+        logout.headers()[header::SET_COOKIE],
+        "__Host-admin-ana-server-session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
+    );
+    send(&app, restore(secure_cookie), StatusCode::UNAUTHORIZED).await;
+    let audit = sqlx::query_scalar::<_, String>(
+        "SELECT request_id FROM _common_security_audit_events WHERE action='session.revoked'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, ["proxy-logout"]);
     drop(app);
     close_test_state(state, pool).await;
 }
@@ -380,24 +405,48 @@ async fn production_http_administrator_keeps_origin_and_csrf_protection() {
     let login = json_body(login).await;
     let csrf = login["csrf_token"].as_str().unwrap();
 
-    let restore = Request::builder()
-        .uri("/api/v1/auth/session")
-        .header(header::HOST, host)
-        .header(header::COOKIE, &cookie)
-        .body(Body::empty())
-        .unwrap();
-    send(&app, restore, StatusCode::OK).await;
+    let restore = || {
+        Request::builder()
+            .uri("/api/v1/auth/session")
+            .header(header::HOST, host)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    send(&app, restore(), StatusCode::OK).await;
 
     let logout_request = || post("/api/v1/auth/logout").header(header::COOKIE, &cookie);
-    send(
+    let mut missing_cookie = logout_request().body(Body::empty()).unwrap();
+    missing_cookie.headers_mut().remove(header::COOKIE);
+    let incorrect_origin = axum::http::HeaderValue::from_static("http://10.112.0.2:8080");
+    missing_cookie
+        .headers_mut()
+        .insert(header::ORIGIN, incorrect_origin.clone());
+    let mut cross_origin = logout_request().body(Body::empty()).unwrap();
+    cross_origin
+        .headers_mut()
+        .insert(header::ORIGIN, incorrect_origin);
+    let missing_cookie = send(&app, missing_cookie, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(
+        json_body(missing_cookie).await["code"],
+        "auth.session_required"
+    );
+    let cross_origin = send(&app, cross_origin, StatusCode::FORBIDDEN).await;
+    assert_eq!(
+        json_body(cross_origin).await["code"],
+        "auth.origin_rejected"
+    );
+    let missing_csrf = send(
         &app,
         logout_request().body(Body::empty()).unwrap(),
         StatusCode::FORBIDDEN,
     )
     .await;
+    assert_eq!(json_body(missing_csrf).await["code"], "auth.csrf_rejected");
     let logout = send(
         &app,
         logout_request()
+            .header("x-request-id", "http-logout")
             .header("x-csrf-token", csrf)
             .body(Body::empty())
             .unwrap(),
@@ -408,6 +457,14 @@ async fn production_http_administrator_keeps_origin_and_csrf_protection() {
         logout.headers()[header::SET_COOKIE],
         "admin-http-ana-server-session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
     );
+    send(&app, restore(), StatusCode::UNAUTHORIZED).await;
+    let audit = sqlx::query_scalar::<_, String>(
+        "SELECT request_id FROM _common_security_audit_events WHERE action='session.revoked'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, ["http-logout"]);
     drop(app);
     close_test_state(state, pool).await;
 }
