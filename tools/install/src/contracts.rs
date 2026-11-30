@@ -64,9 +64,14 @@ model!(Argon {
 });
 model!(CredentialCase { name:String, username:String, password:String, normalized_username:Option<String>, valid:bool });
 model!(Credentials { policy_revision:u32, username:Username, password:Password, argon2:Argon, administrator_query:String, session_query:String, administrator_id_format:String, identifier_max_bytes:usize, identifier_random_bytes:usize, session_digest_bytes:usize, maximum_session_rows:u64, cases:Vec<CredentialCase> });
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeLockKind {
+    File,
+}
 model!(RuntimeLock {
     path: PathSpec,
-    kind: String
+    kind: RuntimeLockKind
 });
 model!(Resources { state_paths:Vec<PathSpec>, writable_paths:Vec<PathSpec>, readonly_paths:Vec<PathSpec>, shared_paths:Vec<PathSpec>, business_paths:Vec<PathSpec>, config_write_paths:Vec<PathSpec>, private_directories:Vec<PathSpec>, business_directories:Vec<PathSpec>, runtime_locks:Vec<RuntimeLock> });
 model!(Writer { role:String, service:String, configuration_paths:Vec<PathSpec> });
@@ -345,40 +350,12 @@ impl ContextData {
                 .any(|parent| path != parent && path.starts_with(parent))
         });
         let mut private_files = vec![self.database_path()?];
-        private_files.extend(
-            self.contract
-                .resources
-                .runtime_locks
-                .iter()
-                .filter(|lock| lock.kind == "file")
-                .map(|lock| self.path(&lock.path))
-                .collect::<anyhow::Result<Vec<_>>>()?,
-        );
-        let runtime_locks = self
-            .contract
-            .resources
-            .runtime_locks
-            .iter()
-            .map(|lock| -> anyhow::Result<Value> {
-                ensure!(
-                    matches!(lock.kind.as_str(), "file" | "directory"),
-                    "unsupported runtime lock kind"
-                );
-                let path = self.path(&lock.path)?;
-                if lock.kind == "directory" {
-                    ensure!(
-                        self.contract
-                            .resources
-                            .business_paths
-                            .iter()
-                            .chain(&self.contract.resources.shared_paths)
-                            .any(|spec| self.path(spec).is_ok_and(|declared| declared == path)),
-                        "directory lock is not an exact declared business root"
-                    );
-                }
-                Ok(serde_json::json!({"path":path,"kind":lock.kind}))
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut runtime_locks = Vec::with_capacity(self.contract.resources.runtime_locks.len());
+        for lock in &self.contract.resources.runtime_locks {
+            let path = self.path(&lock.path)?;
+            private_files.push(path.clone());
+            runtime_locks.push(serde_json::json!({"path": path, "kind": lock.kind}));
+        }
         private_files.sort();
         private_files.dedup();
         for business in paths(&self.contract.resources.business_paths)? {

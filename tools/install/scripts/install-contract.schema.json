@@ -728,10 +728,7 @@
                 "$ref": "#/$defs/path"
               },
               "kind": {
-                "enum": [
-                  "file",
-                  "directory"
-                ]
+                "const": "file"
               }
             }
           }

@@ -255,12 +255,10 @@ impl Session {
         );
         let mut files = BTreeMap::from([(context.database_path()?, false)]);
         for lock in &context.contract.resources.runtime_locks {
-            if lock.kind == "file" {
-                ensure!(
-                    files.insert(context.path(&lock.path)?, true).is_none(),
-                    "creation lock overlaps data"
-                );
-            }
+            ensure!(
+                files.insert(context.path(&lock.path)?, true).is_none(),
+                "creation lock overlaps data"
+            );
         }
         let directories = context
             .contract

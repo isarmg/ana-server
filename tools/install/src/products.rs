@@ -86,7 +86,6 @@ pub fn precheck_initialize(context: &ContextData) -> anyhow::Result<()> {
         .resources
         .runtime_locks
         .iter()
-        .filter(|lock| lock.kind == "file")
         .map(|lock| context.path(&lock.path))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let private = context

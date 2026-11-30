@@ -1,4 +1,4 @@
-use crate::contracts::{PathSpec, Rule, resolve, validate_rule};
+use crate::contracts::{PathSpec, Rule, RuntimeLock, resolve, validate_rule};
 use serde_json::{Value, json};
 use std::path::Path;
 fn rule(kind: &str, fields: &[&str], arguments: Value) -> Rule {
@@ -97,6 +97,30 @@ fn installation_material_requires_one_database_with_current_operations() {
         validator
             .is_valid(&json!({"source":"literal","type":"text","value":"server-control-plane"}))
     );
+}
+
+#[test]
+fn installation_material_accepts_only_file_runtime_locks() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../scripts/install-contract.schema.json")).unwrap();
+    let mut locks = schema["$defs"]["resources"]["properties"]["runtime_locks"].clone();
+    locks["$schema"] = schema["$schema"].clone();
+    locks["$defs"] = schema["$defs"].clone();
+    let validator = jsonschema::validator_for(&locks).unwrap();
+    let file = json!({
+        "path": {"base":"root","value":"state/.media.ana-server.lock","fallback":null,
+                 "suffix":"","encoding":"path"},
+        "kind": "file"
+    });
+    assert!(validator.is_valid(&json!([file])));
+    let decoded: RuntimeLock = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), file);
+
+    let mut directory = file;
+    directory["kind"] = json!("directory");
+    directory["path"]["value"] = json!("state/media");
+    assert!(!validator.is_valid(&json!([directory])));
+    assert!(serde_json::from_value::<RuntimeLock>(directory).is_err());
 }
 
 #[test]

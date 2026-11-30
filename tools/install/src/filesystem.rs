@@ -1,13 +1,14 @@
 //! Descriptor-bound private writes and explicit inheritance of the tool lock.
 use anyhow::{Context, ensure};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::Write,
     os::{
         fd::{AsFd, FromRawFd},
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[allow(unsafe_code)] // F_DUPFD_CLOEXEC atomically returns a new owned valid FD.
@@ -128,12 +129,10 @@ pub fn new_database(path: &Path) -> anyhow::Result<()> {
 /// Keep all declared current runtime locks held. Inherited descriptors retain
 /// the same open-file description; products never participate in this protocol.
 struct HeldInstance {
-    path: std::path::PathBuf,
+    path: PathBuf,
     file: File,
-    directory: bool,
     uid: u32,
     gid: u32,
-    mode: u32,
 }
 pub struct InstanceLocks {
     held: Vec<HeldInstance>,
@@ -144,31 +143,20 @@ impl InstanceLocks {
     }
     pub fn verify(&self) -> anyhow::Result<()> {
         for held in &self.held {
-            verify_instance(&held.path, &held.file, held.uid, held.gid, held.directory)?;
-            ensure!(
-                held.file.metadata()?.mode() & 0o7777 == held.mode,
-                "held instance permissions changed"
-            );
+            verify_instance(&held.path, &held.file, held.uid, held.gid)?;
         }
         Ok(())
     }
 }
-fn verify_instance(
-    path: &Path,
-    file: &File,
-    uid: u32,
-    gid: u32,
-    directory: bool,
-) -> anyhow::Result<()> {
+fn verify_instance(path: &Path, file: &File, uid: u32, gid: u32) -> anyhow::Result<()> {
     crate::contracts::normalized(path)?;
     let info = file.metadata()?;
     let named = fs::symlink_metadata(path)?;
     ensure!(
-        (if directory {
-            info.is_dir()
-        } else {
-            info.is_file() && info.nlink() == 1 && info.mode() & 0o7777 == 0o600
-        }) && info.uid() == uid
+        info.is_file()
+            && info.nlink() == 1
+            && info.mode() & 0o7777 == 0o600
+            && info.uid() == uid
             && info.gid() == gid
             && info.dev() == named.dev()
             && info.ino() == named.ino()
@@ -189,50 +177,33 @@ pub fn instances(
         .resources
         .runtime_locks
         .iter()
-        .map(|spec| -> anyhow::Result<_> {
-            ensure!(
-                matches!(spec.kind.as_str(), "file" | "directory"),
-                "unknown runtime lock kind"
-            );
-            let path = context.path(&spec.path)?;
-            if spec.kind == "directory" {
-                ensure!(
-                    context
-                        .contract
-                        .resources
-                        .business_paths
-                        .iter()
-                        .chain(&context.contract.resources.shared_paths)
-                        .any(|root| context.path(root).is_ok_and(|root| root == path)),
-                    "directory lock must be an exact declared business root"
-                );
-            }
-            Ok((path, spec.kind == "directory"))
-        })
-        .collect::<anyhow::Result<std::collections::BTreeMap<_, _>>>()?;
+        .map(|spec| context.path(&spec.path))
+        .collect::<anyhow::Result<BTreeSet<_>>>()?;
     ensure!(
         !paths.is_empty() && paths.len() == context.contract.resources.runtime_locks.len(),
         "runtime lock declarations repeat or are missing"
     );
-    let mut inherited = std::collections::BTreeMap::new();
+    let mut inherited_descriptors = BTreeMap::new();
     for argument in arguments {
         let (path, descriptor) = argument
             .rsplit_once('=')
             .context("instance descriptor mapping must be PATH=FD")?;
-        let path = std::path::PathBuf::from(path);
+        let path = PathBuf::from(path);
         crate::contracts::normalized(&path)?;
         ensure!(
-            paths.contains_key(&path)
-                && inherited.insert(path, descriptor.parse::<i32>()?).is_none(),
+            paths.contains(&path)
+                && inherited_descriptors
+                    .insert(path, descriptor.parse::<i32>()?)
+                    .is_none(),
             "instance descriptor names an extra or repeated path"
         );
     }
     ensure!(
-        inherited.is_empty() || inherited.len() == paths.len(),
+        inherited_descriptors.is_empty() || inherited_descriptors.len() == paths.len(),
         "inherited instance descriptors must cover the complete declared set"
     );
     // Inspect every existing identity before creating the first missing lock.
-    for (path, directory) in &paths {
+    for path in &paths {
         if path.try_exists()? {
             let file = OpenOptions::new()
                 .read(true)
@@ -240,89 +211,64 @@ pub fn instances(
                     (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
                 )
                 .open(path)?;
-            let info = file.metadata()?;
-            verify_instance(
-                path,
-                &file,
-                if *directory { info.uid() } else { uid },
-                if *directory { info.gid() } else { gid },
-                *directory,
-            )?;
+            verify_instance(path, &file, uid, gid)?;
         } else {
-            ensure!(
-                initialize && !*directory,
-                "declared instance lock is missing"
-            );
+            ensure!(initialize, "declared instance lock is missing");
         }
     }
-    let mut locks = Vec::new();
-    for (path, directory) in paths {
-        let file = if let Some(descriptor) = inherited.get(&path) {
-            inherited_file(*descriptor)?
-        } else if directory {
+    let mut locks = Vec::with_capacity(paths.len());
+    for path in paths {
+        crate::contracts::normalized(&path)?;
+        let file = if let Some(descriptor) = inherited_descriptors.get(&path) {
+            inherited(*descriptor)?
+        } else if initialize && !path.try_exists()? {
+            let parent = path.parent().context("instance lock parent missing")?;
+            crate::contracts::normalized(parent)?;
+            if !parent.try_exists()? {
+                ensure!(
+                    context
+                        .contract
+                        .resources
+                        .private_directories
+                        .iter()
+                        .any(|spec| context
+                            .path(spec)
+                            .is_ok_and(|private| parent == private || parent.starts_with(private))),
+                    "uncreated external instance lock parent is not a private directory"
+                );
+                private_directory(parent)?;
+            }
+            ensure!(
+                fs::symlink_metadata(parent)?.is_dir(),
+                "instance lock parent is not a physical directory"
+            );
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+                .open(&path)?;
+            crate::creation::record(&path, &file.metadata()?)?;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            rustix::fs::fchown(
+                &file,
+                Some(rustix::process::Uid::from_raw(uid)),
+                Some(rustix::process::Gid::from_raw(gid)),
+            )?;
+            file.sync_all()?;
+            File::open(parent)?.sync_all()?;
+            file
+        } else {
             OpenOptions::new()
                 .read(true)
+                .write(true)
                 .custom_flags(
-                    (rustix::fs::OFlags::NOFOLLOW
-                        | rustix::fs::OFlags::DIRECTORY
-                        | rustix::fs::OFlags::NONBLOCK)
-                        .bits() as i32,
+                    (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
                 )
                 .open(&path)?
-        } else {
-            crate::contracts::normalized(&path)?;
-            if initialize && !path.try_exists()? {
-                let parent = path.parent().context("instance lock parent missing")?;
-                crate::contracts::normalized(parent)?;
-                if !parent.try_exists()? {
-                    ensure!(
-                        context
-                            .contract
-                            .resources
-                            .private_directories
-                            .iter()
-                            .any(|spec| context.path(spec).is_ok_and(
-                                |private| parent == private || parent.starts_with(private)
-                            )),
-                        "uncreated external instance lock parent is not a private directory"
-                    );
-                    private_directory(parent)?;
-                }
-                ensure!(
-                    fs::symlink_metadata(parent)?.is_dir(),
-                    "instance lock parent is not a physical directory"
-                );
-                let file = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-                    .open(&path)?;
-                crate::creation::record(&path, &file.metadata()?)?;
-                file.set_permissions(fs::Permissions::from_mode(0o600))?;
-                rustix::fs::fchown(
-                    &file,
-                    Some(rustix::process::Uid::from_raw(uid)),
-                    Some(rustix::process::Gid::from_raw(gid)),
-                )?;
-                file.sync_all()?;
-                File::open(path.parent().context("lock parent missing")?)?.sync_all()?;
-                file
-            } else {
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .custom_flags(
-                        (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-                    )
-                    .open(&path)?
-            }
         };
-        let info = file.metadata()?;
-        let owner_uid = if directory { info.uid() } else { uid };
-        let owner_gid = if directory { info.gid() } else { gid };
-        verify_instance(&path, &file, owner_uid, owner_gid, directory)?;
+        verify_instance(&path, &file, uid, gid)?;
         rustix::fs::flock(
             file.as_fd(),
             rustix::fs::FlockOperation::NonBlockingLockExclusive,
@@ -330,18 +276,13 @@ pub fn instances(
         locks.push(HeldInstance {
             path,
             file,
-            directory,
-            uid: owner_uid,
-            gid: owner_gid,
-            mode: info.mode() & 0o7777,
+            uid,
+            gid,
         });
     }
     let locks = InstanceLocks { held: locks };
     locks.verify()?;
     Ok(locks)
-}
-fn inherited_file(descriptor: i32) -> anyhow::Result<File> {
-    inherited(descriptor)
 }
 
 pub fn business_directory(path: &Path, uid: u32, gid: u32) -> anyhow::Result<()> {
