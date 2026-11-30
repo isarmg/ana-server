@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, request, safeRequestId } from "../shared/api.js";
 import { record, string, verified, validateEmpty } from "../shared/responses.js";
+import { validUsername } from "./credentials.js";
 
 const AUTH_PATHS = {
   login: "/api/v1/auth/login",
@@ -15,7 +16,7 @@ const ANONYMOUS = { phase: "anonymous" };
 function validateSession(value) {
   return verified(value, record(value) && Object.keys(value).length === 5 &&
     value.authenticated === true && value.role === "admin" && safeRequestId(value.user_id) &&
-    string(value.username) && /^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/.test(value.username) &&
+    validUsername(value.username) &&
     string(value.csrf_token) && /^[a-zA-Z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value.csrf_token));
 }
 

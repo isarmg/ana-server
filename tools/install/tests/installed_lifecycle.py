@@ -409,7 +409,7 @@ def main():
         return inode
 
     installation = ('bash', str(package / 'install.sh'), '--package', str(package), '--root', str(root),
-                    '--config', str(config_path), '--username', 'admin', '--json')
+                    '--config', str(config_path), '--username', 'admin@example.test', '--json')
     install_password = (password + '\n').encode()
     phase('reject-unwritable-existing-media')
     failure = json.loads(run(*installation, input=install_password, expected_exit=1))
@@ -475,7 +475,7 @@ def main():
     login_headers = {'Content-Type': 'application/json'}
 
     def credentials(password):
-        return json.dumps({'username': 'admin', 'password': password}).encode()
+        return json.dumps({'username': 'admin@example.test', 'password': password}).encode()
 
     def login(password):
         status, body = request('/api/v1/auth/login', 'POST', credentials(password), login_headers)
@@ -522,7 +522,7 @@ def main():
     replacement = secrets.token_urlsafe(32)
     SECRETS.append(replacement)
     reset = json.loads(run('bash', str(root / 'maintenance.sh'), '--root', str(root), '--json',
-                           'admin-reset', '--username', 'admin', input=(replacement + '\n').encode()))
+                           'admin-reset', '--username', 'admin@example.test', input=(replacement + '\n').encode()))
     require(reset.get('product') == PRODUCT and reset.get('root') == str(root)
             and reset.get('initialized') is True, 'Packaged password reset failed to verify installed state')
     require(all(property_value('ActiveState', unit) == 'inactive' and property_value('MainPID', unit) == '0'

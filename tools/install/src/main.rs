@@ -50,13 +50,13 @@ struct Cli {
 enum Command {
     #[command(hide = true)]
     ValidateCredentials {
-        #[arg(long, default_value = "admin")]
+        #[arg(long)]
         username: String,
     },
     ConfigValidate,
     #[command(hide = true)]
     Initialize {
-        #[arg(long, default_value = "admin")]
+        #[arg(long)]
         username: String,
     },
     Check,
@@ -183,7 +183,7 @@ async fn execute(cli: Cli) -> anyhow::Result<serde_json::Value> {
             .as_ref()
             .context("initializer credential missing")?;
         credentials::validate_password(&context.contract.credentials, password.expose())?;
-        let username = credentials::normalize(&context.contract.credentials, username)?;
+        let username = credentials::canonical_username(&context.contract.credentials, username)?;
         Some(creation::Session::begin(
             &context,
             cli.operation_id
@@ -226,7 +226,8 @@ async fn execute(cli: Cli) -> anyhow::Result<serde_json::Value> {
         Command::ValidateCredentials { username } => {
             let password = credential.as_ref().context("credential missing")?;
             credentials::validate_password(&context.contract.credentials, password.expose())?;
-            let username = credentials::normalize(&context.contract.credentials, &username)?;
+            let username =
+                credentials::canonical_username(&context.contract.credentials, &username)?;
             Ok(
                 serde_json::json!({"product":cli.product,"username":username,"status":"credentials_valid"}),
             )

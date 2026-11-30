@@ -35,10 +35,10 @@ def exercise(request, session, sensitive, require):
     password = secrets.token_urlsafe(24)
     sensitive.append(password)
     account = api(request, '/api/v1/admin/users', 'POST', {
-        'username': 'lifecycle-user', 'display_name': 'Installed lifecycle account',
+        'username': 'lifecycle.user@example.test', 'display_name': 'Installed lifecycle account',
         'password': password,
     }, session['csrf_token'])
-    require(account['username'] == 'lifecycle-user', 'Account creation differs')
+    require(account['username'] == 'lifecycle.user@example.test', 'Account creation differs')
     login = api(request, '/v1/auth/login', 'POST', {
         'username': account['username'], 'password': password,
         'device_name': 'Lifecycle phone', 'platform': 'test',
@@ -94,6 +94,6 @@ def verify_reset_audit(root, require):
                 'FROM _common_security_audit_events WHERE action IN (?, ?) ORDER BY action LIMIT 3',
                 actions,
             ).fetchall()
-    subject = hashlib.sha256(b'admin').digest()
+    subject = hashlib.sha256(b'admin@example.test').digest()
     require(events == [(action, 'success', subject, None, None) for action in actions],
             'Offline reset did not record both administrator audit events')

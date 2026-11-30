@@ -2,6 +2,7 @@ import { useApp } from "../app/runtime.jsx";
 import { Failure, useMutation } from "../shared/ui.jsx";
 import { validateEmpty } from "../shared/responses.js";
 import { validateUser } from "./models.js";
+import { passwordPattern, usernamePattern } from "../auth/credentials.js";
 
 // Match the server's trimmed Unicode code-point limit, not HTML's UTF-16 maxlength.
 const displayNameEdge = String.raw`[^\p{White_Space}\p{Cc}]`;
@@ -63,16 +64,17 @@ function CredentialsForm({ user, mutation, blocked = false }) {
       )}
       <form className="xcss-content-stack" onSubmit={submit}>
         <label className="xcss-form-field">
-          <span>{t("用户名", "Username")}</span>
+          <span>{t("邮箱", "Email")}</span>
           <input
             className="xcss-input"
             name="username"
             defaultValue={user?.username ?? ""}
             autoComplete="username"
             required
-            minLength={3}
-            maxLength={64}
-            pattern={"[A-Za-z0-9_.\\-]+"}
+            inputMode="email"
+            autoCapitalize="none"
+            pattern={usernamePattern}
+            title={t("小写邮箱，仅限字母、数字、@ 和点", "Lowercase email using letters, digits, @ and dots only")}
             readOnly={busy}
           />
         </label>
@@ -97,15 +99,16 @@ function CredentialsForm({ user, mutation, blocked = false }) {
             name="password"
             autoComplete="new-password"
             required
-            maxLength={1024}
+            pattern={passwordPattern}
+            title={t("12 至 1024 个可见 ASCII 字符，不含空白", "12 to 1024 visible ASCII characters with no whitespace")}
             readOnly={busy}
           />
         </label>
         <Failure
           error={mutation.error}
           message={t(
-            "未能保存账号，请检查用户名和密码后重试。",
-            "Unable to save the account. Check the username and password and try again.",
+            "未能保存账号，请检查邮箱和密码后重试。",
+            "Unable to save the account. Check the email and password and try again.",
           )}
         />
         <button className="xcss-button" type="submit" disabled={busy}>

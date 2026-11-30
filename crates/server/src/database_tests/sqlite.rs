@@ -96,7 +96,7 @@ async fn production_pool_applies_pragmas_and_persists_after_reopen() {
     sqlx::query(
         "INSERT INTO accounts(\
              id, username, display_name, storage_path, quota_bytes, created_at\
-         ) VALUES (?, 'persistent-user', 'Persistent User', 'blobs/persistent', 1, datetime('now'))",
+         ) VALUES (?, 'persistent.user@example.test', 'Persistent User', 'blobs/persistent', 1, datetime('now'))",
     )
     .bind(account_id)
     .execute(&pool)
@@ -134,7 +134,7 @@ async fn production_pool_applies_pragmas_and_persists_after_reopen() {
     let persisted: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE id = ? AND username = ?")
             .bind(account_id)
-            .bind("persistent-user")
+            .bind("persistent.user@example.test")
             .fetch_one(&reopened)
             .await
             .expect("read persistent account");

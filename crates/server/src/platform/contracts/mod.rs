@@ -903,12 +903,12 @@ mod tests {
     #[test]
     fn administrator_debug_does_not_log_password_or_csrf_credentials() {
         let login = AdministratorLoginRequest {
-            username: "admin".into(),
+            username: "admin@example.test".into(),
             password: "DO_NOT_LOG_PASSWORD".into(),
         };
         assert!(!format!("{login:?}").contains("DO_NOT_LOG_PASSWORD"));
         let token = "A".repeat(43);
-        let session = AdministratorSession::new("admin-1", "admin", &token).unwrap();
+        let session = AdministratorSession::new("admin-1", "admin@example.test", &token).unwrap();
         assert!(!format!("{session:?}").contains(&token));
         assert!(format!("{session:?}").contains("[REDACTED]"));
     }
@@ -953,7 +953,7 @@ mod tests {
     fn administrator_session_cannot_serialize_an_invalid_public_value() {
         let mut session = AdministratorSession::new(
             "018f1f4b-7a5d-7b5f-8d31-123456789abc",
-            "admin",
+            "admin@example.test",
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         )
         .unwrap();
@@ -966,10 +966,10 @@ mod tests {
         assert!(serde_json::to_value(&session).is_err());
 
         session.authenticated = true;
-        session.username = "Admin".to_owned();
+        session.username = "Admin@example.test".to_owned();
         assert!(serde_json::to_value(&session).is_err());
 
-        session.username = "admin".to_owned();
+        session.username = "admin@example.test".to_owned();
         session.csrf_token = "noncanonical-token-shape".to_owned();
         assert!(serde_json::to_value(&session).is_err());
     }

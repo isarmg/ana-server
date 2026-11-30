@@ -58,7 +58,7 @@ impl<Store: AdministratorStore + 'static> AdministratorService<Store> {
         context
             .validate()
             .map_err(|_| ManagementError::InvalidInput)?;
-        let username = crate::platform::admin_auth::normalize_administrator_username(username)
+        crate::platform::admin_auth::require_canonical_administrator_username(username)
             .map_err(|_| ManagementError::InvalidInput)?;
         if current_password.len() > 1024 {
             return Err(ManagementError::InvalidInput);
@@ -99,7 +99,7 @@ impl<Store: AdministratorStore + 'static> AdministratorService<Store> {
             .manage_administrator(
                 context,
                 AdministratorMutation::UpdateOwnAccount {
-                    username,
+                    username: username.to_owned(),
                     expected_password_hash: record.password_hash,
                     password_hash,
                 },

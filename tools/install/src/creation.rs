@@ -543,7 +543,7 @@ mod tests {
             config_sha256: "b".repeat(64),
             uid: if administrator_uid == 1 { 2 } else { 1 },
             gid: 0,
-            username: "admin".into(),
+            username: "admin@example.test".into(),
             password_hash: String::new(),
             complete: false,
             objects: Vec::new(),

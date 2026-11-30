@@ -4,11 +4,20 @@ CREATE TABLE accounts (
     display_name TEXT NOT NULL DEFAULT '默认用户',
     storage_path TEXT NOT NULL,
     quota_bytes INTEGER NOT NULL DEFAULT 107374182400,
-    username TEXT NOT NULL
+    username TEXT NOT NULL CHECK (
+        length(username) BETWEEN 3 AND 64
+        AND length(CAST(username AS BLOB)) = length(username)
+        AND username NOT GLOB '*[^a-z0-9.@]*'
+        AND username GLOB '[a-z0-9]*@[a-z0-9]*.[a-z0-9]*'
+        AND username NOT GLOB '*@*@*'
+        AND username NOT GLOB '*..*'
+        AND username NOT GLOB '*.@*'
+        AND substr(username, -1, 1) GLOB '[a-z0-9]'
+    )
 );
 
 CREATE UNIQUE INDEX accounts_storage_path_unique_idx ON accounts(storage_path);
-CREATE UNIQUE INDEX accounts_username_unique_idx ON accounts(lower(username));
+CREATE UNIQUE INDEX accounts_username_unique_idx ON accounts(username);
 
 CREATE TABLE account_credentials (
     account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,

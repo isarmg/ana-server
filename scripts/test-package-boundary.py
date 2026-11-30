@@ -435,7 +435,7 @@ class PackageBoundaryTests(unittest.TestCase):
         manifest = {"identity": {"product": "ana-server"}, "setup": "libexec/setup",
                     "files": [{"path": "libexec/setup", "sha256": "b" * 64}],
                     "schema_identity": schema, "services": [{"name": "ana-server.service"}]}
-        args = SimpleNamespace(root=root, config=None, operation="admin-reset", username="admin",
+        args = SimpleNamespace(root=root, config=None, operation="admin-reset", username="admin@example.test",
                                execute=False, operation_id=None, minimum_age_seconds=None, keep_completed=None)
         report = {"product": "ana-server", "root": str(root), "schema_identity": schema, "initialized": True}
         for actual, valid in [
@@ -476,7 +476,7 @@ class PackageBoundaryTests(unittest.TestCase):
                         self.assertEqual(stdout.getvalue(), "")
                     control.assert_called_once_with(["ana-server.service"], record)
                     setup.assert_called_once()
-                    self.assertEqual(setup.call_args.args[2][-3:], ["admin-reset", "--username", "admin"])
+                    self.assertEqual(setup.call_args.args[2][-3:], ["admin-reset", "--username", "admin@example.test"])
                     process.close.assert_called_once_with(42)
 
     def test_installation_checks_state_once_before_advancing_the_journal(self):
@@ -494,14 +494,14 @@ class PackageBoundaryTests(unittest.TestCase):
                         "schema_identity": schema, "runtime_locks": [{"path": str(data / "lock"), "kind": "file"}],
                         "initialized": False}
             ready = {**expected, "initialized": True}
-            password = b"fixture credential\n"
+            password = b"fixture-credential\n"
 
             def verify(helper):
                 def advance(value):
                     journal["phase"] = value
                     install.save_install_journal(journal_path, journal)
                 install.verify_installation_state(helper, journal, advance, config, expected,
-                                                  username="admin", password=password)
+                                                  username="admin@example.test", password=password)
 
             for starting in ("configuration-validated", "initialize-intent", "initialized",
                              "publish-intent", "published", "units-intent", "units-installed"):
@@ -519,7 +519,7 @@ class PackageBoundaryTests(unittest.TestCase):
                     verify(helper)
                     if starting in ("configuration-validated", "initialize-intent"):
                         helper.assert_called_once_with(["--operation-id", "fixture-operation", "initialize",
-                                                        "--username", "admin"], credential=password)
+                                                        "--username", "admin@example.test"], credential=password)
                         self.assertEqual(json.loads(journal_path.read_bytes())["phase"], "initialized")
                     else:
                         helper.assert_called_once_with(["check"])
@@ -577,7 +577,7 @@ class PackageBoundaryTests(unittest.TestCase):
                 phase = Mock()
                 with self.assertRaises((FileNotFoundError, ValueError)):
                     install.verify_installation_state(initialize, journal, phase, config, report,
-                                                      username="admin", password=b"fixture credential\n")
+                                                      username="admin@example.test", password=b"fixture-credential\n")
                 phase.assert_called_once_with("initialize-intent")
 
     def test_installation_accepts_disjoint_writable_paths_and_freezes_configuration(self):

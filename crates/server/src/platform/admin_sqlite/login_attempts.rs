@@ -253,8 +253,8 @@ mod tests {
             .await?;
         crate::platform::testkit::initialize_administrator_fixture(
             &first,
-            "admin",
-            "correct horse battery",
+            "admin@example.test",
+            "correct-horse-battery",
             1,
         )
         .await;
@@ -276,8 +276,8 @@ mod tests {
         // scope isolation comes from the pinned physical file, not account data.
         crate::platform::testkit::initialize_administrator_fixture(
             &second,
-            "admin",
-            "correct horse battery",
+            "admin@example.test",
+            "correct-horse-battery",
             1,
         )
         .await;

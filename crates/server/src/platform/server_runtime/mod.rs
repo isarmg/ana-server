@@ -977,8 +977,11 @@ mod tests {
     async fn diagnostics_are_absent_for_both_anonymous_and_authenticated_requests() {
         use crate::platform::admin_core::AdministratorService;
         use axum::{body::Body, http::header};
-        let store =
-            crate::platform::testkit::administrator_fixture("admin", "correct horse battery").await;
+        let store = crate::platform::testkit::administrator_fixture(
+            "admin@example.test",
+            "correct-horse-battery",
+        )
+        .await;
         let runtime = ServerRuntime::builder("example")
             .register_health_check("database", health_check(|| async { true }))
             .build()
@@ -1037,7 +1040,7 @@ mod tests {
             .header("sec-fetch-site", "same-origin")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
-                r#"{"username":"admin","password":"correct horse battery"}"#,
+                r#"{"username":"admin@example.test","password":"correct-horse-battery"}"#,
             ))
             .unwrap();
         let response = app.clone().oneshot(login).await.unwrap();

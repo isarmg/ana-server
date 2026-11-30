@@ -22,16 +22,17 @@ export function AdministratorAccount() {
       setFailure({ message });
       field.focus();
     };
-    if (!validUsername(username.value) || username.value.length < 3) {
-      reject(username, t("请输入有效的用户名。", "Enter a valid username."));
+    if (!validUsername(username.value)) {
+      reject(username, t("请输入有效的小写邮箱。", "Enter a valid lowercase email."));
       return;
     }
-    if (!current.value) {
-      reject(current, t("请输入当前密码。", "Enter your current password."));
+    if (!validPassword(current.value)) {
+      reject(current, t("请输入有效的当前密码。", "Enter a valid current password."));
       return;
     }
     if (password.value && !validPassword(password.value)) {
-      reject(password, t("新密码长度不符合要求。", "The new password length is invalid."));
+      reject(password, t("新密码须为 12 至 1024 个可见 ASCII 字符，不能含空白。",
+        "Use 12 to 1024 visible ASCII characters with no whitespace."));
       return;
     }
     if (password.value !== confirmation.value) {
@@ -50,7 +51,7 @@ export function AdministratorAccount() {
       confirmation.value = "";
       const message = {
         "admin.current_password_invalid": t("当前密码不正确。", "The current password is incorrect."),
-        "admin.conflict": t("用户名已被使用。", "The username is already in use."),
+        "admin.conflict": t("邮箱已被使用。", "This email is already in use."),
       }[error.code] ?? defaultMessage;
       setFailure({ error, message });
       (error.code === "admin.conflict" ? username : current).focus();
@@ -64,9 +65,9 @@ export function AdministratorAccount() {
     <h1 className="xcss-visually-hidden">{title}</h1>
     <form className="xcss-content-stack" aria-busy={busy} onSubmit={submit} onInput={() => setFailure(null)} noValidate>
       <label className="xcss-form-field">
-        <span>{t("用户名", "Username")}</span>
-        <input className="xcss-input" name="username" defaultValue={auth.session.username} autoComplete="username"
-          minLength={3} maxLength={64} required readOnly={busy} />
+        <span>{t("邮箱", "Email")}</span>
+        <input className="xcss-input" name="username" defaultValue={auth.session.username} inputMode="email"
+          autoCapitalize="none" autoComplete="username" required readOnly={busy} />
       </label>
       {[
         ["current_password", t("当前密码", "Current password"), "current-password"],
@@ -76,7 +77,7 @@ export function AdministratorAccount() {
         <label className="xcss-form-field" key={name}>
           <span>{label}</span>
           <input className="xcss-input" type="password" name={name} autoComplete={autocomplete}
-            required={name === "current_password"} maxLength={1024} readOnly={busy} />
+            required={name === "current_password"} readOnly={busy} />
         </label>
       ))}
       {failure && <Failure error={failure.error ?? failure} message={failure.message} />}

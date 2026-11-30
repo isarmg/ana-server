@@ -10,7 +10,8 @@ pub async fn seed_administrator<S: AdministratorStore>(
     password: &str,
     now: u64,
 ) -> anyhow::Result<bool> {
-    let username = ana_server::platform::admin_auth::normalize_administrator_username(username)?;
+    ana_server::platform::admin_auth::require_canonical_administrator_username(username)?;
+    let username = username.to_owned();
     let account = AdministratorRecord {
         administrator_id: Identifier::new(ana_server::platform::admin_auth::random_token()?)?,
         username: username.clone(),

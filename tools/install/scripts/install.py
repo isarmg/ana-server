@@ -1130,7 +1130,7 @@ def main():
     parser.add_argument('--package',type=Path,required=True)
     parser.add_argument('--root',type=Path,required=True)
     parser.add_argument('--config',type=Path,required=True)
-    parser.add_argument('--username',default='admin')
+    parser.add_argument('--username', required=True, help='initial administrator lowercase email')
     parser.add_argument('--json',action='store_true',help='Emit the machine-readable installation result')
     args=parser.parse_args()
     args.package=args.package.absolute()

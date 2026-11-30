@@ -63,7 +63,7 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
             json_request(
                 Method::POST,
                 "/v1/auth/login",
-                json!({"username":"commit-account-key-revocation","password":PASSWORD,"device_name":"Phone","platform":"test","device_id":device_id}),
+                json!({"username":"commit.account.key.revocation@example.test","password":PASSWORD,"device_name":"Phone","platform":"test","device_id":device_id}),
                 None,
                 None,
             ),
@@ -121,7 +121,7 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
     )
     .await;
     send(&app, json_request(Method::POST, "/v1/auth/login",
-        json!({"username":"commit-account-key-revocation","password":PASSWORD,"device_name":"Phone","platform":"test","device_id":device_id}), None, None,
+        json!({"username":"commit.account.key.revocation@example.test","password":PASSWORD,"device_name":"Phone","platform":"test","device_id":device_id}), None, None,
     ), StatusCode::CONFLICT).await;
     admin::remove_instance(
         axum::extract::State(state.clone()),
@@ -157,7 +157,7 @@ async fn account_storage_path_cannot_strand_active_uploads_or_committed_media() 
     let changed_path = "blobs/path-changed";
     let update = |path: &str| -> admin::UpdateUserRequest {
         serde_json::from_value(json!({
-            "username":"commit-account-path-guard",
+            "username":"commit.account.path.guard@example.test",
             "display_name":"Path Guard",
             "storage_path":path,
             "quota_bytes":100000000

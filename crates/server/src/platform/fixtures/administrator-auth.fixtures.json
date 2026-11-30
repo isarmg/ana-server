@@ -1,8 +1,8 @@
 {
   "valid": [
     {
-      "username": " Admin ",
-      "password": "correct horse battery staple"
+      "username": "admin@example.test",
+      "password": "correct-horse-battery-staple"
     },
     {
       "username": "A",
@@ -15,14 +15,14 @@
     {
       "authenticated": true,
       "user_id": "018f1f4b-7a5d-7b5f-8d31-123456789abc",
-      "username": "admin.ops",
+      "username": "admin.ops@example.test",
       "role": "admin",
       "csrf_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
     {
       "authenticated": true,
       "user_id": "018f1f4b-7a5d-7b5f-8d31-123456789abd",
-      "username": "admin..ops__primary--1",
+      "username": "admin.ops.primary1@example.test",
       "role": "admin",
       "csrf_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     }
@@ -45,7 +45,7 @@
       "password": "bounded wire candidate"
     },
     {
-      "username": "admin\u007fops",
+      "username": "adminops",
       "password": "bounded wire candidate"
     },
     {
@@ -64,28 +64,28 @@
     {
       "authenticated": true,
       "user_id": "018f1f4b-7a5d-7b5f-8d31-123456789abc",
-      "username": "admin",
+      "username": "admin@example.test",
       "role": "viewer",
       "csrf_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
     {
       "authenticated": true,
       "user_id": "018f1f4b-7a5d-7b5f-8d31-123456789abc",
-      "username": "admin",
+      "username": "admin@example.test",
       "role": "operator",
       "csrf_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
     {
       "authenticated": true,
       "user_id": "has space",
-      "username": "admin",
+      "username": "admin@example.test",
       "role": "admin",
       "csrf_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
     {
       "authenticated": true,
       "user_id": "018f1f4b-7a5d-7b5f-8d31-123456789abc",
-      "username": "admin",
+      "username": "admin@example.test",
       "role": "admin",
       "csrf_token": "bad\ncsrf"
     },
@@ -127,7 +127,7 @@
     {
       "authenticated": true,
       "user_id": "018f1f4b-7a5d-7b5f-8d31-123456789abc",
-      "username": "admin@example.com",
+      "username": "admin@example",
       "role": "admin",
       "csrf_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
@@ -141,14 +141,14 @@
     {
       "authenticated": true,
       "user_id": "018f1f4b-7a5d-7b5f-8d31-123456789abc",
-      "username": "admin",
+      "username": "admin@example.test",
       "role": "admin",
       "csrf_token": "noncanonical-token-shape"
     },
     {
       "authenticated": true,
       "user_id": "018f1f4b-7a5d-7b5f-8d31-123456789abc",
-      "username": "admin",
+      "username": "admin@example.test",
       "role": "admin"
     }
   ]

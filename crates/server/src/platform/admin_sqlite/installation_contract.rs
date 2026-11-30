@@ -108,9 +108,9 @@ mod tests {
         for vector in vectors["username"].as_array().unwrap() {
             let input = vector["input"].as_str().unwrap();
             assert_eq!(
-                admin_auth::normalize_administrator_username(input)
-                    .ok()
-                    .as_deref(),
+                admin_auth::require_canonical_administrator_username(input)
+                    .is_ok()
+                    .then_some(input),
                 vector["canonical"].as_str()
             );
             assert_eq!(

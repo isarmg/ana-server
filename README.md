@@ -1,6 +1,6 @@
 # ana-server
 
-ana-server hosts the Ana photo and video library. Administrators set up backup accounts, and phones sign in with a username and password. Each account has its own library and storage quota and can sign in on multiple devices.
+ana-server hosts the Ana photo and video library. Administrators set up backup accounts, and phones sign in with a lowercase email and password. Each account has its own library and storage quota and can sign in on multiple devices.
 
 The server runs on x86_64 GNU/Linux. Its executable has one runtime entry point:
 
@@ -12,7 +12,7 @@ Configuration is `ROOT/config/config.json`. State defaults to `ROOT/state`; an e
 
 The server listens on HTTP. A reverse proxy can serve HTTPS and forward requests to the HTTP listener. Direct HTTP administration is available on private networks such as WireGuard. See the [configuration guide](docs/configuration.md).
 
-The installer and offline maintenance tools are maintained in this repository under `tools/install`. A new installation creates the database and the first administrator. The runtime then starts from that installation. See the [installation guide](docs/server-release-readme.md).
+The installer and offline maintenance tools are maintained in this repository under `tools/install`. A new installation creates the database and the first administrator using an explicit lowercase email. The current schema cannot open an earlier installation in place. The runtime then starts from that installation. See the [installation guide](docs/server-release-readme.md).
 
 The server manages application authentication, verified instance and file quotas, and bounded resource use. It does not identify client IP addresses or configure any reverse proxy.
 

@@ -4,9 +4,12 @@ CREATE TABLE _common_administrators (
     username TEXT NOT NULL UNIQUE
                   CHECK (
                       length(username) BETWEEN 3 AND 64
-                      AND username = lower(trim(username))
-                      AND username NOT GLOB '*[^a-z0-9._-]*'
-                      AND substr(username, 1, 1) GLOB '[a-z0-9]'
+                      AND length(CAST(username AS BLOB)) = length(username)
+                      AND username NOT GLOB '*[^a-z0-9.@]*'
+                      AND username GLOB '[a-z0-9]*@[a-z0-9]*.[a-z0-9]*'
+                      AND username NOT GLOB '*@*@*'
+                      AND username NOT GLOB '*..*'
+                      AND username NOT GLOB '*.@*'
                       AND substr(username, -1, 1) GLOB '[a-z0-9]'
                   ),
     password_hash TEXT NOT NULL

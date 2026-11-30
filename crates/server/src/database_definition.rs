@@ -2,5 +2,5 @@
 
 pub const APPLICATION: &str = "ana-server";
 pub const SCHEMA_APPLICATION_VERSION: &str = "v1";
-pub const SCHEMA_REVISION: i64 = 1;
-pub const SCHEMA_SHA256: &str = "3c90f3d279def1cc4ca2ad6031cf336ba24e393ea928ea35c98e4924b4ca3903";
+pub const SCHEMA_REVISION: i64 = 2;
+pub const SCHEMA_SHA256: &str = "9a57cc9986209933f7df109d8077907dab5d34e8c9d99e635a07e1f1d8805e89";

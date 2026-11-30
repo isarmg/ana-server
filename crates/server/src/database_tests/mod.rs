@@ -42,9 +42,9 @@ use crate::{
     upload_commit::CommitFailpoint,
 };
 
-const ADMIN_USERNAME: &str = "test-admin";
+const ADMIN_USERNAME: &str = "test.admin@example.test";
 const ADMIN_PASSWORD: &str = "test-admin-password";
-const USERNAME: &str = "media-owner";
+const USERNAME: &str = "media.owner@example.test";
 const PASSWORD: &str = "correct-horse-battery-staple";
 
 struct TestWorkspace {
@@ -274,7 +274,10 @@ async fn seed_account(pool: &SqlitePool, storage_path: &str, suffix: &str) -> (U
         "#,
     )
     .bind(account_id)
-    .bind(format!("commit-account-{suffix}"))
+    .bind(format!(
+        "commit.account.{}@example.test",
+        suffix.replace('-', ".")
+    ))
     .bind(format!("Commit Account {suffix}"))
     .bind(storage_path)
     .execute(pool)

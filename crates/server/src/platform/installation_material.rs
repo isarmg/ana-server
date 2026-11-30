@@ -114,20 +114,22 @@ pub fn common(
     {
         let username = vector["input"].as_str().expect("owned username vector");
         let password = "contract-fixture-password";
-        let normalized = admin_auth::normalize_administrator_username(username).ok();
+        let normalized = admin_auth::require_canonical_administrator_username(username)
+            .is_ok()
+            .then_some(username);
         cases.push(json!({"name":format!("username-{}", cases.len()),"username":username,"password":password,"normalized_username":normalized,"valid":normalized.is_some()}));
     }
     for vector in vectors["password"]
         .as_array()
         .expect("owned vectors are arrays")
     {
-        cases.push(json!({"name":format!("password-{}", cases.len()),"username":"admin","password":vector["input"],"normalized_username":"admin","valid":vector["valid"]}));
+        cases.push(json!({"name":format!("password-{}", cases.len()),"username":"admin@example.test","password":vector["input"],"normalized_username":"admin@example.test","valid":vector["valid"]}));
     }
     let policy = &definition["credential_policy"];
     let credentials = json!({
         "policy_revision": admin_core::POLICY_REVISION,
-        "username": {"normalization":"ascii-trim-lowercase","minimum_bytes":policy["username"]["min_bytes"],"maximum_bytes":policy["username"]["max_bytes"],"pattern":admin_auth::ADMINISTRATOR_USERNAME_PATTERN,"reject_ascii_control":true},
-        "password": {"minimum_bytes":policy["password"]["min_bytes"],"maximum_bytes":policy["password"]["max_bytes"],"reject_ascii_control":true},
+        "username": {"normalization":policy["username"]["candidate_normalization"],"minimum_bytes":policy["username"]["min_bytes"],"maximum_bytes":policy["username"]["max_bytes"],"pattern":admin_auth::ADMINISTRATOR_USERNAME_PATTERN,"reject_ascii_control":true},
+        "password": {"minimum_bytes":policy["password"]["min_bytes"],"maximum_bytes":policy["password"]["max_bytes"],"encoding":policy["password"]["encoding"]},
         "argon2": {"algorithm":policy["password_hash"]["algorithm"],"version":policy["password_hash"]["version"],"memory_kib":policy["password_hash"]["memory_kib"],"iterations":policy["password_hash"]["iterations"],"parallelism":policy["password_hash"]["parallelism"],"output_bytes":policy["password_hash"]["output_bytes"],"salt_bytes":policy["password_hash"]["salt_bytes"]},
         "administrator_query":admin_sqlite::ADMINISTRATORS_QUERY_SQL,
         "session_query":admin_sqlite::ADMIN_SESSIONS_QUERY_SQL,

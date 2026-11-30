@@ -37,7 +37,7 @@ pub async fn initialize(
     uid: u32,
     gid: u32,
 ) -> anyhow::Result<()> {
-    let username = credentials::normalize(&context.contract.credentials, username)?;
+    let username = credentials::canonical_username(&context.contract.credentials, username)?;
     let hash = credentials::hash_password(&context.contract.credentials, password)?;
     precheck_initialize(context)?;
     for path in &context.contract.resources.private_directories {
@@ -68,7 +68,7 @@ pub async fn reset(
     gid: u32,
 ) -> anyhow::Result<()> {
     check(context, uid, gid).await?;
-    let username = credentials::normalize(&context.contract.credentials, username)?;
+    let username = credentials::canonical_username(&context.contract.credentials, username)?;
     let hash = credentials::hash_password(&context.contract.credentials, password)?;
     crate::database::reset(context, &username, &hash).await
 }

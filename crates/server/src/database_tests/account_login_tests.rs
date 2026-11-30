@@ -38,7 +38,7 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     };
 
     let mut accounts = Vec::new();
-    for username in ["Alpha", "Beta"] {
+    for username in ["alpha@example.test", "beta@example.test"] {
         let response = send(
             &app,
             json_request(
@@ -70,13 +70,27 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
 
     send(
         &app,
-        login("alpha", "incorrect password", Value::Null),
+        login("alpha@example.test", "incorrect-password", Value::Null),
         StatusCode::UNAUTHORIZED,
     )
     .await;
+    for alias in [
+        "alpha",
+        "Alpha@example.test",
+        " alpha@example.test",
+        "alpha+tag@example.test",
+        "alpha..tag@example.test",
+    ] {
+        send(
+            &app,
+            login(alias, PASSWORD, Value::Null),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+    }
     let alpha = send(
         &app,
-        login("  ALPHA ", PASSWORD, Value::Null),
+        login("alpha@example.test", PASSWORD, Value::Null),
         StatusCode::OK,
     )
     .await;
@@ -87,7 +101,7 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     let beta = json_body(
         send(
             &app,
-            login("beta", PASSWORD, alpha["device_id"].clone()),
+            login("beta@example.test", PASSWORD, alpha["device_id"].clone()),
             StatusCode::OK,
         )
         .await,
@@ -124,7 +138,7 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     let updated = json_body(
         send(
             &app,
-            login("alpha", PASSWORD, alpha["device_id"].clone()),
+            login("alpha@example.test", PASSWORD, alpha["device_id"].clone()),
             StatusCode::OK,
         )
         .await,
@@ -139,8 +153,15 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     )
     .await;
     let new_alpha_token = updated["bearer_token"].as_str().unwrap();
-    let second_device =
-        json_body(send(&app, login("alpha", PASSWORD, Value::Null), StatusCode::OK).await).await;
+    let second_device = json_body(
+        send(
+            &app,
+            login("alpha@example.test", PASSWORD, Value::Null),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
     assert_ne!(second_device["device_id"], alpha["device_id"]);
     let second_alpha_token = second_device["bearer_token"].as_str().unwrap();
     send(
@@ -188,7 +209,7 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
         json_request(
             Method::PUT,
             format!("/api/v1/admin/users/{alpha_id}/password"),
-            json!({"password":"replacement password"}),
+            json!({"password":"replacement-password"}),
             None,
             browser,
         ),
@@ -203,13 +224,17 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     .await;
     send(
         &app,
-        login("alpha", PASSWORD, alpha["device_id"].clone()),
+        login("alpha@example.test", PASSWORD, alpha["device_id"].clone()),
         StatusCode::UNAUTHORIZED,
     )
     .await;
     send(
         &app,
-        login("alpha", "replacement password", alpha["device_id"].clone()),
+        login(
+            "alpha@example.test",
+            "replacement-password",
+            alpha["device_id"].clone(),
+        ),
         StatusCode::OK,
     )
     .await;

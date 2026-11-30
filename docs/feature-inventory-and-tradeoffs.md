@@ -57,7 +57,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 |---|---|---|---|---|---|---|
 | MED-A-001 | 控制面只有 Administrator，平台表由 安装契约生成器 生成 | `_common_administrators`、Admin Core | 核心 | 高 | 删除认证会公开备份实例与路径 | Session 固定 admin；无产品管理员表 |
 | MED-A-002 | 仅ana-server 安装流程从 stdin 读取初始密码并初始化当前状态；已有身份不会被覆盖 | 安装材料、包内 `setup`、Admin Core | 保障 | 高 | 避免秘密写入配置或环境，避免隐式重置账户 | 空库初始化、已有管理员保持不变 |
-| MED-A-003 | Administrator username 使用 统一的管理员账号规范：登录 candidate 1..64 printable ASCII，经 trim ASCII + lowercase 后必须为 3..64 bytes、首尾字母数字、字符仅 `[a-z0-9._-]` | `normalize_administrator_username`、`require_canonical_administrator_username`、Schema CHECK | 保障 | 中 | 同一身份可用大小写/空白变体绕过限流或唯一约束，跨项目身份语义会漂移 | 大小写/首尾空白正例；`@`、Unicode、内部空白、控制字符、首尾分隔符和超长负例 |
+| MED-A-003 | 管理员与备份账号的 `username` 必须为小写 ASCII 邮箱，不作去空白或大小写归一化；最长 64 字节 | `require_canonical_administrator_username`、Schema CHECK | 保障 | 中 | 用户名别名会破坏登录身份一致性 | 小写邮箱正例；空白、大小写、多 @、空段、超长负例 |
 | MED-A-004 | 管理员密码只接受 当前 Argon2id 策略 | Admin Core、Admin Auth | 保障 | 高 | 产品不能另设 hash 分支 | PHC 参数与口令策略负例 |
 | MED-A-005 | 三个浏览器认证入口精确为 `/api/v1/auth/login`、`/api/v1/auth/session`、`/api/v1/auth/logout` | 管理接口路径常量、`routes/` | 保障 | 中 | 路径漂移破坏共享客户端；别名扩大攻击面 | method/path 矩阵，合同外路径拒绝 |
 | MED-A-006 | 登录 body 精确 username/password，Session 使用平台五字段合同 | Axum 管理适配层、Contracts | 保障 | 中 | 产品不能重解释认证结果 | strict DTO、401/403、ErrorEnvelope |
@@ -150,7 +150,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 
 | ID | 当前功能/特性与真实行为 | 实现/代码锚点 | 分类 | 复杂度 | 删除后的确定后果 | 最低验证/边界 |
 |---|---|---|---|---|---|---|
-| MED-R-001 | ana-server 数据库 Schema identity 为 ana-server v1、revision 1，当前 SHA-256 由 `database_definition.rs` 定义，管理员和平台 DDL 由安装契约生成器组合 | `crates/server/src/database_definition.rs`、`schema/generated/current_schema.sql` | 保障 | 高 | 错库或 DDL drift 必须拒绝 | metadata、现场 fingerprint、当前身份精确校验 |
+| MED-R-001 | ana-server 数据库 Schema identity 为 ana-server v1、revision 2，当前 SHA-256 由 `database_definition.rs` 定义，管理员和平台 DDL 由安装契约生成器组合 | `crates/server/src/database_definition.rs`、`schema/generated/current_schema.sql` | 保障 | 高 | 错库或 DDL drift 必须拒绝 | metadata、现场 fingerprint、当前身份精确校验 |
 | MED-R-003 | ana-server 持完整运行锁后仅复制一次 main/WAL/journal 私有 generation，源未变化确认后在同一快照上完成 schema、integrity、FK、管理员和业务授权检查 | `crates/server/src/database.rs` | 保障 | 高 | 启动验证可能读取跨时刻混合状态或写源库 | WAL、并发变化、symlink、cleanup |
 | MED-R-004 | ana-server open 使用 WAL、foreign keys、busy timeout，离线 setup 做 integrity/FK 校验 | `database.rs`、生成材料和 包内安装辅助程序 | 保障 | 高 | 并发/损坏行为不可预测 | PRAGMA、corruption、FK violation |
 | MED-R-005 | runtime lock 同时绑定数据库与 DATA_DIR，防止两个 ana-server 管同一状态 | `runtime_lock.rs` | 保障 | 高 | 双实例可同时提交、清理和改账户路径 | 同 DB/不同 data、同 data/不同 DB、symlink/hardlink |

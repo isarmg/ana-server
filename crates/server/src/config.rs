@@ -135,8 +135,9 @@ fn bind_address(value: Option<String>) -> Result<SocketAddr> {
 
 #[cfg(test)]
 fn configured_administrator_username(value: String) -> Result<String> {
-    crate::platform::admin_auth::normalize_administrator_username(&value)
-        .map_err(|error| anyhow::anyhow!("ADMIN_USERNAME is invalid: {error}"))
+    crate::platform::admin_auth::require_canonical_administrator_username(&value)
+        .map_err(|error| anyhow::anyhow!("ADMIN_USERNAME is invalid: {error}"))?;
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -158,12 +159,18 @@ mod tests {
     }
 
     #[test]
-    fn administrator_username_is_current_normalized_identity() {
+    fn administrator_username_is_a_canonical_email() {
         assert_eq!(
-            configured_administrator_username(" Admin.Ops ".to_owned()).unwrap(),
-            "admin.ops"
+            configured_administrator_username("admin.ops@example.test".to_owned()).unwrap(),
+            "admin.ops@example.test"
         );
-        for invalid in ["ad", "admin@example.test", "-admin", "admin-", "管理员"] {
+        for invalid in [
+            "admin",
+            "Admin@example.test",
+            " admin@example.test",
+            "a@b",
+            "管理员@example.test",
+        ] {
             assert!(configured_administrator_username(invalid.to_owned()).is_err());
         }
     }

@@ -178,10 +178,9 @@ async fn check_administrator(
         "expected one administrator"
     );
     let username: String = row.try_get("username")?;
+    credentials::canonical_username(policy, &username)?;
     ensure!(
-        credentials::normalize(policy, &username)? == username
-            && row.try_get::<i64, _>("active")? == 1
-            && row.try_get::<i64, _>("session_version")? > 0,
+        row.try_get::<i64, _>("active")? == 1 && row.try_get::<i64, _>("session_version")? > 0,
         "administrator fields violate current policy"
     );
     let id: String = row.try_get("administrator_id")?;
@@ -425,7 +424,7 @@ mod tests {
         let fingerprint = "a".repeat(64);
         let schema = SchemaIdentity::new("ana-server", "v1", 1, &fingerprint).unwrap();
         let values = Parameters {
-            username: "admin".into(),
+            username: "admin@example.test".into(),
             password_hash: "fixture-hash".into(),
             administrator_id: "fixture-admin".into(),
             event_id: "fixture-event".into(),
@@ -444,7 +443,7 @@ mod tests {
         };
 
         for (source, expected) in [
-            ("username", "admin"),
+            ("username", "admin@example.test"),
             ("password_hash", "fixture-hash"),
             ("administrator_id", "fixture-admin"),
             ("event_id", "fixture-event"),
@@ -465,7 +464,7 @@ mod tests {
         }
         assert_eq!(
             bind("username_sha256", "blob", Value::Null).unwrap(),
-            Bound::Blob(Sha256::digest(b"admin").to_vec())
+            Bound::Blob(Sha256::digest(b"admin@example.test").to_vec())
         );
         assert!(bind("username_sha256", "text", Value::Null).is_err());
         assert_eq!(

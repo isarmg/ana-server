@@ -37,7 +37,7 @@ pub async fn initialize_empty(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::query(ana_server::platform::schema_identity::PRODUCT_METADATA_INSERT_SQL)
         .bind(PRODUCT)
         .bind("v1")
-        .bind(1i64)
+        .bind(2i64)
         .bind(fingerprint)
         .execute(&mut *tx)
         .await?;
@@ -90,8 +90,13 @@ pub async fn initialize_root(root: &Path) -> anyhow::Result<()> {
     let service = ana_server::platform::admin_core::AdministratorService::new(
         ana_server::platform::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
     );
-    administrator::seed_administrator(&service, "fixture-admin", "fixture-password-2026", 1)
-        .await?;
+    administrator::seed_administrator(
+        &service,
+        "fixture.admin@example.test",
+        "fixture-password-2026",
+        1,
+    )
+    .await?;
     ana_server::platform::sqlite::checkpoint(&pool).await?;
     pool.close().await;
     Ok(())

@@ -17,7 +17,7 @@ function LoginForm() {
     if (!username.value || !password.value) {
       const missing = username.value ? password : username;
       setFailure({ message: missing === username
-        ? t("请输入用户名。", "Enter your username.") : t("请输入密码。", "Enter your password.") });
+        ? t("请输入邮箱。", "Enter your email.") : t("请输入密码。", "Enter your password.") });
       missing.focus();
       return;
     }
@@ -27,7 +27,7 @@ function LoginForm() {
       if (!validUsername(username.value) || !validPassword(password.value)) throw new Error("invalid_credentials");
       await login({ username: username.value, password: password.value });
     } catch (error) {
-      setFailure({ error, message: t("登录失败，请检查用户名和密码后重试。",
+      setFailure({ error, message: t("登录失败，请检查邮箱和密码后重试。",
         "Sign in failed. Check your credentials and try again.") });
       password.value = "";
       password.focus();
@@ -38,12 +38,13 @@ function LoginForm() {
 
   return <form onSubmit={submit} onInput={() => setFailure(null)} aria-busy={busy} noValidate>
     <h1>{t("管理员登录", "Administrator sign in")}</h1>
-    <label className="xcss-form-field"><span>{t("用户名", "Username")}</span>
-      <input className="xcss-input" name="username" autoComplete="username" maxLength={64} required readOnly={busy} />
+    <label className="xcss-form-field"><span>{t("邮箱", "Email")}</span>
+      <input className="xcss-input" name="username" inputMode="email" autoCapitalize="none"
+        autoComplete="username" required readOnly={busy} />
     </label>
     <label className="xcss-form-field"><span>{t("密码", "Password")}</span>
       <input className="xcss-input" name="password" type="password" autoComplete="current-password"
-        maxLength={1024} required readOnly={busy} />
+        required readOnly={busy} />
     </label>
     {failure && <Failure error={failure.error ?? failure} message={failure.message} />}
     <button type="submit" className="xcss-button" disabled={busy}>{busy ? t("正在登录…", "Signing in…") : t("登录", "Sign in")}</button>

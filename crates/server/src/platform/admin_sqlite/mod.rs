@@ -493,9 +493,9 @@ mod tests {
             .create_administrator(
                 AdministratorRecord {
                     administrator_id: administrator_id.clone(),
-                    username: "admin".into(),
+                    username: "admin@example.test".into(),
                     password_hash: crate::platform::admin_auth::hash_password(
-                        "correct horse battery",
+                        "correct-horse-battery",
                     )?,
                     active: true,
                     session_version: 1,

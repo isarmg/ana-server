@@ -17,7 +17,7 @@ use std::{
 use thiserror::Error;
 use tokio::sync::Semaphore;
 
-pub const POLICY_REVISION: u32 = 1;
+pub const POLICY_REVISION: u32 = 2;
 pub const SESSION_IDLE_MICROS: u64 = 30 * 60 * 1_000_000;
 pub const SESSION_ABSOLUTE_MICROS: u64 = 12 * 60 * 60 * 1_000_000;
 pub const SESSIONS_PER_ADMINISTRATOR: usize = 32;
@@ -456,15 +456,14 @@ where
                     retry_after_seconds,
                 },
             })?;
-        let normalized =
-            crate::platform::admin_auth::normalize_administrator_username(username_candidate).ok();
-        let administrator = match normalized.as_deref() {
-            Some(username) => self
-                .store
-                .administrator_by_username(username)
+        let administrator = if require_canonical_administrator_username(username_candidate).is_ok()
+        {
+            self.store
+                .administrator_by_username(username_candidate)
                 .await
-                .map_err(ServiceError::Store)?,
-            None => None,
+                .map_err(ServiceError::Store)?
+        } else {
+            None
         };
         let encoded = administrator
             .as_ref()
@@ -848,7 +847,7 @@ mod tests {
     fn debug_never_exposes_password_hashes_or_session_secrets() {
         let record = AdministratorRecord {
             administrator_id: Identifier::new("admin-1").unwrap(),
-            username: "admin".into(),
+            username: "admin@example.test".into(),
             password_hash: "DO_NOT_LOG_PASSWORD_HASH".into(),
             active: true,
             session_version: 1,
@@ -861,7 +860,9 @@ mod tests {
         let token = format!("{}E", "B".repeat(42));
         let authenticated = AuthenticatedSession {
             administrator: crate::platform::contracts::AdministratorSession::new(
-                "admin-1", "admin", &csrf,
+                "admin-1",
+                "admin@example.test",
+                &csrf,
             )
             .unwrap(),
             session_token: token.clone(),
@@ -902,10 +903,18 @@ mod tests {
     #[tokio::test]
     async fn independent_installations_share_cpu_budget_but_not_attempt_counts() {
         let first = AdministratorService::new(
-            crate::platform::testkit::administrator_fixture("admin", "correct horse battery").await,
+            crate::platform::testkit::administrator_fixture(
+                "admin@example.test",
+                "correct-horse-battery",
+            )
+            .await,
         );
         let second = AdministratorService::new(
-            crate::platform::testkit::administrator_fixture("admin", "correct horse battery").await,
+            crate::platform::testkit::administrator_fixture(
+                "admin@example.test",
+                "correct-horse-battery",
+            )
+            .await,
         );
         assert!(Arc::ptr_eq(&first.argon2_slots, &second.argon2_slots));
         let first_state = first.store().authentication_state().await.unwrap();

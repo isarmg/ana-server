@@ -18,17 +18,8 @@ fn bearer_token() -> Result<String, AppError> {
 }
 
 pub(crate) fn validate_username(username: &str) -> Result<(), AppError> {
-    if (3..=64).contains(&username.len())
-        && username
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    {
-        Ok(())
-    } else {
-        Err(AppError::bad_request(
-            "username must contain 3 to 64 letters, digits, dots, dashes or underscores",
-        ))
-    }
+    admin_auth::require_canonical_administrator_username(username)
+        .map_err(|error| AppError::bad_request(error.to_string()))
 }
 
 pub(crate) async fn hash_password(state: &AppState, password: String) -> Result<String, AppError> {
@@ -54,18 +45,16 @@ pub(crate) async fn login(
         platform,
         device_id,
     } = request;
-    let username = username.trim();
     let device_name = device_name.trim();
     let platform = platform.trim();
-    validate_username(username).map_err(|_| AppError::unauthorized())?;
+    validate_username(&username).map_err(|_| AppError::unauthorized())?;
     if !valid_device_text(device_name, 64) || !valid_device_text(platform, 32) {
         return Err(AppError::bad_request("invalid device_name or platform"));
     }
-    let username = username.to_ascii_lowercase();
     let permit = state.login_admission.acquire_password_work()?;
     let account: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT a.id,c.password_hash FROM accounts a JOIN account_credentials c ON c.account_id=a.id \
-         WHERE lower(a.username)=?",
+         WHERE a.username=?",
     )
     .bind(&username)
     .fetch_optional(&state.pool)
@@ -89,7 +78,7 @@ pub(crate) async fn login(
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let credentials_unchanged: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM accounts a JOIN account_credentials c ON c.account_id=a.id \
-         WHERE a.id=? AND lower(a.username)=? AND c.password_hash=?)",
+         WHERE a.id=? AND a.username=? AND c.password_hash=?)",
     )
     .bind(account_id)
     .bind(username)

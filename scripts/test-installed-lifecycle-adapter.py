@@ -17,7 +17,7 @@ def require(condition, message):
 
 class AdapterContract(unittest.TestCase):
     def test_business_and_persisted_session_contract(self):
-        account = {'id': 'id-1', 'username': 'lifecycle-user'}
+        account = {'id': 'id-1', 'username': 'lifecycle.user@example.test'}
         overview = {'users': [account]}
         password = None
         event = {'sequence': 1, 'action': 'account.create', 'entity_id': 'id-1', 'occurred_at': '2026-10-14T00:00:00Z'}

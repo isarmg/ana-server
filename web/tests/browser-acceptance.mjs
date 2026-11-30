@@ -7,7 +7,7 @@ import { chromium, firefox, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { previewAdmin } from "./preview.mjs";
 
-const session = { authenticated: true, user_id: "A".repeat(43), username: "admin", role: "admin", csrf_token: "A".repeat(43) };
+const session = { authenticated: true, user_id: "A".repeat(43), username: "admin@example.test", role: "admin", csrf_token: "A".repeat(43) };
 async function assertLogControlsLayout(page) {
   const viewport = page.viewportSize();
   for (const width of [1838, 360]) {
@@ -60,15 +60,15 @@ function instance(overrides = {}) {
   return { id: instanceId, name: "验收手机", platform: "android", status: "active", online: false, created_at: time, last_seen_at: "", ...overrides };
 }
 function backupUser(overrides = {}) {
-  return { id: userId, username: "backup", display_name: "验收备份账户", storage_path: "blobs/acceptance", quota_bytes: 123456789,
+  return { id: userId, username: "backup@example.test", display_name: "验收备份账户", storage_path: "blobs/acceptance", quota_bytes: 123456789,
     used_bytes: 1024, pending_bytes: 512, device_count: 1, resource_count: 3, created_at: time, last_seen_at: time,
     instances: [instance()], ...overrides };
 }
 async function openAccountForm(page) {
   await page.getByRole("button", { name: "新建账号", exact: true }).click();
-  await page.getByLabel("用户名", { exact: true }).fill("new-backup");
+  await page.getByLabel("邮箱", { exact: true }).fill("new.backup@example.test");
   await page.getByLabel("显示名称", { exact: true }).fill("新账号");
-  await page.getByLabel("密码（至少 12 字节）", { exact: true }).fill("a sample backup password");
+  await page.getByLabel("密码（至少 12 字节）", { exact: true }).fill("a-sample-backup-password");
 }
 
 const server = await previewAdmin();
@@ -185,7 +185,7 @@ try {
         }
         if (path === "/api/v1/admin/users" && method === "POST") {
           const input = request.postDataJSON();
-          assert.deepEqual(input, { username: "new-backup", display_name: "新账号", password: "a sample backup password" });
+          assert.deepEqual(input, { username: "new.backup@example.test", display_name: "新账号", password: "a-sample-backup-password" });
           if (failCreate) { failCreate = false; return route.fulfill({ status: 500, json: { code: "platform.internal", message: "SECRET", retryable: false, request_id: "create-failure-123" } }); }
           const created = backupUser({ id: "018f1f4b-7a5d-7b5f-8d31-123456789abe", username: input.username, display_name: input.display_name,
             storage_path: "blobs/automatic", quota_bytes: 107374182400, instances: [], used_bytes: 0, pending_bytes: 0, device_count: 0, resource_count: 0 });
@@ -193,7 +193,7 @@ try {
           return route.fulfill({ status: 201, json: created });
         }
         if (path === "/api/v1/admin/users/018f1f4b-7a5d-7b5f-8d31-123456789abe/password" && method === "PUT") {
-          assert.deepEqual(request.postDataJSON(), { username: "new-backup", password: "a replacement password" });
+          assert.deepEqual(request.postDataJSON(), { username: "new.backup@example.test", password: "a-replacement-password" });
           return route.fulfill({ status: 204 });
         }
         const revokeMatch = path.match(/^\/api\/v1\/admin\/instances\/([^/]+)\/revoke$/);
@@ -279,14 +279,14 @@ try {
       await expect(page.locator("body")).not.toContainText("SECRET");
       await page.getByRole("button", { name: "创建账号", exact: true }).click();
       await expect(page.getByRole("heading", { name: "重设账号密码", exact: true })).toBeVisible();
-      await page.getByLabel("密码（至少 12 字节）", { exact: true }).fill("a replacement password");
+      await page.getByLabel("密码（至少 12 字节）", { exact: true }).fill("a-replacement-password");
       await page.getByRole("button", { name: "保存密码", exact: true }).click();
       await expect(page.getByLabel("密码（至少 12 字节）", { exact: true })).toHaveValue("");
       assert.ok(mutations.some(item => item.path.endsWith("/password")));
       const passwordSaved = page.getByRole("status").filter({ hasText: "密码已保存" });
       await expect(passwordSaved.getByRole("button", { name: "关闭通知", exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "关闭通知", exact: true })).toHaveCount(0, { timeout: 7_000 });
-      const createdAccount = users.find(user => user.username === "new-backup");
+      const createdAccount = users.find(user => user.username === "new.backup@example.test");
       createdAccount.instances = [instance({ id: "018f1f4b-7a5d-7b5f-8d31-000000000001", name: "新设备", status: "active" })];
       createdAccount.device_count = 1;
       await page.getByRole("button", { name: "账号列表", exact: true }).click();
@@ -489,7 +489,7 @@ try {
       // More than two pages with identical names must retain stable UUID order.
       users = Array.from({length:125}, (_,index)=>backupUser({
         id:`018f1f4b-7a5d-7b5f-8d31-${String(index+100000000000).padStart(12,"0")}`,
-        username:`bulk-${index}`,display_name:"同名账号",used_bytes:1,pending_bytes:0,quota_bytes:1073741824,
+        username:`bulk.${index}@example.test`,display_name:"同名账号",used_bytes:1,pending_bytes:0,quota_bytes:1073741824,
         instances:[instance({id:`018f1f4b-7a5d-7b5f-8d31-${String(index+200000000000).padStart(12,"0")}`,name:"同名设备",status:"active",online:index%2===0})],
       }));
       // Reload with a distinct set of accounts to exercise pagination.

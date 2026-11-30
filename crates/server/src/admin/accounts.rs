@@ -247,7 +247,7 @@ pub(crate) async fn create_user(
     ContractJson(request): ContractJson<CreateUserRequest>,
 ) -> Result<(StatusCode, Json<AdminUser>), AppError> {
     let id = Uuid::new_v4();
-    let username = request.username.trim();
+    let username = request.username.as_str();
     let display_name = request.display_name.trim();
     let storage_path = format!("blobs/{id}");
     account_login::validate_username(username)?;
@@ -275,7 +275,7 @@ pub(crate) async fn set_user_password(
     ContractPath(id): ContractPath<Uuid>,
     ContractJson(request): ContractJson<SetUserPasswordRequest>,
 ) -> Result<StatusCode, AppError> {
-    let username = request.username.as_deref().map(str::trim);
+    let username = request.username.as_deref();
     if let Some(username) = username {
         account_login::validate_username(username)?;
     }
@@ -325,7 +325,7 @@ pub(crate) async fn update_user(
     ContractPath(id): ContractPath<Uuid>,
     ContractJson(request): ContractJson<UpdateUserRequest>,
 ) -> Result<Json<AdminUser>, AppError> {
-    let username = request.username.trim();
+    let username = request.username.as_str();
     let display_name = request.display_name.trim();
     let storage_path = request.storage_path.trim();
     account_login::validate_username(username)?;
@@ -468,13 +468,12 @@ async fn ensure_unique_username(
     username: &str,
     except_id: Option<Uuid>,
 ) -> Result<(), AppError> {
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM accounts WHERE lower(username)=lower(?1) AND (?2 IS NULL OR id<>?2)",
-    )
-    .bind(username)
-    .bind(except_id)
-    .fetch_optional(connection)
-    .await?;
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE username=?1 AND (?2 IS NULL OR id<>?2)")
+            .bind(username)
+            .bind(except_id)
+            .fetch_optional(connection)
+            .await?;
     if existing.is_some() {
         return Err(AppError::conflict("username is already in use"));
     }

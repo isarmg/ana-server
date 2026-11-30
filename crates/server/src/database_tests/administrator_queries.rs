@@ -33,7 +33,7 @@ async fn administrator_logs_page_every_event_on_the_selected_utc_day() {
         json_request(
             Method::POST,
             "/api/v1/admin/users",
-            json!({"username":"log-fixture","password":PASSWORD,"display_name":"Log fixture"}),
+            json!({"username":"log.fixture@example.test","password":PASSWORD,"display_name":"Log fixture"}),
             None,
             Some((&cookie, &csrf)),
         ),
@@ -41,7 +41,7 @@ async fn administrator_logs_page_every_event_on_the_selected_utc_day() {
     )
     .await;
     send(&app, json_request(Method::POST, "/v1/auth/login",
-        json!({"username":"log-fixture","password":PASSWORD,"device_name":"Fixture Phone","platform":"test"}), None, None,
+        json!({"username":"log.fixture@example.test","password":PASSWORD,"device_name":"Fixture Phone","platform":"test"}), None, None,
     ), StatusCode::OK).await;
     let account_id: Uuid = sqlx::query_scalar("SELECT id FROM accounts LIMIT 1")
         .fetch_one(&pool)
@@ -634,7 +634,7 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
             json_request(
                 Method::POST,
                 "/api/v1/admin/users",
-                json!({"username":"new-same","password":PASSWORD,"display_name":"same"}),
+                json!({"username":"new.same@example.test","password":PASSWORD,"display_name":"same"}),
                 None,
                 Some((&cookie, &csrf)),
             ),

@@ -18,6 +18,6 @@ ana-server 接收 ana 手机客户端的照片和视频，并提供浏览器管�
 - [账号设置](account-settings.md)、[公共支撑](common-support.md)、[安全审查](unsafe-audit.md)。
 - [当前 1.0.5 发行说明](releases/1.0.5.md)
 
-新安装的数据库身份为 `ana-server/v1`，结构修订为 1。
+新安装的数据库身份为 `ana-server/v1`，结构修订为 2。旧库不能原地使用，见[切换说明](server-release-readme.md#从结构修订-1-切换)。
 
 - [管理后台维护说明](admin-web.md)涵盖 React 构建、浏览器验收和 Axum 内嵌资源。

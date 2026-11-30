@@ -42,7 +42,7 @@ export async function checkAdminOrigin(browser, previewUrl, session, secure) {
           assert.equal(headers.origin, origin);
           assert.equal(authenticated, false);
           assert.deepEqual(request.postDataJSON(), {
-            username: session.username, password: "browser fixture password",
+            username: session.username, password: "browser-fixture-password",
           });
           return route.fulfill({ json: session, headers: setCookie(cookie) });
         case "GET /api/v1/admin/overview":
@@ -68,8 +68,8 @@ export async function checkAdminOrigin(browser, previewUrl, session, secure) {
     const statistics = page.getByRole("table", { name: "Account statistics" });
     await expect(signIn).toBeVisible();
     assert.equal(await page.evaluate(() => window.isSecureContext), secure);
-    await page.getByLabel("Username", { exact: true }).fill(session.username);
-    await page.getByLabel("Password", { exact: true }).fill("browser fixture password");
+    await page.getByLabel("Email", { exact: true }).fill(session.username);
+    await page.getByLabel("Password", { exact: true }).fill("browser-fixture-password");
     await signIn.click();
     await expect(statistics).toBeVisible();
     const cookies = await context.cookies(origin);

@@ -6,8 +6,8 @@
 
 浏览器认证合同只有三条：`POST /api/v1/auth/login`、`GET /api/v1/auth/session`、
 `POST /api/v1/auth/logout`。登录 body 精确为 `{username,password}`；登录和 session 成功体精确为
-`{authenticated:true,user_id,username,role:"admin",csrf_token}`。备份账号与管理后台属于独立身份域。手机客户端使用备份账号，浏览器管理端使用管理员账号。
-用户管理等业务位于 `/api/v1/admin/*`，移动端仍只使用 `/v1/*`。管理员 username 规范化、严格
+`{authenticated:true,user_id,username,role:"admin",csrf_token}`。备份账号与管理后台属于独立身份域。手机客户端使用备份账号，浏览器管理端使用管理员账号。两个身份域均使用小写邮件地址作为 `username`，不接受大小写或空白别名；详见[凭据规则](account-settings.md)。
+用户管理等业务位于 `/api/v1/admin/*`，移动端仍只使用 `/v1/*`。邮箱精确匹配、严格
 当前 Argon2id、登录准入、Session/CSRF 生命周期、Cookie 和安全审计均由服务端平台的
 Admin Core、SQLite Store、Axum Adapter 拥有。空闲 30 分钟、绝对 12 小时、每管理员 32 个/全局 1024 个
 Session 是固定平台策略，不提供产品级 TTL 配置。管理员登录按实际数据库每 60 秒最多 60 次尝试；所有已接收尝试计入，成功不清空计数，达到上限返回 429 且不会延长窗口。请求体和密码计算仍受全局资源预算约束，不按 IP、任意账号或会话创建计数桶。
@@ -41,7 +41,7 @@ Session 是固定平台策略，不提供产品级 TTL 配置。管理员登录�
 
 服务端软件版本是 `1.0.5`，数据库合同使用 `v1`。`product_metadata` 必须精确为
 `application=ana-server`、`application_version=v1`、
-`schema_revision=1`。移动队列对应
+`schema_revision=2`。旧结构的处理见[安装与切换说明](server-release-readme.md)。移动队列对应
 `ana` 1.0.0、schema revision 1 与 SHA-256
 `87eb55ba9366cd06d5a2e0b69b5fd4c7a6eef59c381e9fd4ea340e9e04ef6dfb`。移动数据库身份由 Client
 仓库定义，不属于 Server 启动时验证的数据库。

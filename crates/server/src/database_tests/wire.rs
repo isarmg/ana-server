@@ -221,7 +221,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
             Method::POST,
             "/api/v1/admin/users",
             json!({
-                "username": "loose-admin-created-user",
+                "username": "loose.admin.created.user@example.test",
                 "password": PASSWORD,
                 "name": "Loose Admin DTO",
                 "storage_path": "blobs/loose-admin-dto",
@@ -376,7 +376,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
             json_request(
                 Method::POST,
                 "/api/v1/admin/users",
-                json!({"username": "disposable", "password": PASSWORD, "display_name": "Disposable Account"}),
+                json!({"username": "disposable@example.test", "password": PASSWORD, "display_name": "Disposable Account"}),
                 None,
                 Some((&admin_cookie, &admin_csrf)),
             ),
@@ -387,7 +387,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
     .await;
     let disposable_account_id = Uuid::from_str(disposable["id"].as_str().unwrap()).unwrap();
     let disposable_login = json_body(send(&app, json_request(
-        Method::POST, "/v1/auth/login", json!({"username":"disposable","password":PASSWORD,"device_name":"Disposable Phone","platform":"test"}), None, None,
+        Method::POST, "/v1/auth/login", json!({"username":"disposable@example.test","password":PASSWORD,"device_name":"Disposable Phone","platform":"test"}), None, None,
     ), StatusCode::OK).await).await;
     let disposable_id = Uuid::from_str(disposable_login["device_id"].as_str().unwrap()).unwrap();
     let disposable_username: String =
@@ -443,7 +443,7 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         json_request(
             Method::POST,
             "/v1/auth/login",
-            json!({"username":"unknown-user","password":PASSWORD,"device_name":"Unknown","platform":"test"}),
+            json!({"username":"unknown.user@example.test","password":PASSWORD,"device_name":"Unknown","platform":"test"}),
             None,
             None,
         ),
