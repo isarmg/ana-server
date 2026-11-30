@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashMap, btree_map::Entry};
+use std::{
+    collections::{BTreeMap, HashMap, btree_map::Entry},
+    io,
+};
 
 use ana_protocol::{AssetSummary, SyncEvent, SyncPage, TimelinePage};
 use axum::{
@@ -21,6 +24,20 @@ const MAX_EXPANDED_SYNC_EVENTS: u32 = 64;
 // map keys and the bridge command wrapper.
 const MAX_EXPANDED_SYNC_ASSET_BYTES: usize = 14 * 1024 * 1024;
 type SyncAssets = BTreeMap<String, Option<AssetSummary>>;
+
+// Count the compact serializer's bytes without retaining a temporary copy.
+struct JsonByteCount(usize);
+
+impl io::Write for JsonByteCount {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,7 +138,9 @@ fn fit_sync_assets(
         }
         if let Entry::Vacant(entry) = assets.entry(event.entity_id.to_string()) {
             let summary = summaries.remove(&event.entity_id);
-            let bytes = serde_json::to_vec(&summary)?.len();
+            let mut size = JsonByteCount(0);
+            serde_json::to_writer(&mut size, &summary)?;
+            let bytes = size.0;
             if bytes > remaining {
                 if index == 0 {
                     return Err(AppError::new(
@@ -211,6 +230,58 @@ mod tests {
         assert!(assets[&events[0].entity_id.to_string()].is_none());
         assert_eq!(
             fit_sync_assets(&events[3..], Vec::new(), 3)
+                .unwrap_err()
+                .status,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    #[test]
+    fn expanded_sync_preserves_the_exact_json_size_cutoff() {
+        use ana_protocol::{MediaKind, ResourceSummary, StorageEncoding};
+
+        let asset_id = Uuid::from_u128(1);
+        let summary = AssetSummary {
+            asset_id,
+            source_asset_id: "local-photo".into(),
+            media_kind: MediaKind::Photo,
+            source_created_at_ms: 1,
+            favorite: false,
+            archived: false,
+            trashed_at_ms: None,
+            tag_names: vec!["照片 🎞".into()],
+            resources: vec![ResourceSummary {
+                resource_id: Uuid::from_u128(2),
+                role: "primary".into(),
+                filename: "照片 🎞.jpg".into(),
+                mime_type: "image/jpeg".into(),
+                content_size: 1,
+                content_blake3: "a".repeat(64),
+                storage_encoding: StorageEncoding::PlainV1,
+                metadata: Some(serde_json::json!({
+                    "caption": "Line one\n\"照片\"\\folder\t🎞"
+                })),
+                manifest_path: "/v1/resources/fixture".into(),
+                content_path: "/v1/resources/fixture/content".into(),
+            }],
+        };
+        let events = [SyncEvent {
+            sequence: 1,
+            entity_kind: "asset".into(),
+            entity_id: asset_id,
+            operation: "upsert".into(),
+            changed_at_ms: 0,
+        }];
+        let expected = serde_json::to_vec(&Some(&summary)).unwrap();
+        let (assets, count) =
+            fit_sync_assets(&events, vec![summary.clone()], expected.len()).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(
+            serde_json::to_vec(&assets[&asset_id.to_string()]).unwrap(),
+            expected
+        );
+        assert_eq!(
+            fit_sync_assets(&events, vec![summary], expected.len() - 1)
                 .unwrap_err()
                 .status,
             StatusCode::PAYLOAD_TOO_LARGE
