@@ -250,6 +250,18 @@ async fn pending_uploads_are_hidden_and_identical_resources_on_distinct_assets_d
     )
     .await;
     assert_eq!(get_json(&app, "/v1/sync/head", token).await, sync_head);
+    // Give the readback a different, older album that an unscoped list would
+    // otherwise return from its last row.
+    sqlx::query(
+        "INSERT INTO albums(id,account_id,device_id,source_album_id,name,created_at,updated_at) \
+         VALUES(?,?,?,'older','Older album','2000-01-01','2000-01-01')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(account)
+    .bind(device)
+    .execute(&pool)
+    .await
+    .unwrap();
     let album = json_body(
         send(
             &app,
@@ -266,6 +278,7 @@ async fn pending_uploads_are_hidden_and_identical_resources_on_distinct_assets_d
         .await,
     )
     .await;
+    assert_eq!(album["source_album_id"], "camera");
     assert_eq!(album["asset_count"], 0);
 
     let mut completed_assets = Vec::new();
@@ -330,10 +343,10 @@ async fn pending_uploads_are_hidden_and_identical_resources_on_distinct_assets_d
         StatusCode::NO_CONTENT,
     )
     .await;
-    assert_eq!(
-        get_json(&app, "/v1/albums", token).await[0]["asset_count"],
-        1
-    );
+    let albums = get_json(&app, "/v1/albums", token).await;
+    assert_eq!(albums[0]["asset_count"], 1);
+    assert_eq!(albums[1]["source_album_id"], "older");
+    assert_eq!(albums[1]["asset_count"], 0);
     assert_eq!(
         get_json(&app, "/v1/timeline", token).await["items"]
             .as_array()

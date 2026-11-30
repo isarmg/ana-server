@@ -6,7 +6,7 @@ use axum::{
     extract::{Extension, State},
     http::StatusCode,
 };
-use sqlx::{Row, SqliteConnection, SqliteExecutor};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor};
 use uuid::Uuid;
 
 use crate::{
@@ -31,7 +31,7 @@ async fn load_albums<'e>(
     account_id: Uuid,
     album_id: Option<Uuid>,
 ) -> Result<Vec<AlbumRecord>, AppError> {
-    let rows = sqlx::query(
+    let mut query = QueryBuilder::<Sqlite>::new(
         r#"
         SELECT a.id, a.source_album_id, a.name,
                COUNT(visible.id) AS asset_count,
@@ -40,14 +40,14 @@ async fn load_albums<'e>(
         LEFT JOIN assets visible ON visible.id = aa.asset_id
           AND visible.deleted_at IS NULL
           AND EXISTS (SELECT 1 FROM resources r WHERE r.asset_id = visible.id)
-        WHERE a.account_id = ?1 AND (?2 IS NULL OR a.id = ?2)
-        GROUP BY a.id ORDER BY a.updated_at DESC, a.id
-        "#,
-    )
-    .bind(account_id)
-    .bind(album_id)
-    .fetch_all(executor)
-    .await?;
+        WHERE a.account_id = "#,
+    );
+    query.push_bind(account_id);
+    if let Some(album_id) = album_id {
+        query.push(" AND a.id = ").push_bind(album_id);
+    }
+    query.push(" GROUP BY a.id ORDER BY a.updated_at DESC, a.id");
+    let rows = query.build().fetch_all(executor).await?;
     Ok(rows.into_iter().map(album_from_row).collect())
 }
 
