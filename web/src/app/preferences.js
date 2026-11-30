@@ -1,12 +1,16 @@
 const LANGUAGE = "sarmg.admin.language";
 const THEME = "sarmg:theme";
+let unsavedTheme = null;
 
 function readPreference(name) {
   try { return window.localStorage.getItem(name); } catch { return null; }
 }
 
 function storePreference(name, value) {
-  try { window.localStorage.setItem(name, value); } catch { /* Storage can be disabled. */ }
+  try {
+    window.localStorage.setItem(name, value);
+    return true;
+  } catch { return false; }
 }
 
 function supportedLocale(value) {
@@ -35,7 +39,7 @@ export function changeLocale(locale) {
 const darkMode = () => window.matchMedia("(prefers-color-scheme: dark)");
 
 export function savedTheme() {
-  const value = readPreference(THEME);
+  const value = unsavedTheme ?? readPreference(THEME);
   return value === "light" || value === "dark" ? value : null;
 }
 
@@ -51,6 +55,7 @@ export function watchSystemTheme(apply) {
 }
 
 export function changeTheme(theme) {
-  storePreference(THEME, theme);
+  // If storage is blocked, respect the manual choice until this page reloads.
+  unsavedTheme = storePreference(THEME, theme) ? null : theme;
   document.documentElement.dataset.theme = theme;
 }

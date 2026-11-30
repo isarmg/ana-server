@@ -114,6 +114,45 @@ async function checkStartupTimeout(browser, url) {
   } finally { release(); await context.close(); }
 }
 
+async function checkThemePreference(browser, url, storageAllowed) {
+  const context = await browser.newContext({ locale: "en-US", colorScheme: "light" });
+  try {
+    if (!storageAllowed) await context.addInitScript(() => {
+      Object.defineProperty(window, "localStorage", { get() {
+        throw new DOMException("Storage blocked by theme fixture", "SecurityError");
+      } });
+    });
+    const page = await testPage(context);
+    await page.goto(url);
+    const html = page.locator("html");
+    const toDark = page.getByRole("button", { name: "Switch to dark mode", exact: true });
+    const toLight = page.getByRole("button", { name: "Switch to light mode", exact: true });
+    await expect(toDark).toBeVisible({ timeout: 30_000 });
+
+    await page.evaluate(() => {
+      const query = window.matchMedia("(prefers-color-scheme: dark)");
+      query.addEventListener("change", ({ matches }) => {
+        document.documentElement.dataset.testSystemTheme = matches ? "dark" : "light";
+      });
+    });
+    async function systemTheme(theme) {
+      await page.emulateMedia({ colorScheme: theme });
+      await expect(html).toHaveAttribute("data-test-system-theme", theme);
+    }
+    await systemTheme("dark");
+    await expect(toLight).toBeVisible();
+    await toLight.click();
+    await expect(toDark).toBeVisible();
+    await systemTheme("light");
+    await systemTheme("dark");
+    await expect(html).toHaveAttribute("data-theme", "light");
+
+    await page.reload();
+    await expect(storageAllowed ? toDark : toLight).toBeVisible({ timeout: 30_000 });
+    console.log(`${browser.browserType().name()}: manual theme wins over system changes with storage ${storageAllowed ? "allowed" : "blocked"}`);
+  } finally { await context.close(); }
+}
+
 const unavailable = { status: 503, contentType: "text/plain", body: "resource unavailable fixture" };
 const invalidModule = { status: 200, contentType: "text/javascript", body: "export const =" };
 const server = await previewAdmin();
@@ -127,6 +166,8 @@ try {
       await checkStartupFailure(browser, url, "application module", application, unavailable);
       await checkStartupFailure(browser, url, "invalid application module", application, invalidModule);
       await checkStartupTimeout(browser, url);
+      await checkThemePreference(browser, url, true);
+      await checkThemePreference(browser, url, false);
     } finally { await browser.close(); }
   }
 } finally { await server.close(); }
