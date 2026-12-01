@@ -90,7 +90,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | MED-U-007 | create upload 对相同账户内容先检查已有 blob，文件与 size/full hash 均匹配才去重 | `create_upload`、`inspect_object` | 核心 | 高 | 相同媒体重复占空间；只信 DB 会复用损坏文件 | 同账户正例、跨账户隔离、DB/file mismatch |
 | MED-U-008 | create 必须携带稳定 UUID `X-Upload-Operation`；同账户/实例、同 operation、相同完整 manifest 重试返回原缺块/提交结果，已有后续提交则 `upload_superseded`；新 generation 不按内容 Hash 合并 | `replay_upload_operation` | 保障 | 高 | 移动网络重试会创建重复暂存和配额预留 | 同请求、不同 hash、已 commit、并发 create |
 | MED-U-009 | quota 在创建时计入已用 blob、活跃上传预留和本次总 bytes；0 表示不限 | `ensure_quota` | 保障 | 高 | 单账户可占满共享盘，或并发 upload 越过额度 | 边界、并发预留、overflow、unlimited |
-| MED-U-010 | part PUT 在写入前同时取得全局和每账户 admission permit，等待 30 秒后 429 | `UploadAdmission`、`put_part`、Config | 保障 | 高 | 单账户或并发客户端可占满分块写入资源 | create/complete 不经过该闸门；timeout/Retry-After、permit 回收 |
+| MED-U-010 | 分块 PUT 写入前取得持久实例（设备）与全局许可，等待 30 秒超时返回 429 | `UploadAdmission`、`put_part`、Config | 保障 | 高 | 单个设备或并发上传可占满分块写入资源 | create/complete 不经过该闸门；实例隔离、超时、Retry-After、许可回收 |
 | MED-U-011 | part body 流式写入临时普通文件，实时限制 bytes、校验 size/hash 并 fsync | `LocalStorage::put_part` | 保障 | 高 | 整块缓冲耗内存；成功响应前数据可能未落盘 | 慢流、截断、超长、hash 错、取消、fsync 错 |
 | MED-U-012 | 同一 part 的相同重试幂等成功，冲突字节不能覆盖已接收 winner | storage temp/no-clobber path | 保障 | 高 | 并发重试可互相覆盖或损坏 | 相同/不同内容并发、临时清理 |
 | MED-U-013 | commit 状态显式为 receiving→commit_started→finalizing→committed，另有 unknown/failed | `upload_commit.rs`、Schema CHECK | 核心 | 高 | 崩溃点无法表达，重启会猜测最终文件/metadata | 每个 failpoint、合法字段组合、重启 |
