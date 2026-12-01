@@ -337,7 +337,7 @@ async fn change_tag_asset(
     if !valid {
         return Err(AppError::not_found("tag or asset not found"));
     }
-    if add {
+    let result = if add {
         ensure_tag_capacity(&mut transaction, tag_id, asset_id).await?;
         sqlx::query(
             "INSERT INTO tag_assets(tag_id, asset_id, added_at) \
@@ -346,22 +346,24 @@ async fn change_tag_asset(
         .bind(tag_id)
         .bind(asset_id)
         .execute(&mut *transaction)
-        .await?;
+        .await?
     } else {
         sqlx::query("DELETE FROM tag_assets WHERE tag_id = ? AND asset_id = ?")
             .bind(tag_id)
             .bind(asset_id)
             .execute(&mut *transaction)
-            .await?;
+            .await?
+    };
+    if result.rows_affected() != 0 {
+        audit::record_change(
+            &mut transaction,
+            auth.account_id,
+            "asset",
+            asset_id,
+            "upsert",
+        )
+        .await?;
     }
-    audit::record_change(
-        &mut transaction,
-        auth.account_id,
-        "asset",
-        asset_id,
-        "upsert",
-    )
-    .await?;
     audit::record_in_transaction(
         &mut transaction,
         auth,

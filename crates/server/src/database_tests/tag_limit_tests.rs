@@ -190,6 +190,44 @@ async fn tag_asset_limit_single_add_is_idempotent_and_legacy_rows_remain_removab
 }
 
 #[tokio::test]
+async fn repeated_single_tag_mutations_preserve_sync_head_and_keep_audit() {
+    let f = Fixture::new(1).await;
+    for (method, members) in [(Method::POST, 1), (Method::DELETE, 0)] {
+        let before = get_json(&f.app, "/v1/sync/head", TOKEN).await;
+        send(
+            &f.app,
+            f.action(method.clone(), 0, 0),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        let changed = get_json(&f.app, "/v1/sync/head", TOKEN).await;
+        assert_eq!(
+            changed["sequence"],
+            before["sequence"].as_i64().unwrap() + 1
+        );
+        assert_eq!(f.count(0).await, members);
+
+        let audit = table_counts(&f.pool, &["audit_events"]).await;
+        send(
+            &f.app,
+            f.action(method.clone(), 0, 0),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        assert_eq!(
+            get_json(&f.app, "/v1/sync/head", TOKEN).await,
+            changed,
+            "repeated {method} advanced the sync head"
+        );
+        assert_eq!(f.count(0).await, members);
+        assert_eq!(
+            table_counts(&f.pool, &["audit_events"]).await,
+            [audit[0] + 1]
+        );
+    }
+}
+
+#[tokio::test]
 async fn tag_asset_limit_bulk_replacement_rejects_atomically_and_counts_distinct_relations() {
     let f = Fixture::new(4).await;
     // Asset 0 is full, asset 1 has one slot, and assets 2 and 3 are existing
@@ -207,6 +245,7 @@ async fn tag_asset_limit_bulk_replacement_rejects_atomically_and_counts_distinct
     assert_eq!(f.count(2).await, 1, "failed replacement removed old member");
     assert_eq!(f.count(1).await, 15, "failed replacement kept partial add");
 
+    let before = get_json(&f.app, "/v1/sync/head", TOKEN).await;
     send(
         &f.app,
         f.replacement(16, &[3, 1, 1]),
@@ -216,6 +255,26 @@ async fn tag_asset_limit_bulk_replacement_rejects_atomically_and_counts_distinct
     assert_eq!(f.count(1).await, 16);
     assert_eq!(f.count(2).await, 0);
     assert_eq!(f.count(3).await, 16);
+    let page = get_json(
+        &f.app,
+        format!("/v1/sync?after={}", before["sequence"]),
+        TOKEN,
+    )
+    .await;
+    let events = page["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    for (kind, id) in [
+        ("asset", f.assets[1]),
+        ("asset", f.assets[2]),
+        ("asset", f.assets[3]),
+        ("tag", f.tags[16]),
+    ] {
+        assert!(events.iter().any(|event| {
+            event["entity_kind"] == kind
+                && event["entity_id"] == id.to_string()
+                && event["operation"] == "upsert"
+        }));
+    }
     send(
         &f.app,
         f.replacement(16, &[1, 3, 1, 3]),
