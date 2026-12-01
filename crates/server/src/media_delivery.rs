@@ -285,7 +285,7 @@ pub async fn preview(
                 let mut decoded =
                     image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
                 decoded.apply_orientation(orientation);
-                let small = decoded.thumbnail(1600, 1600).to_rgb8();
+                let small = decoded.thumbnail(1600, 1600).into_rgb8();
                 let mut bytes = Vec::new();
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
                     .encode_image(&small)
