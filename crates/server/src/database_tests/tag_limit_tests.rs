@@ -298,6 +298,43 @@ async fn tag_asset_limit_bulk_replacement_rejects_atomically_and_counts_distinct
 }
 
 #[tokio::test]
+async fn tag_asset_replacement_accepts_large_lists_and_scopes_requested_assets() {
+    let f = Fixture::new(1).await;
+    let (foreign_account, foreign_device) =
+        seed_account(&f.pool, "blobs/foreign-tag-limit", "foreign-tag-limit").await;
+    let foreign_asset = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO assets(id, account_id, device_id, source_asset_id, media_kind, \
+                            source_created_at_ms, created_at, updated_at) \
+         VALUES(?, ?, ?, 'foreign', 'photo', 1, datetime('now'), datetime('now'))",
+    )
+    .bind(foreign_asset)
+    .bind(foreign_account)
+    .bind(foreign_device)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    let mut requested: Vec<_> = (0..1_100).map(|_| Uuid::new_v4()).collect();
+    requested.extend([f.assets[0], foreign_asset, f.assets[0]]);
+    send(
+        &f.app,
+        json_request(
+            Method::PUT,
+            format!("/v1/tags/{}/assets", f.tags[0]),
+            json!({"asset_ids": requested}),
+            Some(TOKEN),
+            None,
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let relations = f.relations().await;
+    assert_eq!(relations.len(), 1);
+    assert_eq!((relations[0].0, relations[0].1), (f.tags[0], f.assets[0]));
+}
+
+#[tokio::test]
 async fn tag_asset_limit_concurrent_single_and_bulk_add_share_the_last_slot() {
     let f = Fixture::new(1).await;
     for tag in 0..15 {

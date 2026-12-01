@@ -14,7 +14,7 @@ use crate::{
         OrphanBlobReconcileReport, reclaim_blob_candidates, reconcile_orphan_blobs,
     },
     routes::AppState,
-    storage::{CommitKeys, ObjectState},
+    storage::ObjectState,
     upload_records::{
         BlobCandidate, SUPERSEDED_REASON, ensure_quota, is_superseded, load_blob_candidate,
         publish_asset_metadata, quota_exceeded, upsert_resource,
@@ -181,12 +181,9 @@ async fn complete_work(
             Ok(ObjectState::Mismatch) => {
                 return mark_unknown(state, &record, "final blob hash or size conflicts").await;
             }
-            Ok(ObjectState::Missing) if ready.staged_key.is_none() => {
-                return mark_unknown(state, &record, "deduplicated blob is missing").await;
-            }
             Ok(ObjectState::Missing) => {
                 let Some(staged_key) = ready.staged_key else {
-                    return mark_unknown(state, &record, "upload commit has no staged key").await;
+                    return mark_unknown(state, &record, "deduplicated blob is missing").await;
                 };
                 if let Err(error) = state
                     .storage
@@ -326,15 +323,8 @@ async fn begin_commit(state: &AppState, record: CommitRecord) -> Result<CommitRe
     )
     .await?;
 
-    let (next_state, keys, blob_id) = if let Some(existing) = existing {
-        (
-            FINALIZING,
-            CommitKeys {
-                staged: String::new(),
-                final_blob: existing.storage_path,
-            },
-            existing.id,
-        )
+    let (next_state, staged_key, final_key, blob_id) = if let Some(existing) = existing {
+        (FINALIZING, None, existing.storage_path, existing.id)
     } else {
         ensure_commit_quota(
             &mut transaction,
@@ -343,13 +333,15 @@ async fn begin_commit(state: &AppState, record: CommitRecord) -> Result<CommitRe
             record.upload_id,
         )
         .await?;
+        let keys = state.storage.commit_keys(
+            &account_path,
+            record.upload_id,
+            &record.request.content_blake3,
+        )?;
         (
             COMMIT_STARTED,
-            state.storage.commit_keys(
-                &account_path,
-                record.upload_id,
-                &record.request.content_blake3,
-            )?,
+            Some(keys.staged),
+            keys.final_blob,
             Uuid::new_v4(),
         )
     };
@@ -367,8 +359,8 @@ async fn begin_commit(state: &AppState, record: CommitRecord) -> Result<CommitRe
         "#,
         )
         .bind(next_state)
-        .bind((!keys.staged.is_empty()).then_some(keys.staged))
-        .bind(keys.final_blob)
+        .bind(staged_key)
+        .bind(final_key)
         .bind(account_path)
         .bind(i64::try_from(record.request.content_size).map_err(|_| {
             AppError::conflict("upload expected size cannot be represented by SQLite")

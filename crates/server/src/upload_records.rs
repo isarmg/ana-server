@@ -34,8 +34,9 @@ pub(crate) async fn is_superseded<'e>(
     executor: impl SqliteExecutor<'e>,
     upload_id: Uuid,
 ) -> Result<bool, AppError> {
+    // Seek to receipts after this one instead of scanning the committed-state index.
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM uploads newer JOIN uploads current ON current.id = ? \
+        "SELECT EXISTS(SELECT 1 FROM uploads AS newer NOT INDEXED JOIN uploads AS current ON current.id = ? \
          WHERE newer.account_id = current.account_id AND newer.asset_id = current.asset_id \
          AND newer.source_resource_id = current.source_resource_id \
          AND newer.rowid > current.rowid AND newer.commit_state = 'committed')",

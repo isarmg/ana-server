@@ -81,7 +81,7 @@ try {
       const page = await context.newPage(), errors = [], mutations = [];
       const logQueries = [], overviewQueries = [], detailQueries = [];
       let users = [backupUser()], failCreate = true, failDelete = true, oversizeNextLog = false;
-      let failOverview = false;
+      let failOverview = false, failDetails = false;
       const expectedQuotaUpdates = [123456789, 107374182];
       const profileRequests = [];
       let holdQuotaResponse = false, releaseQuotaResponse;
@@ -128,6 +128,12 @@ try {
         }
         if (/^\/api\/v1\/admin\/users\/[^/]+$/.test(path) && method === "GET") {
           const id = path.split("/").at(-1); detailQueries.push(id);
+          if (failDetails) {
+            failDetails = false;
+            return route.fulfill({ status: 503, json: {
+              code: "platform.unavailable", message: "Unavailable", retryable: true,
+            } });
+          }
           const user = users.find(user=>user.id===id);
           return user ? route.fulfill({json:user}) : route.fulfill({status:404,json:{code:"platform.not_found",message:"not found",retryable:false,request_id:"fixture-not-found"}});
         }
@@ -343,10 +349,17 @@ try {
       const profilePath = profileForm.getByLabel("存储路径");
       const profileQuota = profileForm.getByLabel("配额（GiB，0 表示不限）");
       const saveProfile = profileForm.getByRole("button", { name: "保存设置", exact: true });
-      users[0].storage_path = "blobs/refreshed";
-      await globalRefresh.click();
-      await expect(profilePath).toHaveValue("blobs/refreshed");
+      await profileName.fill(`\u0085${fullName}\u00a0`);
+      await expect(saveProfile).toBeEnabled();
+      await profileName.fill("验收备份账户");
       await profileQuota.fill("0.2");
+      users[0].storage_path = "blobs/refreshed";
+      failDetails = true;
+      await globalRefresh.click();
+      await expect(profileForm).toBeHidden();
+      await page.getByRole("button", { name: "重试", exact: true }).click();
+      await expect(profilePath).toHaveValue("blobs/refreshed");
+      await expect(profileQuota).toHaveValue("0.2");
       const beforeFresh = profileRequests.length;
       await saveProfile.click();
       await expect.poll(() => profileRequests.length).toBe(beforeFresh + 1);

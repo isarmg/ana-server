@@ -134,7 +134,15 @@ pub(super) async fn list_tags(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<Vec<TagRecord>>, AppError> {
-    let rows = sqlx::query(
+    Ok(Json(load_tags(&state.pool, auth.account_id, None).await?))
+}
+
+async fn load_tags<'e>(
+    executor: impl SqliteExecutor<'e>,
+    account_id: Uuid,
+    name: Option<&str>,
+) -> Result<Vec<TagRecord>, AppError> {
+    let mut query = QueryBuilder::<Sqlite>::new(
         r#"
         SELECT t.id, t.name, COUNT(visible.id) AS asset_count,
                (CAST(strftime('%s', t.updated_at) AS INTEGER) * 1000) AS updated_at_ms
@@ -142,13 +150,15 @@ pub(super) async fn list_tags(
         LEFT JOIN assets visible ON visible.id = ta.asset_id
           AND visible.deleted_at IS NULL
           AND EXISTS (SELECT 1 FROM resources r WHERE r.asset_id = visible.id)
-        WHERE t.account_id = ? GROUP BY t.id ORDER BY t.updated_at DESC
-        "#,
-    )
-    .bind(auth.account_id)
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(rows.into_iter().map(tag_from_row).collect()))
+        WHERE t.account_id = "#,
+    );
+    query.push_bind(account_id);
+    if let Some(name) = name {
+        query.push(" AND t.name = ").push_bind(name);
+    }
+    query.push(" GROUP BY t.id ORDER BY t.updated_at DESC, t.id");
+    let rows = query.build().fetch_all(executor).await?;
+    Ok(rows.into_iter().map(tag_from_row).collect())
 }
 
 pub(super) async fn create_tag(
@@ -173,21 +183,10 @@ pub(super) async fn create_tag(
     .fetch_optional(&mut *transaction)
     .await?;
     let Some(row) = created else {
-        // A concurrent creator or a repeated add reuses the same account tag.
-        // Do not emit a second create event or pretend the name was invalid.
-        let row = sqlx::query(
-            "SELECT t.id,t.name,COUNT(a.id) AS asset_count, \
-             CAST(strftime('%s',t.updated_at) AS INTEGER)*1000 AS updated_at_ms \
-             FROM tags t LEFT JOIN tag_assets ta ON ta.tag_id=t.id \
-             LEFT JOIN assets a ON a.id=ta.asset_id AND a.deleted_at IS NULL \
-             AND EXISTS(SELECT 1 FROM resources r WHERE r.asset_id=a.id) \
-             WHERE t.account_id=? AND t.name=? GROUP BY t.id",
-        )
-        .bind(auth.account_id)
-        .bind(&request.name)
-        .fetch_one(&mut *transaction)
-        .await?;
-        let tag = tag_from_row(row);
+        let tag = load_tags(&mut *transaction, auth.account_id, Some(&request.name))
+            .await?
+            .pop()
+            .ok_or_else(|| AppError::not_found("tag not found"))?;
         transaction.commit().await?;
         return Ok((StatusCode::OK, Json(tag)));
     };
@@ -221,6 +220,25 @@ pub(super) async fn set_tag_assets(
     if request.asset_ids.len() > 10_000 {
         return Err(AppError::bad_request("too many tag assets in one request"));
     }
+    let members = serde_json::to_string(&request.asset_ids)?;
+    // SQLite stores SQLx UUID binds as 16-byte blobs. One JSON parameter keeps
+    // large requests within SQLite's bound-parameter limit.
+    let replacement = |statement| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"
+            WITH requested AS (
+                SELECT DISTINCT a.id AS asset_id
+                FROM json_each(?1) AS member
+                CROSS JOIN assets a
+                WHERE a.id = unhex(replace(member.value, '-', '')) AND a.account_id = ?2
+            )
+            {statement}
+            "#
+        )))
+        .bind(&members)
+        .bind(auth.account_id)
+        .bind(tag_id)
+    };
     // Serialize the capacity check with every tag association write.
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let exists: bool =
@@ -232,53 +250,47 @@ pub(super) async fn set_tag_assets(
     if !exists {
         return Err(AppError::not_found("tag not found"));
     }
-    let mut affected: std::collections::HashSet<Uuid> =
-        sqlx::query_scalar("SELECT asset_id FROM tag_assets WHERE tag_id = ?")
-            .bind(tag_id)
-            .fetch_all(&mut *transaction)
-            .await?
-            .into_iter()
-            .collect();
+    // Existing members may predate the limit. Keeping one adds no tag.
+    let exceeds_limit: bool = replacement(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM requested r
+            WHERE NOT EXISTS(SELECT 1 FROM tag_assets WHERE tag_id = ?3 AND asset_id = r.asset_id)
+              AND (SELECT COUNT(*) FROM tag_assets WHERE asset_id = r.asset_id) >= ?4
+        )
+        "#,
+    )
+    .bind(MAX_TAGS_PER_ASSET)
+    .fetch_one(&mut *transaction)
+    .await?
+    .try_get(0)?;
+    if exceeds_limit {
+        return Err(tag_capacity_error());
+    }
+    replacement(
+        r#"
+        INSERT INTO account_changes(account_id, entity_kind, entity_id, operation, changed_at)
+        SELECT ?2, 'asset', asset_id, 'upsert', datetime('now')
+        FROM (
+            SELECT asset_id FROM tag_assets WHERE tag_id = ?3
+            UNION SELECT asset_id FROM requested
+        )
+        "#,
+    )
+    .execute(&mut *transaction)
+    .await?;
     sqlx::query("DELETE FROM tag_assets WHERE tag_id = ?")
         .bind(tag_id)
         .execute(&mut *transaction)
         .await?;
-    for asset_id in &request.asset_ids {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM assets WHERE account_id = ? AND id = ?)",
-        )
-        .bind(auth.account_id)
-        .bind(asset_id)
-        .fetch_one(&mut *transaction)
-        .await?;
-        if exists {
-            // Existing members may predate the limit. Retaining one does not
-            // add a tag; repeated IDs in this request do not add one either.
-            if !affected.contains(asset_id) {
-                ensure_tag_capacity(&mut transaction, tag_id, *asset_id).await?;
-            }
-            affected.insert(*asset_id);
-            sqlx::query(
-                "INSERT INTO tag_assets(tag_id, asset_id, added_at) \
-                 VALUES(?, ?, datetime('now')) \
-                 ON CONFLICT(tag_id, asset_id) DO NOTHING",
-            )
-            .bind(tag_id)
-            .bind(asset_id)
-            .execute(&mut *transaction)
-            .await?;
-        }
-    }
-    for asset_id in affected {
-        audit::record_change(
-            &mut transaction,
-            auth.account_id,
-            "asset",
-            asset_id,
-            "upsert",
-        )
-        .await?;
-    }
+    replacement(
+        r#"
+        INSERT INTO tag_assets(tag_id, asset_id, added_at)
+        SELECT ?3, asset_id, datetime('now') FROM requested
+        "#,
+    )
+    .execute(&mut *transaction)
+    .await?;
     audit::record_change(&mut transaction, auth.account_id, "tag", tag_id, "upsert").await?;
     audit::record_in_transaction(
         &mut transaction,
@@ -397,11 +409,15 @@ async fn ensure_tag_capacity(
     .fetch_one(connection)
     .await?;
     if exceeds_limit {
-        return Err(AppError::bad_request(format!(
-            "asset cannot have more than {MAX_TAGS_PER_ASSET} tags"
-        )));
+        return Err(tag_capacity_error());
     }
     Ok(())
+}
+
+fn tag_capacity_error() -> AppError {
+    AppError::bad_request(format!(
+        "asset cannot have more than {MAX_TAGS_PER_ASSET} tags"
+    ))
 }
 
 fn album_from_row(row: sqlx::sqlite::SqliteRow) -> AlbumRecord {

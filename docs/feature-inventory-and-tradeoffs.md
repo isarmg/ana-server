@@ -44,7 +44,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 |---|---|---|---|---|---|---|
 | MED-P-001 | Android/iOS 把授权范围内的照片、视频和设备生成缩略图备份到自托管 ana-server | ana 仓库、`crates/server` | 核心 | 高 | 项目不再是完整移动媒体备份系统 | 两平台至少一条原始媒体+缩略图端到端 |
 | MED-P-002 | ana-server 唯一支持 `x86_64-unknown-linux-gnu`，正式主机唯一为 Linux AMD64 | server `build.rs`、release/systemd/scripts | 保障 | 高 | 会产生未经验证的 ana-server 平台制品 | 非目标编译、错误 ELF、错误 uname、systemd architecture |
-| MED-P-004 | ana-server 软件为 `2.0.0`、数据库合同为 `v1`/revision 2，ana 发行与移动状态另有独立身份 | metadata、ana 移动端状态版本、release identity | 保障 | 高 | 混用版本维度会误拒绝兼容状态或误收旧状态 | 各边界按自己的 product/version/revision 精确拒绝 |
+| MED-P-004 | ana-server 软件为 `2.0.1`、数据库合同为 `v1`/revision 2，ana 发行与移动状态另有独立身份 | metadata、ana 移动端状态版本、release identity | 保障 | 高 | 混用版本维度会误拒绝兼容状态或误收旧状态 | 各边界按自己的 product/version/revision 精确拒绝 |
 | MED-P-005 | 数据库只接受当前精确结构 | ana-server CLI、ana 本地数据库打开流程 | 保障 | 高 | 在线转换会把未知状态带入服务进程 | CLI 清单；Schema mismatch 只读失败 |
 | MED-P-006 | ana-server 配置位于 `config/`，部署材料由仓库内的安装工具及产品安装定义生成；移动客户端只存在于独立 ana 仓库 | 仓库目录 | 开发运维 | 低 | 跨仓库路径和构建命令易被混用 | README、CI 和脚本只引用实际存在的目录 |
 | MED-P-007 | React 管理 Web 位于 `web/`，由 Vite 构建并随 ana-server 交付 | 目录结构、workspace scripts | 开发运维 | 低 | 客户端代码位置不一致，维护人员难以识别边界 | README、CI、构建脚本使用统一路径 |

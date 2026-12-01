@@ -911,21 +911,27 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
     .await;
     assert_eq!(filtered_timeline["items"].as_array().map(Vec::len), Some(1));
 
+    let key_name = "备".repeat(100);
+    let create_key = |name: &str| {
+        json_request(
+            Method::POST,
+            "/v1/api-keys",
+            json!({"name": name}),
+            Some(&bearer),
+            None,
+        )
+    };
+    send(&app, create_key(&"备".repeat(101)), StatusCode::BAD_REQUEST).await;
     let api_key = json_body(
         send(
             &app,
-            json_request(
-                Method::POST,
-                "/v1/api-keys",
-                json!({"name": "Regression Key"}),
-                Some(&bearer),
-                None,
-            ),
+            create_key(&format!(" {key_name} ")),
             StatusCode::CREATED,
         )
         .await,
     )
     .await;
+    assert_eq!(api_key["name"], key_name);
     let api_token = api_key["token"]
         .as_str()
         .expect("created API token")

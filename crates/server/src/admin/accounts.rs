@@ -6,7 +6,7 @@ use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 
 use crate::{
-    account_login,
+    account_login, audit,
     error::AppError,
     platform::server_http::{ContractJson, ContractPath, ContractQuery},
     routes::AppState,
@@ -15,7 +15,7 @@ use crate::{
 
 use super::{
     MAX_JSON_INTEGER,
-    devices::{AdminInstance, load_account_instances, representative_instances},
+    devices::{AdminInstance, INSTANCE_ONLINE, load_account_instances, representative_instances},
 };
 
 const DEFAULT_QUOTA_BYTES: i64 = 100 * 1024 * 1024 * 1024;
@@ -213,14 +213,18 @@ pub(crate) async fn overview(
     }
     // One scalar aggregate statement supplies global statistics independently
     // of the selected page, without collecting accounts/uploads/blobs in memory.
-    let totals = sqlx::query("SELECT \
+    let sql = format!(
+        "SELECT \
         (SELECT COUNT(*) FROM accounts) total_users, \
         (SELECT COUNT(*) FROM accounts WHERE quota_bytes=0) unlimited_users, \
-        (SELECT COUNT(DISTINCT account_id) FROM devices WHERE status='active' AND token_hash IS NOT NULL AND last_seen_at>=datetime('now','-10 minutes')) online_users, \
+        (SELECT COUNT(DISTINCT d.account_id) FROM devices d WHERE {INSTANCE_ONLINE}) online_users, \
         (SELECT COALESCE(SUM(stored_size),0) FROM blobs) used_bytes, \
         (SELECT COALESCE(SUM(p.expected_size),0) FROM upload_parts p JOIN uploads u ON u.id=p.upload_id WHERE u.state='uploading' AND u.commit_state IN ('receiving','commit_started','finalizing','unknown')) pending_bytes, \
-        (SELECT COALESCE(SUM(quota_bytes),0) FROM accounts WHERE quota_bytes>0) quota_bytes")
-        .fetch_one(&state.pool).await?;
+        (SELECT COALESCE(SUM(quota_bytes),0) FROM accounts WHERE quota_bytes>0) quota_bytes"
+    );
+    let totals = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_one(&state.pool)
+        .await?;
     let exact = |field| -> Result<i64, AppError> { require_json_integer(totals.try_get(field)?) };
     Ok(Json(Overview {
         users,
@@ -265,7 +269,8 @@ pub(crate) async fn create_user(
         .bind(password_hash)
         .execute(&mut *transaction)
         .await?;
-    write_account_audit(&mut transaction, id, "account.create").await?;
+    audit::record_administrator_action(&mut transaction, id, "account.create", ("account", id))
+        .await?;
     transaction.commit().await?;
     Ok((StatusCode::CREATED, Json(load_user(&state, id).await?)))
 }
@@ -315,7 +320,13 @@ pub(crate) async fn set_user_password(
     .bind(id)
     .execute(&mut *transaction)
     .await?;
-    write_account_audit(&mut transaction, id, "account.password.set").await?;
+    audit::record_administrator_action(
+        &mut transaction,
+        id,
+        "account.password.set",
+        ("account", id),
+    )
+    .await?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -384,16 +395,6 @@ pub(crate) async fn update_user(
     }
     transaction.commit().await?;
     Ok(Json(load_user(&state, id).await?))
-}
-
-async fn write_account_audit(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    account_id: Uuid,
-    action: &str,
-) -> Result<(), AppError> {
-    sqlx::query("INSERT INTO audit_events(account_id,actor_kind,action,entity_kind,entity_id,occurred_at) VALUES(?1,'administrator',?2,'account',?1,datetime('now'))")
-        .bind(account_id).bind(action).execute(&mut **transaction).await?;
-    Ok(())
 }
 
 const USER_SELECT: &str = "SELECT a.id,a.username,a.display_name,a.storage_path,a.quota_bytes, \

@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useState } from "react";
 import { ResetBackupPassword } from "./BackupCredentials.jsx";
-import { deviceAction, requestDeviceAction } from "./deviceActions.js";
+import { useDeviceAction } from "./deviceActions.js";
 import { deviceStatus, timestamp, validateUser } from "./models.js";
+import { trimWhitespace, validDisplayName } from "./displayName.js";
 import { useApp } from "../app/runtime.jsx";
 import { Dialog, Failure, useMutation, useResource } from "../shared/ui.jsx";
 
@@ -17,16 +18,11 @@ function quotaBytes(value) {
   return bytes;
 }
 
-function validName(value) {
-  const name = value.trim();
-  return name.length > 0 && [...name].length <= 32 && !/\p{Cc}/u.test(name);
-}
-
 export function UserDetails({ userId }) {
-  const { t, revision } = useApp();
+  const { t, revision, refresh } = useApp();
   const path = userId ? `/api/v1/admin/users/${encodeURIComponent(userId)}` : null;
   const validate = useCallback(response => validateUser(response, userId), [userId]);
-  const { data, error, setData } = useResource(path, validate, revision);
+  const { lastData, error, setData } = useResource(path, validate, revision);
 
   return (
     <>
@@ -34,48 +30,29 @@ export function UserDetails({ userId }) {
       <Failure
         error={error}
         message={t("备份数据暂不可用，请重试。", "Backup data is temporarily unavailable. Please retry.")}
+        onRetry={refresh}
       />
-      {data && <DetailsContent key={data.id} user={data} path={path} setData={setData} />}
+      {lastData && <DetailsContent key={lastData.id} user={lastData} path={path} setData={setData} hidden={!!error} />}
     </>
   );
 }
 
-function DetailsContent({ user, path, setData }) {
-  const { t, locale, api, refresh } = useApp();
+function DetailsContent({ user, path, setData, hidden }) {
+  const { t, locale } = useApp();
   const profile = useMutation();
-  const devices = useMutation();
   const credentials = useMutation();
-  const busy = profile.busy || devices.busy || credentials.busy;
-  const [operation, setOperation] = useState(null);
   const [selectedDeviceId, setSelectedDeviceId] = useState(null);
+  const devices = useDeviceAction(() => setSelectedDeviceId(null));
+  const busy = profile.busy || devices.busy || credentials.busy;
   const selectedDevice = user.instances.find(device => device.id === selectedDeviceId) ?? user.instances[0];
 
   function selectOperation(device) {
-    devices.clearError();
     setSelectedDeviceId(device.id);
-    setOperation(deviceAction(device));
-  }
-
-  function cancelOperation() {
-    if (busy) return;
-    setOperation(null);
-    devices.clearError();
-  }
-
-  function confirmOperation() {
-    if (!operation || busy) return;
-    devices.run(
-      signal => requestDeviceAction(api, operation, signal),
-      () => {
-        setOperation(null);
-        setSelectedDeviceId(null);
-        refresh();
-      },
-    );
+    devices.selectDevice(device);
   }
 
   return (
-    <div className="xcss-content-stack">
+    <div className="xcss-content-stack" hidden={hidden}>
       <ResetBackupPassword user={user} mutation={credentials} blocked={profile.busy || devices.busy} />
       <section className="xcss-content-panel" aria-label={t("备份账号信息", "Backup account information")}>
         <h2>{user.display_name}</h2>
@@ -111,13 +88,13 @@ function DetailsContent({ user, path, setData }) {
         ))}
       </section>
       <ProfileForm user={user} path={path} setData={setData} mutation={profile} busy={busy} />
-      {operation && (
+      {devices.operation && !hidden && (
         <DeviceConfirmation
-          deleting={operation.deleting}
+          deleting={devices.operation.deleting}
           error={devices.error}
           busy={busy}
-          onClose={cancelOperation}
-          onConfirm={confirmOperation}
+          onClose={() => { if (!busy) devices.selectDevice(null); }}
+          onConfirm={devices.confirmDevice}
         />
       )}
     </div>
@@ -151,9 +128,9 @@ function ProfileForm({ user, path, setData, mutation, busy }) {
   const bytes = draft.quota_bytes ? quotaBytes(quota) : basis.quota_bytes;
   const conflicts = Object.entries(draft)
     .filter(([key, edit]) => basis[key] !== edit.basis &&
-      basis[key] !== (key === "quota_bytes" ? quotaBytes(edit.value) : edit.value.trim()))
+      basis[key] !== (key === "quota_bytes" ? quotaBytes(edit.value) : trimWhitespace(edit.value)))
     .map(([key]) => key);
-  const valid = validName(name) && bytes !== null;
+  const valid = validDisplayName(name) && bytes !== null;
 
   function edit(field, value) {
     mutation.clearError();

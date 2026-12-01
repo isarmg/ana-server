@@ -11,15 +11,16 @@ export function useResource(path, validate, refreshKey) {
     if (!path) return;
     const controller = new AbortController();
     active.current = controller;
-    setResult(previous => ({
-      path, data: previous?.path === path ? previous.data : null, error: null,
+    const retainData = error => setResult(previous => ({
+      path, data: previous?.path === path ? previous.data : null, error,
     }));
+    retainData(null);
     api(path, { signal: controller.signal }).then(value => {
       if (!controller.signal.aborted) {
         setResult({ path, data: validate(value, path), error: null });
       }
     }).catch(error => {
-      if (!controller.signal.aborted) setResult({ path, data: null, error });
+      if (!controller.signal.aborted) retainData(error);
     });
     return () => {
       controller.abort();
@@ -32,7 +33,9 @@ export function useResource(path, validate, refreshKey) {
     setResult({ path, data, error: null });
   }, [path]);
   const current = path && result?.path === path ? result : null;
-  return { data: current?.data ?? null, error: current?.error ?? null, setData };
+  const error = current?.error ?? null;
+  const lastData = current?.data ?? null;
+  return { data: error ? null : lastData, error, lastData, setData };
 }
 
 export function useMutation() {

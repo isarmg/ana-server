@@ -1,4 +1,5 @@
 use axum::{Json, extract::State, http::StatusCode};
+use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
@@ -36,15 +37,18 @@ pub(crate) struct AdminLogs {
     next_cursor: Option<String>,
 }
 
-fn valid_calendar_date(date: &str) -> bool {
+fn parse_calendar_date(date: &str) -> Option<NaiveDate> {
     // Chrono validates the calendar; the API requires a positive year and fixed-width ASCII.
-    date.len() == 10
-        && !date.starts_with("0000")
-        && date.bytes().enumerate().all(|(index, byte)| match index {
+    if date.len() != 10
+        || date.starts_with("0000")
+        || !date.bytes().enumerate().all(|(index, byte)| match index {
             4 | 7 => byte == b'-',
             _ => byte.is_ascii_digit(),
         })
-        && date.parse::<chrono::NaiveDate>().is_ok()
+    {
+        return None;
+    }
+    date.parse().ok()
 }
 
 // A cursor belongs to a specific date and instance scope. The sequence is the
@@ -92,14 +96,22 @@ fn parse_log_cursor(
 // Administrator actions identify their device entity; client actions identify
 // their authenticated device or its API key. Account ownership alone does not
 // prove which instance performed an action.
-const LOG_INSTANCE_PREDICATE: &str = "(?3 IS NULL OR \
+const LOG_SCOPE: &str = "occurred_at >= ?1 AND occurred_at < ?2 AND (?3 IS NULL OR \
     (entity_kind = 'device' AND entity_id = ?3) OR \
     (actor_kind = 'device' AND actor_id = ?3) OR \
     (actor_kind = 'api_key' AND actor_id IN (SELECT id FROM api_keys WHERE device_id = ?3)))";
 
-fn select_log_range(query: &LogsQuery) -> Result<Option<(&str, &str)>, AppError> {
+fn select_log_range(query: &LogsQuery) -> Result<(NaiveDate, NaiveDate), AppError> {
     let (start, end) = match (&query.date, &query.start_date, &query.end_date) {
-        (None, None, None) => return Ok(None),
+        (None, None, None) => {
+            if query.cursor.is_some() {
+                return Err(AppError::bad_request(
+                    "cursor requires an explicit date range",
+                ));
+            }
+            let today = Utc::now().date_naive();
+            return Ok((today, today));
+        }
         (Some(date), None, None) => (date.as_str(), date.as_str()),
         (None, Some(start), Some(end)) => (start.as_str(), end.as_str()),
         _ => {
@@ -108,35 +120,24 @@ fn select_log_range(query: &LogsQuery) -> Result<Option<(&str, &str)>, AppError>
             ));
         }
     };
-    if !valid_calendar_date(start) || !valid_calendar_date(end) {
+    let (Some(start), Some(end)) = (parse_calendar_date(start), parse_calendar_date(end)) else {
         return Err(AppError::bad_request("dates must be valid YYYY-MM-DD"));
-    }
+    };
     if start > end {
         return Err(AppError::bad_request(
             "end_date must not precede start_date",
         ));
     }
-    Ok(Some((start, end)))
+    Ok((start, end))
 }
 
 pub(crate) async fn logs(
     State(state): State<AppState>,
     ContractQuery(query): ContractQuery<LogsQuery>,
 ) -> Result<Json<AdminLogs>, AppError> {
-    let (date, end_date) = match select_log_range(&query)? {
-        Some((start, end)) => (start.to_owned(), end.to_owned()),
-        None if query.cursor.is_some() => {
-            return Err(AppError::bad_request(
-                "cursor requires an explicit date range",
-            ));
-        }
-        None => {
-            let today: String = sqlx::query_scalar("SELECT date('now')")
-                .fetch_one(&state.pool)
-                .await?;
-            (today.clone(), today)
-        }
-    };
+    let (start, end) = select_log_range(&query)?;
+    let date = start.to_string();
+    let end_date = end.to_string();
     let range_scope = if date == end_date {
         date.clone()
     } else {
@@ -147,17 +148,12 @@ pub(crate) async fn logs(
         .as_deref()
         .map(|value| parse_log_cursor(value, &range_scope, query.instance_id))
         .transpose()?;
-    // Calendar dates are UTC; each included day spans exactly 24 hours.
-    let (start_utc, end_utc): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT datetime(?1 || ' 00:00:00'), \
-                datetime(date(?2, '+1 day') || ' 00:00:00')",
-    )
-    .bind(&date)
-    .bind(&end_date)
-    .fetch_one(&state.pool)
-    .await?;
-    let (Some(start_utc), Some(end_utc)) = (start_utc, end_utc) else {
+    // SQLite timestamps use UTC in fixed-width YYYY-MM-DD HH:MM:SS format.
+    let start_utc = format!("{date} 00:00:00");
+    let end_utc = if end_date == "9999-12-31" {
         return Err(AppError::bad_request("date is outside the supported range"));
+    } else {
+        format!("{} 00:00:00", end + chrono::Days::new(1))
     };
     let (sequence_predicate, order, anchor) = match cursor {
         None => ("", "DESC", None),
@@ -180,7 +176,7 @@ pub(crate) async fn logs(
                END AS entity_id,
                strftime('%Y-%m-%dT%H:%M:%SZ', occurred_at) AS occurred_at
         FROM audit_events
-        WHERE occurred_at >= ?1 AND occurred_at < ?2 AND {LOG_INSTANCE_PREDICATE}
+        WHERE {LOG_SCOPE}
         {sequence_predicate} ORDER BY sequence {order} LIMIT 50
         "#
     );
@@ -213,35 +209,28 @@ pub(crate) async fn logs(
     if matches!(cursor, Some((LogDirection::Newer, _))) {
         logs.reverse();
     }
-    let mut previous_cursor = None;
-    let mut next_cursor = None;
-    if let (Some(first), Some(last)) = (logs.first(), logs.last()) {
-        for (comparison, direction, sequence, destination) in [
-            (">", "newer", first.sequence, &mut previous_cursor),
-            ("<", "older", last.sequence, &mut next_cursor),
-        ] {
-            let sql = format!(
-                "SELECT EXISTS(SELECT 1 FROM audit_events \
-                WHERE occurred_at >= ?1 AND occurred_at < ?2 AND {LOG_INSTANCE_PREDICATE} \
-                AND sequence {comparison} ?4)"
-            );
-            let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                .bind(&start_utc)
-                .bind(&end_utc)
-                .bind(query.instance_id)
-                .bind(sequence)
-                .fetch_one(&state.pool)
-                .await?;
-            if exists {
-                *destination = Some(log_cursor(
-                    &range_scope,
-                    query.instance_id,
-                    direction,
-                    sequence,
-                ));
-            }
-        }
-    }
+    let (previous_cursor, next_cursor) = if let (Some(first), Some(last)) =
+        (logs.first(), logs.last())
+    {
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM audit_events WHERE {LOG_SCOPE} AND sequence > ?4), \
+                    EXISTS(SELECT 1 FROM audit_events WHERE {LOG_SCOPE} AND sequence < ?5)"
+        );
+        let (has_newer, has_older): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(&start_utc)
+            .bind(&end_utc)
+            .bind(query.instance_id)
+            .bind(first.sequence)
+            .bind(last.sequence)
+            .fetch_one(&state.pool)
+            .await?;
+        (
+            has_newer.then(|| log_cursor(&range_scope, query.instance_id, "newer", first.sequence)),
+            has_older.then(|| log_cursor(&range_scope, query.instance_id, "older", last.sequence)),
+        )
+    } else {
+        (None, None)
+    };
     Ok(Json(AdminLogs {
         end_date: (date != end_date).then_some(end_date),
         date,
@@ -265,7 +254,7 @@ mod tests {
             "2026-09-23",
             "9999-12-31",
         ] {
-            assert!(valid_calendar_date(date), "{date}");
+            assert!(parse_calendar_date(date).is_some(), "{date}");
         }
         for date in [
             "",
@@ -284,7 +273,7 @@ mod tests {
             "2026-01-01Z",
             "２０２６-01-01",
         ] {
-            assert!(!valid_calendar_date(date), "{date}");
+            assert!(parse_calendar_date(date).is_none(), "{date}");
         }
     }
 }

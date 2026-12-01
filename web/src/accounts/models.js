@@ -1,5 +1,7 @@
 import { cursors, fields, integer, items, record, string, verified } from "../shared/responses.js";
 
+const timestampFormats = new Map();
+
 function isInstance(value) {
   return record(value) && fields(value,
     ["id", "name", "platform", "status", "created_at", "last_seen_at"], string) &&
@@ -45,5 +47,12 @@ export function timestamp(value, locale, t) {
   if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return t("未知", "Unknown");
   const date = new Date(value);
   if (!Number.isFinite(date.valueOf())) return t("未知", "Unknown");
-  return `${date.toLocaleString(locale, { timeZone: "UTC", hourCycle: "h23" })} UTC`;
+  if (!timestampFormats.has(locale)) {
+    timestampFormats.set(locale, new Intl.DateTimeFormat(locale, {
+      timeZone: "UTC", hourCycle: "h23",
+      year: "numeric", month: "numeric", day: "numeric",
+      hour: "numeric", minute: "numeric", second: "numeric",
+    }));
+  }
+  return `${timestampFormats.get(locale).format(date)} UTC`;
 }

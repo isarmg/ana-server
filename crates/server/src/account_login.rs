@@ -8,7 +8,7 @@ use axum::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{auth::AuthContext, error::AppError, routes::AppState};
+use crate::{audit, auth::AuthContext, error::AppError, routes::AppState};
 
 const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$MDEyMzQ1Njc4OWFiY2RlZg$5ZQ3RjSgS3eazD2qv8ZO2Cm50ONQ2RplT/MMLbScSMU";
 const MAX_ACTIVE_DEVICES: i64 = 32;
@@ -134,14 +134,13 @@ pub(crate) async fn login(
         .await?;
         id
     };
-    sqlx::query(
-        "INSERT INTO audit_events(account_id,actor_kind,actor_id,action,entity_kind,entity_id,occurred_at) \
-         VALUES(?,'device',?,'account.login','device',?,datetime('now'))",
+    audit::record_event(
+        &mut transaction,
+        account_id,
+        ("device", Some(device_id)),
+        "account.login",
+        (Some("device"), Some(device_id)),
     )
-    .bind(account_id)
-    .bind(device_id)
-    .bind(device_id)
-    .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;
     Ok((

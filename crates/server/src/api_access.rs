@@ -27,7 +27,7 @@ pub async fn create_api_key(
     ContractJson(request): ContractJson<CreateApiKeyRequest>,
 ) -> Result<(StatusCode, Json<ApiKeyCreated>), AppError> {
     let name = request.name.trim();
-    if name.is_empty() || name.len() > 100 {
+    if !(1..=100).contains(&name.chars().count()) {
         return Err(AppError::bad_request(
             "API key name must contain 1 to 100 characters",
         ));

@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { deviceAction, requestDeviceAction } from "./deviceActions.js";
+import { useDeviceAction } from "./deviceActions.js";
 import { bytes, deviceStatus, timestamp, validateOverview } from "./models.js";
 import { useApp } from "../app/runtime.jsx";
-import { Failure, Pagination, useMutation, useResource } from "../shared/ui.jsx";
+import { Failure, Pagination, useResource } from "../shared/ui.jsx";
 
 function Statistics({ overview, t }) {
   const quota = bytes(overview.quota_bytes) + (overview.unlimited_users > 0 ? t(" + 不限", " + Unlimited") : "");
@@ -37,33 +37,16 @@ function Statistics({ overview, t }) {
 }
 
 export function Overview() {
-  const { t, locale, api, revision, refresh } = useApp();
+  const { t, locale, revision } = useApp();
   const [pageSelection, setPageSelection] = useState(null);
-  const [confirmation, setConfirmation] = useState(null);
   const cursor = pageSelection && pageSelection.revision === revision ? pageSelection.cursor : null;
   const path = cursor === null ? "/api/v1/admin/overview" : `/api/v1/admin/overview?cursor=${encodeURIComponent(cursor)}`;
   const { data, error } = useResource(path, validateOverview, revision);
-  const { busy, error: actionError, clearError, run } = useMutation();
+  const { operation: confirmation, busy, error: actionError, selectDevice, confirmDevice } = useDeviceAction();
 
   function selectPage(nextCursor) {
-    setConfirmation(null);
-    clearError();
+    selectDevice(null);
     setPageSelection({ cursor: nextCursor, revision });
-  }
-
-  function selectDevice(device) {
-    clearError();
-    setConfirmation(device ? deviceAction(device) : null);
-  }
-
-  function confirmDevice() {
-    run(
-      signal => requestDeviceAction(api, confirmation, signal),
-      () => {
-        setConfirmation(null);
-        refresh();
-      },
-    );
   }
 
   const columns = [

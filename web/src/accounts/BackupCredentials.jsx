@@ -1,12 +1,9 @@
 import { useApp } from "../app/runtime.jsx";
 import { Failure, useMutation } from "../shared/ui.jsx";
 import { validateEmpty } from "../shared/responses.js";
+import { displayNamePattern } from "./displayName.js";
 import { validateUser } from "./models.js";
 import { passwordPattern, usernamePattern } from "../auth/credentials.js";
-
-// Match the server's trimmed Unicode code-point limit, not HTML's UTF-16 maxlength.
-const displayNameEdge = String.raw`[^\p{White_Space}\p{Cc}]`;
-const displayNamePattern = String.raw`\p{White_Space}*${displayNameEdge}(?:\P{Cc}{0,30}${displayNameEdge})?\p{White_Space}*`;
 
 export function CreateBackupAccount() {
   const mutation = useMutation();

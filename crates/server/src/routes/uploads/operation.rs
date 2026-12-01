@@ -21,8 +21,8 @@ use crate::{
     storage::ObjectState,
     upload_commit,
     upload_records::{
-        BlobCandidate, SUPERSEDED_REASON, ensure_quota, is_superseded, load_blob_candidate,
-        missing_parts, publish_asset_metadata, upsert_resource,
+        SUPERSEDED_REASON, ensure_quota, is_superseded, load_blob_candidate, missing_parts,
+        publish_asset_metadata, upsert_resource,
     },
 };
 
@@ -52,21 +52,15 @@ pub(super) async fn create_upload(
     let policy = account_policy_for_update(&mut transaction, auth.account_id).await?;
     let existing_blob =
         load_blob_candidate(&mut *transaction, auth.account_id, &request.content_blake3).await?;
-    if let Some(BlobCandidate {
-        id: blob_id,
-        storage_path,
-        stored_size,
-        ..
-    }) = existing_blob
-    {
+    if let Some(blob) = existing_blob {
         transaction.rollback().await?;
-        let size_matches = u64::try_from(stored_size).ok() == Some(request.content_size);
+        let size_matches = u64::try_from(blob.stored_size).ok() == Some(request.content_size);
         let file_matches = size_matches
             && state
                 .storage
                 .inspect_object(
                     &policy.storage_path,
-                    &storage_path,
+                    &blob.storage_path,
                     request.content_size,
                     &request.content_blake3,
                 )
@@ -86,24 +80,16 @@ pub(super) async fn create_upload(
             transaction.commit().await?;
             return verified_upload_replay(&state, operation_id, &auth, &manifest, response).await;
         }
-        let blob_still_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM blobs WHERE id = ? AND account_id = ? \
-             AND content_blake3 = ? AND storage_path = ? AND stored_size = ?)",
-        )
-        .bind(blob_id)
-        .bind(auth.account_id)
-        .bind(&request.content_blake3)
-        .bind(&storage_path)
-        .bind(stored_size)
-        .fetch_one(&mut *transaction)
-        .await?;
-        if !blob_still_exists {
+        let current_blob =
+            load_blob_candidate(&mut *transaction, auth.account_id, &request.content_blake3)
+                .await?;
+        if current_blob.as_ref() != Some(&blob) {
             return Err(AppError::conflict(
                 "deduplicated blob changed during verification",
             ));
         }
         let asset_id = reserve_asset(&mut transaction, &auth, &request).await?;
-        let resource_id = upsert_resource(&mut transaction, asset_id, blob_id, &request).await?;
+        let resource_id = upsert_resource(&mut transaction, asset_id, blob.id, &request).await?;
         // Deduplication is a completed backup too. Record it in the same ordered
         // receipt ledger as uploaded resources so an older in-flight upload
         // cannot overwrite this version when it eventually completes.
@@ -124,11 +110,11 @@ pub(super) async fn create_upload(
         .bind(&request.source_resource_id)
         .bind(&request.content_blake3)
         .bind(&manifest)
-        .bind(&storage_path)
+        .bind(&blob.storage_path)
         .bind(&policy.storage_path)
-        .bind(stored_size)
+        .bind(blob.stored_size)
         .bind(&request.content_blake3)
-        .bind(blob_id)
+        .bind(blob.id)
         .bind(resource_id)
         .execute(&mut *transaction)
         .await?;

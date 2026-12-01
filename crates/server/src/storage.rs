@@ -181,7 +181,7 @@ impl LocalStorage {
         drop(file);
 
         if let Err(error) = write_result {
-            cleanup_temporary_best_effort(&mut temporary);
+            temporary.remove_best_effort();
             return Err(error);
         }
         Ok(temporary)
@@ -194,19 +194,18 @@ impl LocalStorage {
         mut temporary: TemporaryPart,
     ) -> Result<(), AppError> {
         let final_path = self.part_path(upload_id, spec.index);
-        match self.files.link_no_replace(temporary.path(), &final_path)? {
-            true => {
-                cleanup_temporary(&mut temporary)?;
-                Ok(())
-            }
-            false => {
-                let existing = existing_part_matches(&self.files, &final_path, spec).await;
-                cleanup_temporary(&mut temporary)?;
-                match existing? {
-                    Some(true) => Ok(()),
-                    Some(false) | None => Err(part_conflict()),
-                }
-            }
+        if self.files.link_no_replace(temporary.path(), &final_path)? {
+            return temporary.remove();
+        }
+        let existing = self
+            .inspect_file(&final_path, spec.size, &spec.blake3)
+            .await;
+        temporary.remove()?;
+        match existing? {
+            ObjectState::Matches => Ok(()),
+            ObjectState::Missing | ObjectState::Mismatch => Err(AppError::conflict(
+                "stored part conflicts with upload manifest",
+            )),
         }
     }
 
@@ -252,22 +251,45 @@ impl LocalStorage {
         expected_blake3: &str,
     ) -> Result<ObjectState, AppError> {
         let key = scoped_blob_key(configured_path, storage_path)?;
-        self.inspect_file(&key, expected_size, expected_blake3)
+        self.inspect_file(key.as_path(), expected_size, expected_blake3)
             .await
     }
 
     async fn inspect_file(
         &self,
-        key: &StorageKey,
+        path: &Path,
         expected_size: u64,
         expected_blake3: &str,
     ) -> Result<ObjectState, AppError> {
-        match existing_file_matches(&self.files, key.as_path(), expected_size, expected_blake3)
-            .await?
-        {
-            None => Ok(ObjectState::Missing),
-            Some(true) => Ok(ObjectState::Matches),
-            Some(false) => Ok(ObjectState::Mismatch),
+        let (file, size) = match self.files.open_read_std(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(ObjectState::Missing);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if size != expected_size {
+            return Ok(ObjectState::Mismatch);
+        }
+        let mut file = fs::File::from_std(file);
+        let mut remaining = expected_size;
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        loop {
+            let read = file.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            let Some(unread) = remaining.checked_sub(read as u64) else {
+                return Ok(ObjectState::Mismatch);
+            };
+            remaining = unread;
+            hasher.update(&buffer[..read]);
+        }
+        if remaining == 0 && hasher.finalize().to_hex().as_str() == expected_blake3 {
+            Ok(ObjectState::Matches)
+        } else {
+            Ok(ObjectState::Mismatch)
         }
     }
 
@@ -282,7 +304,7 @@ impl LocalStorage {
     ) -> Result<(), AppError> {
         let staged = commit_stage_key(configured_path, upload_id, staged_key)?;
         match self
-            .inspect_file(&staged, expected_size, expected_blake3)
+            .inspect_file(staged.as_path(), expected_size, expected_blake3)
             .await?
         {
             ObjectState::Matches => return Ok(()),
@@ -291,10 +313,6 @@ impl LocalStorage {
             }
             ObjectState::Missing => {}
         }
-        let parent = staged.as_path().parent().ok_or_else(invalid_storage_key)?;
-        self.files
-            .ensure_dir(parent)
-            .map_err(AppError::from_upload_write)?;
         let (mut temporary, mut output) =
             TemporaryPart::create(self.files.clone(), staged.as_path().to_path_buf())
                 .map_err(AppError::from_upload_write)?;
@@ -304,7 +322,7 @@ impl LocalStorage {
             let mut buffer = vec![0_u8; 1024 * 1024];
             for part in parts {
                 let part_path = self.part_path(upload_id, part.index);
-                let mut input = match self.files.open_read(&part_path) {
+                let (input, size) = match self.files.open_read_std(&part_path) {
                     Ok(file) => file,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         return Err(AppError::conflict(format!(
@@ -314,33 +332,37 @@ impl LocalStorage {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                let mut part_size = 0_u64;
+                let invalid_part = || {
+                    AppError::conflict(format!(
+                        "part {} no longer matches its manifest",
+                        part.index
+                    ))
+                };
+                if size != part.size {
+                    return Err(invalid_part());
+                }
+                let mut input = fs::File::from_std(input);
+                let mut remaining = part.size;
                 let mut part_hasher = blake3::Hasher::new();
                 loop {
                     let read = input.read(&mut buffer).await?;
                     if read == 0 {
                         break;
                     }
-                    let read = u64::try_from(read)
-                        .map_err(|_| AppError::conflict("assembled content size overflow"))?;
-                    part_size = part_size
-                        .checked_add(read)
-                        .ok_or_else(|| AppError::conflict("assembled content size overflow"))?;
-                    total = total
-                        .checked_add(read)
-                        .ok_or_else(|| AppError::conflict("assembled content size overflow"))?;
-                    let bytes = &buffer[..usize::try_from(read).unwrap_or(buffer.len())];
+                    remaining = remaining
+                        .checked_sub(read as u64)
+                        .ok_or_else(&invalid_part)?;
+                    let bytes = &buffer[..read];
                     part_hasher.update(bytes);
                     content_hasher.update(bytes);
                     write_upload_chunk(&mut output, bytes).await?;
                 }
-                if part_size != part.size || part_hasher.finalize().to_hex().as_str() != part.blake3
-                {
-                    return Err(AppError::conflict(format!(
-                        "part {} no longer matches its manifest",
-                        part.index
-                    )));
+                if remaining != 0 || part_hasher.finalize().to_hex().as_str() != part.blake3 {
+                    return Err(invalid_part());
                 }
+                total = total
+                    .checked_add(part.size)
+                    .ok_or_else(|| AppError::conflict("assembled content size overflow"))?;
             }
             if total != expected_size
                 || content_hasher.finalize().to_hex().as_str() != expected_blake3
@@ -366,7 +388,7 @@ impl LocalStorage {
                 Ok(())
             }
             Err(error) => {
-                cleanup_temporary_best_effort(&mut temporary);
+                temporary.remove_best_effort();
                 Err(error)
             }
         }
@@ -384,7 +406,7 @@ impl LocalStorage {
         let staged = commit_stage_key(configured_path, upload_id, staged_key)?;
         let final_blob = scoped_blob_key(configured_path, final_key)?;
         match self
-            .inspect_file(&staged, expected_size, expected_blake3)
+            .inspect_file(staged.as_path(), expected_size, expected_blake3)
             .await?
         {
             ObjectState::Matches => {}
@@ -399,7 +421,7 @@ impl LocalStorage {
         self.files
             .link_no_replace(staged.as_path(), final_blob.as_path())?;
         if self
-            .inspect_file(&final_blob, expected_size, expected_blake3)
+            .inspect_file(final_blob.as_path(), expected_size, expected_blake3)
             .await?
             != ObjectState::Matches
         {
@@ -524,12 +546,7 @@ impl LocalStorage {
             ));
         }
         let probe = directory.join(&format!(".ana-server-write-test-{}", Uuid::new_v4()));
-        let (mut temporary, mut file) = TemporaryPart::create(self.files.clone(), probe)?;
-        file.write_all(b"ok").await?;
-        file.sync_all().await?;
-        drop(file);
-        cleanup_temporary(&mut temporary)?;
-        Ok(())
+        self.probe_write(probe, b"ok").await
     }
 
     pub fn account_paths_overlap(&self, first: &str, second: &str) -> Result<bool, AppError> {
@@ -543,18 +560,21 @@ impl LocalStorage {
     /// Exercise the same local create/write/fsync/remove path required by uploads.
     pub async fn probe_readiness(&self) -> Result<(), AppError> {
         let probe = PathBuf::from(format!(".ana-server-readiness-{}", Uuid::new_v4()));
+        self.probe_write(probe, b"ana-server-readiness-v1").await
+    }
+
+    async fn probe_write(&self, probe: PathBuf, contents: &[u8]) -> Result<(), AppError> {
         let (mut temporary, mut file) = TemporaryPart::create(self.files.clone(), probe)?;
         let operation = async {
-            file.write_all(b"ana-server-readiness-v1").await?;
+            file.write_all(contents).await?;
             file.sync_all().await?;
             Ok::<(), AppError>(())
         }
         .await;
         drop(file);
-        let cleanup = cleanup_temporary(&mut temporary);
+        let cleanup = temporary.remove();
         operation?;
-        cleanup?;
-        Ok(())
+        cleanup
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -566,21 +586,6 @@ impl LocalStorage {
     pub(crate) fn inject_before_rooted_operation_once(&self, hook: impl FnOnce() + Send + 'static) {
         self.files.inject_before_operation_once(hook);
     }
-}
-
-#[cfg(test)]
-async fn hash_file(files: &RootedFs, path: &Path) -> Result<String, AppError> {
-    let mut file = files.open_read(path)?;
-    let mut hasher = blake3::Hasher::new();
-    let mut buffer = vec![0_u8; 1024 * 1024];
-    loop {
-        let read = file.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hasher.finalize().to_hex().to_string())
 }
 
 fn is_upload_part_name(name: &str) -> bool {
@@ -601,44 +606,6 @@ fn is_upload_temporary_name(name: &str) -> bool {
         && Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
 }
 
-async fn existing_part_matches(
-    files: &RootedFs,
-    path: &Path,
-    spec: &UploadPartSpec,
-) -> Result<Option<bool>, AppError> {
-    existing_file_matches(files, path, spec.size, &spec.blake3).await
-}
-
-async fn existing_file_matches(
-    files: &RootedFs,
-    path: &Path,
-    expected_size: u64,
-    expected_blake3: &str,
-) -> Result<Option<bool>, AppError> {
-    let mut file = match files.open_read(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let mut total = 0_u64;
-    let mut hasher = blake3::Hasher::new();
-    let mut buffer = vec![0_u8; 1024 * 1024];
-    loop {
-        let read = file.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        total = total.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
-        if total > expected_size {
-            return Ok(Some(false));
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(Some(
-        total == expected_size && hasher.finalize().to_hex().as_str() == expected_blake3,
-    ))
-}
-
 async fn write_upload_chunk(
     writer: &mut (impl AsyncWrite + Unpin),
     bytes: &[u8],
@@ -647,10 +614,6 @@ async fn write_upload_chunk(
         .write_all(bytes)
         .await
         .map_err(AppError::from_upload_write)
-}
-
-fn part_conflict() -> AppError {
-    AppError::conflict("stored part conflicts with upload manifest")
 }
 
 pub(crate) struct TemporaryPart {
@@ -681,6 +644,12 @@ impl TemporaryPart {
         self.remove_on_drop = false;
         Ok(())
     }
+
+    fn remove_best_effort(&mut self) {
+        if let Err(error) = self.remove() {
+            tracing::warn!(?error, "failed to durably clean temporary upload part");
+        }
+    }
 }
 
 impl Drop for TemporaryPart {
@@ -694,16 +663,6 @@ impl Drop for TemporaryPart {
                 "failed to clean temporary upload part"
             );
         }
-    }
-}
-
-fn cleanup_temporary(temporary: &mut TemporaryPart) -> Result<(), AppError> {
-    temporary.remove()
-}
-
-fn cleanup_temporary_best_effort(temporary: &mut TemporaryPart) {
-    if let Err(error) = cleanup_temporary(temporary) {
-        tracing::warn!(?error, "failed to durably clean temporary upload part");
     }
 }
 
@@ -1008,17 +967,10 @@ mod tests {
             .await
             .expect("store multi-frame part");
         assert_eq!(
-            fs::metadata(storage.test_path(&storage.part_path(upload_id, spec.index)))
+            fs::read(storage.test_path(&storage.part_path(upload_id, spec.index)))
                 .await
-                .expect("read stored part metadata")
-                .len(),
-            size as u64
-        );
-        assert_eq!(
-            hash_file(&storage.files, &storage.part_path(upload_id, spec.index),)
-                .await
-                .expect("hash stored multi-frame part"),
-            spec.blake3
+                .expect("read stored multi-frame part"),
+            content
         );
         assert_no_temporary_parts(&storage, upload_id).await;
 
@@ -1086,10 +1038,10 @@ mod tests {
         }
 
         assert_eq!(
-            hash_file(&storage.files, &storage.part_path(upload_id, spec.index),)
+            fs::read(storage.test_path(&storage.part_path(upload_id, spec.index)))
                 .await
-                .expect("hash concurrently stored part"),
-            spec.blake3
+                .expect("read concurrently stored part"),
+            content
         );
         assert_eq!(
             entry_names(&storage.test_path(&storage.upload_dir(upload_id))).await,

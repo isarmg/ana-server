@@ -1,3 +1,5 @@
+use std::io::{BufRead, BufReader, Seek};
+
 use crate::platform::server_http::ContractPath;
 use crate::{auth::AuthContext, error::AppError, routes::AppState};
 use axum::{
@@ -6,6 +8,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use image::ImageDecoder;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
@@ -211,14 +214,10 @@ pub(crate) async fn reserve_preview_workers_for_test() -> tokio::sync::OwnedSema
         .unwrap()
 }
 
-async fn run_preview_worker<T, F>(
+async fn run_preview_worker(
     permit: tokio::sync::OwnedSemaphorePermit,
-    work: F,
-) -> Result<T, AppError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, String> + Send + 'static,
-{
+    work: impl FnOnce() -> image::ImageResult<Bytes> + Send + 'static,
+) -> Result<Bytes, AppError> {
     tokio::task::spawn_blocking(move || {
         // The blocking decoder continues after its HTTP waiter is cancelled.
         // Keep admission until that decoder has actually finished.
@@ -233,6 +232,26 @@ where
             "image format or dimensions unsupported; use original",
         )
     })
+}
+
+fn encode_jpeg_preview(
+    source: impl BufRead + Seek,
+    mut limits: image::Limits,
+) -> image::ImageResult<Bytes> {
+    let mut reader = image::ImageReader::new(source).with_guessed_format()?;
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder()?;
+    // The orientation-aware decoder path must reserve the decoded buffer just
+    // as ImageReader::decode does.
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation()?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
+    let small = decoded.thumbnail(1600, 1600).into_rgb8();
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85).encode_image(&small)?;
+    Ok(Bytes::from(bytes))
 }
 
 pub async fn preview(
@@ -267,30 +286,17 @@ pub async fn preview(
         let bytes = if let Some(bytes) = cached_preview(&key) {
             bytes
         } else {
-            let (file, _) = state
+            let (file, size) = state
                 .storage
                 .open_blob(&object.account_path, &object.storage_path)?;
-            let bytes = run_preview_worker(permit, move || -> Result<Bytes, String> {
-                use image::ImageDecoder;
-                let mut reader = image::ImageReader::new(std::io::BufReader::new(file))
-                    .with_guessed_format()
-                    .map_err(|e| e.to_string())?;
+            let bytes = run_preview_worker(permit, move || {
                 let mut limits = image::Limits::default();
                 limits.max_alloc = Some(256 * 1024 * 1024);
                 limits.max_image_width = Some(20000);
                 limits.max_image_height = Some(20000);
-                reader.limits(limits);
-                let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
-                let orientation = decoder.orientation().map_err(|e| e.to_string())?;
-                let mut decoded =
-                    image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-                decoded.apply_orientation(orientation);
-                let small = decoded.thumbnail(1600, 1600).into_rgb8();
-                let mut bytes = Vec::new();
-                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
-                    .encode_image(&small)
-                    .map_err(|e| e.to_string())?;
-                Ok(Bytes::from(bytes))
+                // Some decoders load the entire encoded source into memory.
+                limits.reserve(size)?;
+                encode_jpeg_preview(BufReader::new(file), limits)
             })
             .await?;
             let mut cache = PREVIEWS.lock().unwrap_or_else(|p| p.into_inner());
@@ -322,7 +328,7 @@ mod tests {
         let caller = tokio::spawn(run_preview_worker(permit, move || {
             started.send(()).unwrap();
             wait_finish.recv().unwrap();
-            Ok(vec![1_u8])
+            Ok(Bytes::from_static(&[1]))
         }));
         began.await.unwrap();
         caller.abort();
@@ -353,11 +359,31 @@ mod tests {
         let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
         let permit = slots.clone().acquire_owned().await.unwrap();
         assert!(
-            run_preview_worker::<Vec<u8>, _>(permit, || Err("invalid image".into()))
-                .await
-                .is_err()
+            run_preview_worker(
+                permit,
+                || Err(std::io::Error::other("invalid image").into())
+            )
+            .await
+            .is_err()
         );
         assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[test]
+    fn preview_reserves_decoded_pixels_before_allocation() {
+        let mut encoded = Vec::new();
+        let pixels = image::RgbImage::new(16, 16);
+        image::codecs::jpeg::JpegEncoder::new(&mut encoded)
+            .encode_image(&pixels)
+            .unwrap();
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(16 * 16 * 3 - 1);
+        let error = encode_jpeg_preview(std::io::Cursor::new(encoded), limits).unwrap_err();
+        assert!(matches!(
+            error,
+            image::ImageError::Limits(error)
+                if error.kind() == image::error::LimitErrorKind::InsufficientMemory
+        ));
     }
 
     #[test]

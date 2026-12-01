@@ -119,11 +119,6 @@ mod platform {
             Ok(File::from(fd))
         }
 
-        pub(crate) fn open_read(&self, path: &Path) -> std::io::Result<tokio::fs::File> {
-            let (file, _) = self.open_read_std(path)?;
-            Ok(tokio::fs::File::from_std(file))
-        }
-
         pub(crate) fn open_read_std(&self, path: &Path) -> std::io::Result<(File, u64)> {
             validate_relative(path)?;
             self.run_before_operation_hook();
@@ -486,10 +481,6 @@ mod platform {
         }
 
         pub(crate) fn create_new_std(&self, _path: &Path) -> std::io::Result<std::fs::File> {
-            Err(unsupported())
-        }
-
-        pub(crate) fn open_read(&self, _path: &Path) -> std::io::Result<tokio::fs::File> {
             Err(unsupported())
         }
 

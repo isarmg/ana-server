@@ -4,7 +4,7 @@ use axum::{
     extract::{Extension, State},
     routing::get,
 };
-use sqlx::{Row, SqlitePool};
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use uuid::Uuid;
 
 use crate::{
@@ -25,28 +25,9 @@ async fn list_resources(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<Vec<ResourceManifest>>, AppError> {
-    let rows = sqlx::query(
-        r#"
-        SELECT r.id AS resource_id, r.asset_id, r.source_resource_id, r.role, r.filename,
-               r.mime_type, r.metadata,
-               a.source_asset_id, a.media_kind, a.source_created_at_ms,
-               b.plaintext_size, b.content_blake3, b.part_manifest
-        FROM resources r
-        JOIN assets a ON a.id = r.asset_id
-        JOIN blobs b ON b.id = r.blob_id
-        WHERE a.account_id = ? AND a.deleted_at IS NULL
-        ORDER BY a.source_created_at_ms DESC, r.created_at DESC
-        LIMIT 1000
-        "#,
-    )
-    .bind(auth.account_id)
-    .fetch_all(&state.pool)
-    .await?;
-    let resources = rows
-        .iter()
-        .map(resource_manifest_from_row)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(resources))
+    Ok(Json(
+        load_manifests(&state.pool, auth.account_id, None).await?,
+    ))
 }
 
 async fn resource_manifest(
@@ -54,17 +35,19 @@ async fn resource_manifest(
     Extension(auth): Extension<AuthContext>,
     ContractPath(resource_id): ContractPath<Uuid>,
 ) -> Result<Json<ResourceManifest>, AppError> {
-    Ok(Json(
-        load_manifest(&state.pool, auth.account_id, resource_id).await?,
-    ))
+    let manifest = load_manifests(&state.pool, auth.account_id, Some(resource_id))
+        .await?
+        .pop()
+        .ok_or_else(|| AppError::not_found("resource not found"))?;
+    Ok(Json(manifest))
 }
 
-async fn load_manifest(
+async fn load_manifests(
     pool: &SqlitePool,
     account_id: Uuid,
-    resource_id: Uuid,
-) -> Result<ResourceManifest, AppError> {
-    let row = sqlx::query(
+    resource_id: Option<Uuid>,
+) -> Result<Vec<ResourceManifest>, AppError> {
+    let mut query = QueryBuilder::<Sqlite>::new(
         r#"
         SELECT r.id AS resource_id, r.asset_id, r.source_resource_id, r.role, r.filename,
                r.mime_type, r.metadata,
@@ -73,15 +56,18 @@ async fn load_manifest(
         FROM resources r
         JOIN assets a ON a.id = r.asset_id
         JOIN blobs b ON b.id = r.blob_id
-        WHERE r.id = ? AND a.account_id = ?
-        "#,
-    )
-    .bind(resource_id)
-    .bind(account_id)
-    .fetch_optional(pool)
-    .await?
-    .ok_or_else(|| AppError::not_found("resource not found"))?;
-    resource_manifest_from_row(&row)
+        WHERE a.account_id = "#,
+    );
+    query.push_bind(account_id);
+    if let Some(id) = resource_id {
+        query.push(" AND r.id = ").push_bind(id);
+    } else {
+        query.push(
+            " AND a.deleted_at IS NULL ORDER BY a.source_created_at_ms DESC, r.created_at DESC LIMIT 1000",
+        );
+    }
+    let rows = query.build().fetch_all(pool).await?;
+    rows.iter().map(resource_manifest_from_row).collect()
 }
 
 fn resource_manifest_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ResourceManifest, AppError> {

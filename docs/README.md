@@ -16,7 +16,7 @@ ana-server 接收 ana 手机客户端的照片和视频，并提供浏览器管�
 - [图库 API](gallery-api.md)、[接口消费者](interface-consumers.md)。
 - [架构](architecture.md)、[功能设计参考](feature-inventory-and-tradeoffs.md)、[仓库职责](repository-boundary.md)。
 - [账号设置](account-settings.md)、[公共支撑](common-support.md)、[安全审查](unsafe-audit.md)。
-- [当前 2.0.0 发行说明](releases/2.0.0.md)
+- [当前 2.0.1 发行说明](releases/2.0.1.md)
 
 新安装的数据库身份为 `ana-server/v1`，结构修订为 2。旧库不能原地使用，见[切换说明](server-release-readme.md#从结构修订-1-切换)。
 

@@ -5,7 +5,7 @@ use serde::Serialize;
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use uuid::Uuid;
 
-use crate::{error::AppError, platform::server_http::ContractPath, routes::AppState};
+use crate::{audit, error::AppError, platform::server_http::ContractPath, routes::AppState};
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct AdminInstance {
@@ -40,7 +40,13 @@ pub(crate) async fn revoke_instance(
         .await?;
     sqlx::query("UPDATE api_keys SET revoked_at = datetime('now') WHERE device_id = ? AND revoked_at IS NULL")
         .bind(id).execute(&mut *transaction).await?;
-    write_instance_audit(&mut transaction, account_id, id, "device.instance.revoke").await?;
+    audit::record_administrator_action(
+        &mut transaction,
+        account_id,
+        "device.instance.revoke",
+        ("device", id),
+    )
+    .await?;
     transaction.commit().await?;
     tracing::info!(event = "ana-server.instance.revoked", instance_id = %id, instance_type = "device");
     Ok(StatusCode::NO_CONTENT)
@@ -62,12 +68,25 @@ pub(crate) async fn remove_instance(
     if status != "revoked" {
         return Err(AppError::conflict("revoke the device before deleting it"));
     }
-    let references: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM assets WHERE device_id=?) + (SELECT COUNT(*) FROM uploads WHERE device_id=?) + (SELECT COUNT(*) FROM albums WHERE device_id=?) + (SELECT COUNT(*) FROM api_keys WHERE device_id=? AND revoked_at IS NULL)")
-        .bind(id).bind(id).bind(id).bind(id).fetch_one(&mut *transaction).await?;
-    if references != 0 {
+    let has_references: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM assets WHERE device_id=?1) \
+             OR EXISTS(SELECT 1 FROM uploads WHERE device_id=?1) \
+             OR EXISTS(SELECT 1 FROM albums WHERE device_id=?1) \
+             OR EXISTS(SELECT 1 FROM api_keys WHERE device_id=?1 AND revoked_at IS NULL)",
+    )
+    .bind(id)
+    .fetch_one(&mut *transaction)
+    .await?;
+    if has_references {
         return Err(AppError::conflict("device still owns backup records"));
     }
-    write_instance_audit(&mut transaction, account_id, id, "device.instance.delete").await?;
+    audit::record_administrator_action(
+        &mut transaction,
+        account_id,
+        "device.instance.delete",
+        ("device", id),
+    )
+    .await?;
     sqlx::query("DELETE FROM devices WHERE id=?")
         .bind(id)
         .execute(&mut *transaction)
@@ -77,18 +96,7 @@ pub(crate) async fn remove_instance(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn write_instance_audit(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    account_id: Uuid,
-    id: Uuid,
-    action: &str,
-) -> Result<(), AppError> {
-    sqlx::query("INSERT INTO audit_events(account_id,actor_kind,action,entity_kind,entity_id,occurred_at) VALUES(?,'administrator',?,'device',?,datetime('now'))")
-        .bind(account_id).bind(action).bind(id).execute(&mut **transaction).await?;
-    Ok(())
-}
-
-const INSTANCE_ONLINE: &str = "(d.status='active' AND d.token_hash IS NOT NULL AND d.last_seen_at IS NOT NULL AND d.last_seen_at>=datetime('now','-10 minutes'))";
+pub(super) const INSTANCE_ONLINE: &str = "(d.status='active' AND d.token_hash IS NOT NULL AND d.last_seen_at IS NOT NULL AND d.last_seen_at>=datetime('now','-10 minutes'))";
 const INSTANCE_TIE_BREAK: &str = "(d.status='active') DESC,d.last_seen_at DESC,d.id";
 
 fn instance_select() -> String {
