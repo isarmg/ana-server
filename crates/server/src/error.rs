@@ -31,6 +31,16 @@ impl AppError {
         }
     }
 
+    pub(crate) fn from_upload_write(error: std::io::Error) -> Self {
+        let storage_full = error.kind() == std::io::ErrorKind::StorageFull;
+        let mut failure = Self::from(error);
+        // A full disk before publication can recover after space is freed.
+        if storage_full {
+            failure.envelope.retryable = true;
+        }
+        failure
+    }
+
     pub(crate) fn message(&self) -> &str {
         &self.envelope.message
     }

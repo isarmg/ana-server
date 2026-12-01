@@ -5,7 +5,7 @@ use axum::{body::Body, http::StatusCode};
 use futures_util::TryStreamExt as _;
 use tokio::{
     fs,
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
 };
 use uuid::Uuid;
 
@@ -140,7 +140,8 @@ impl LocalStorage {
             index = spec.index,
             request_id = Uuid::new_v4()
         ));
-        let (mut temporary, mut file) = TemporaryPart::create(self.files.clone(), temporary_path)?;
+        let (mut temporary, mut file) = TemporaryPart::create(self.files.clone(), temporary_path)
+            .map_err(AppError::from_upload_write)?;
         let max_part_bytes = u64::try_from(max_part_bytes).unwrap_or(u64::MAX);
         let mut body = body.into_data_stream();
         let write_result = async {
@@ -164,7 +165,7 @@ impl LocalStorage {
                 if total > spec.size {
                     return Err(AppError::bad_request("part size does not match manifest"));
                 }
-                file.write_all(&chunk).await?;
+                write_upload_chunk(&mut file, &chunk).await?;
                 hasher.update(&chunk);
             }
             if total != spec.size {
@@ -173,7 +174,7 @@ impl LocalStorage {
             if hasher.finalize().to_hex().as_str() != spec.blake3 {
                 return Err(AppError::bad_request("part hash does not match manifest"));
             }
-            file.sync_all().await?;
+            file.sync_all().await.map_err(AppError::from_upload_write)?;
             Ok::<(), AppError>(())
         }
         .await;
@@ -291,9 +292,12 @@ impl LocalStorage {
             ObjectState::Missing => {}
         }
         let parent = staged.as_path().parent().ok_or_else(invalid_storage_key)?;
-        self.files.ensure_dir(parent)?;
+        self.files
+            .ensure_dir(parent)
+            .map_err(AppError::from_upload_write)?;
         let (mut temporary, mut output) =
-            TemporaryPart::create(self.files.clone(), staged.as_path().to_path_buf())?;
+            TemporaryPart::create(self.files.clone(), staged.as_path().to_path_buf())
+                .map_err(AppError::from_upload_write)?;
         let result = async {
             let mut total = 0_u64;
             let mut content_hasher = blake3::Hasher::new();
@@ -328,7 +332,7 @@ impl LocalStorage {
                     let bytes = &buffer[..usize::try_from(read).unwrap_or(buffer.len())];
                     part_hasher.update(bytes);
                     content_hasher.update(bytes);
-                    output.write_all(bytes).await?;
+                    write_upload_chunk(&mut output, bytes).await?;
                 }
                 if part_size != part.size || part_hasher.finalize().to_hex().as_str() != part.blake3
                 {
@@ -345,14 +349,19 @@ impl LocalStorage {
                     "assembled content does not match upload manifest",
                 ));
             }
-            output.sync_all().await?;
+            output
+                .sync_all()
+                .await
+                .map_err(AppError::from_upload_write)?;
             Ok::<(), AppError>(())
         }
         .await;
         drop(output);
         match result {
             Ok(()) => {
-                self.files.sync_parent(staged.as_path())?;
+                self.files
+                    .sync_parent(staged.as_path())
+                    .map_err(AppError::from_upload_write)?;
                 temporary.remove_on_drop = false;
                 Ok(())
             }
@@ -630,6 +639,16 @@ async fn existing_file_matches(
     ))
 }
 
+async fn write_upload_chunk(
+    writer: &mut (impl AsyncWrite + Unpin),
+    bytes: &[u8],
+) -> Result<(), AppError> {
+    writer
+        .write_all(bytes)
+        .await
+        .map_err(AppError::from_upload_write)
+}
+
 fn part_conflict() -> AppError {
     AppError::conflict("stored part conflicts with upload manifest")
 }
@@ -641,7 +660,7 @@ pub(crate) struct TemporaryPart {
 }
 
 impl TemporaryPart {
-    fn create(files: RootedFs, path: PathBuf) -> Result<(Self, fs::File), AppError> {
+    fn create(files: RootedFs, path: PathBuf) -> std::io::Result<(Self, fs::File)> {
         let file = files.create_new(&path)?;
         Ok((
             Self {
@@ -804,6 +823,82 @@ mod tests {
     use std::{os::unix::fs::symlink, time::Duration};
     use tokio::{io::AsyncReadExt, task::JoinSet};
     use tokio_util::io::ReaderStream;
+
+    #[tokio::test]
+    async fn interrupted_upload_chunk_retries_only_when_storage_is_full() {
+        use axum::{body::to_bytes, response::IntoResponse};
+        use std::{
+            io,
+            pin::Pin,
+            task::{Context, Poll},
+        };
+
+        struct PartWriter {
+            failure: Option<io::ErrorKind>,
+            written: Vec<u8>,
+        }
+
+        impl AsyncWrite for PartWriter {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                bytes: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                if let Some(kind) = self.failure.take() {
+                    return Poll::Ready(Err(kind.into()));
+                }
+                self.written.extend_from_slice(bytes);
+                Poll::Ready(Ok(bytes.len()))
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        assert_eq!(
+            io::Error::from(rustix::io::Errno::NOSPC).kind(),
+            io::ErrorKind::StorageFull
+        );
+        let chunk = b"ordinary photo part";
+        for (kind, retryable) in [
+            (io::ErrorKind::StorageFull, true),
+            (io::ErrorKind::PermissionDenied, false),
+        ] {
+            let mut writer = PartWriter {
+                failure: Some(kind),
+                written: Vec::new(),
+            };
+            let response = write_upload_chunk(&mut writer, chunk)
+                .await
+                .unwrap_err()
+                .into_response();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let json: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap())
+                    .unwrap();
+            assert_eq!(json["code"], "internal_error");
+            assert_eq!(json["message"], "storage error");
+            assert_eq!(json["retryable"], retryable, "{kind:?}");
+            assert!(writer.written.is_empty());
+            if retryable {
+                write_upload_chunk(&mut writer, chunk).await.unwrap();
+                assert_eq!(writer.written.as_slice(), chunk);
+            }
+        }
+
+        // The generic I/O classification used by final publication is unchanged.
+        let response = AppError::from(io::Error::from(io::ErrorKind::StorageFull)).into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["code"], "internal_error");
+        assert_eq!(json["retryable"], false);
+    }
 
     struct TestRoot {
         path: PathBuf,
