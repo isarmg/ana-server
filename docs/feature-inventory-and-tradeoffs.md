@@ -165,7 +165,7 @@ React 管理页、配置与 systemd、发行 identity/manifest、CI/脚本、正
 | MED-R-014 | 仓库内的安装工具 systemd 模板，以 isarmg-ana-server 运行，配置/logs/run都由ROOT派生，业务状态允许显式外置 | `tools/install/templates` | 保障 | 高 | 错账户或权限扩大主机范围 | unit escaping、service identity、writable_paths |
 | MED-R-015 | 安装脚本初始化；升级先下载并核验 SHA-256，再停服、XSSC备份/当前结构只读检查/替换、启动和就绪检查，失败恢复 | 安装工具、XSSC | 保障 | 高 | 误初始化或换密钥破坏实例 | 初装、并发、升级/回滚、密钥与账号保持 |
 | MED-R-016 | 本仓库 CI 覆盖 Rust、管理 Web、协议与 ana-server 发行；移动端 CI 属于 ana 仓库 | `.github/workflows`、`scripts/` | 开发运维 | 高 | 任一平台可在 wire/FFI 漂移时独立发布 | clean checkout jobs、平台矩阵、lock mode |
-| MED-R-017 | Rust 固定 1.99.0；Web Node/toolchain 与 Cargo/npm locks 均固定 | toolchain/version/lock files | 开发运维 | 中 | 解析随时间变化，制品难复现 | `--locked`、`npm ci`、version output |
+| MED-R-017 | Rust 固定 1.100.0；Web Node/toolchain 与 Cargo/npm locks 均固定 | toolchain/version/lock files | 开发运维 | 中 | 解析随时间变化，制品难复现 | `--locked`、`npm ci`、version output |
 | MED-R-018 | 中文 README、学习、流程、功能取舍和运维文档是发行/维护闭包 | `README.md`、`docs/` | 开发运维 | 低 | 跨五种语言/平台的知识只能口头传递 | 链接、命令、代码锚点和 schema hash 抽查 |
 
 ## 9. 明确边界与产品取舍

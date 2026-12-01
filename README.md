@@ -18,7 +18,7 @@ The server manages application authentication, verified instance and file quotas
 
 See the [documentation](docs/README.md).
 
-管理后台使用 React 和 Vite。准备 Rust 1.99.0 和 Node.js 26.7.0 后，在仓库根目录构建。npm 和 Cargo 根据锁文件从各自的注册表获取依赖。
+管理后台使用 React 和 Vite。准备 Rust 1.100.0 和 Node.js 26.7.0 后，在仓库根目录构建。npm 和 Cargo 根据锁文件从各自的注册表获取依赖。
 
 ```sh
 npm ci --prefix web --ignore-scripts --no-audit

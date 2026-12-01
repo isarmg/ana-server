@@ -2,7 +2,7 @@
 name = "ana-server-installer"
 version = "2.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "Apache-2.0"
 description = "Independent first-install and explicit offline product maintenance"
 publish = false
