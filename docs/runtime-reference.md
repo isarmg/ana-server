@@ -16,6 +16,7 @@ Session 是固定平台策略，不提供产品级 TTL 配置。管理员登录�
 `previous_cursor`、`next_cursor` 和全局 `online_users`。其余全局 total/unlimited/used/pending/quota
 由 SQL 聚合全部数据，不按当前页推断。按名称 NOCASE、原名、稳定 UUID 排序，使用原样返回的 cursor
 正反翻页；名称重复或锚点行被删除仍可继续，刷新、创建和删除后返回第一页以核对最新列表。
+总览的代表设备与详情设备列表均优先展示在线设备。
 `GET /api/v1/admin/users/{account_id}` 直接读取单个详情，`PUT` 保存后也不扫描全表。
 密码账号最多同时保留 32 个活跃设备。列表与详情响应预算为 1 MiB、时限 10 秒，错误/空页
 与真正零实例分别表达，超出 JavaScript 精确整数范围的统计明确失败，不截断或重写存量数据。

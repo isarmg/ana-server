@@ -88,11 +88,17 @@ async fn write_instance_audit(
     Ok(())
 }
 
-const INSTANCE_SELECT: &str = "SELECT d.id,d.account_id,d.name,d.platform,d.status, \
-    (d.status='active' AND d.token_hash IS NOT NULL AND d.last_seen_at IS NOT NULL AND d.last_seen_at>=datetime('now','-10 minutes')) online, \
-    strftime('%Y-%m-%dT%H:%M:%SZ',d.created_at) created_at, \
-    COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ',d.last_seen_at),'') last_seen_at \
-    FROM devices d";
+const INSTANCE_ONLINE: &str = "(d.status='active' AND d.token_hash IS NOT NULL AND d.last_seen_at IS NOT NULL AND d.last_seen_at>=datetime('now','-10 minutes'))";
+const INSTANCE_TIE_BREAK: &str = "(d.status='active') DESC,d.last_seen_at DESC,d.id";
+
+fn instance_select() -> String {
+    format!(
+        "SELECT d.id,d.account_id,d.name,d.platform,d.status,{INSTANCE_ONLINE} AS online, \
+         strftime('%Y-%m-%dT%H:%M:%SZ',d.created_at) created_at, \
+         COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ',d.last_seen_at),'') last_seen_at \
+         FROM devices d"
+    )
+}
 
 fn row_to_instance(row: sqlx::sqlite::SqliteRow) -> Result<AdminInstance, AppError> {
     let id: Uuid = row.try_get("id")?;
@@ -107,7 +113,7 @@ fn row_to_instance(row: sqlx::sqlite::SqliteRow) -> Result<AdminInstance, AppErr
     })
 }
 
-// The overview shows one representative device per account.
+// The overview shows one representative device per account, preferring an online device.
 pub(super) async fn representative_instances(
     pool: &SqlitePool,
     accounts: impl ExactSizeIterator<Item = Uuid>,
@@ -116,13 +122,13 @@ pub(super) async fn representative_instances(
     if accounts.len() == 0 {
         return Ok(instances);
     }
-    let mut query = QueryBuilder::<Sqlite>::new(INSTANCE_SELECT);
     // Rank devices once for each selected account, then load the winning rows.
-    query.push(
-        " WHERE d.id IN (SELECT (SELECT first.id FROM devices first WHERE first.account_id=a.id \
-         ORDER BY (first.status='active') DESC,first.last_seen_at DESC,first.id LIMIT 1) \
+    let mut query = QueryBuilder::<Sqlite>::new(format!(
+        "{} WHERE d.id IN (SELECT (SELECT d.id FROM devices d WHERE d.account_id=a.id \
+         ORDER BY {INSTANCE_ONLINE} DESC,{INSTANCE_TIE_BREAK} LIMIT 1) \
          FROM accounts a WHERE a.id IN (",
-    );
+        instance_select()
+    ));
     let mut ids = query.separated(",");
     for id in accounts {
         ids.push_bind(id);
@@ -139,8 +145,8 @@ pub(super) async fn load_account_instances(
     account_id: Uuid,
 ) -> Result<Vec<AdminInstance>, AppError> {
     let sql = format!(
-        "{INSTANCE_SELECT} WHERE d.account_id=? ORDER BY \
-        (d.status='active') DESC,d.last_seen_at DESC,d.id LIMIT 100"
+        "{} WHERE d.account_id=? ORDER BY online DESC,{INSTANCE_TIE_BREAK} LIMIT 100",
+        instance_select()
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(account_id)

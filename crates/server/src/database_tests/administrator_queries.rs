@@ -404,33 +404,69 @@ async fn administrator_overview_chooses_each_accounts_representative_device() {
         .to_owned();
     let login_body = json_body(login).await;
     let csrf = login_body["csrf_token"].as_str().unwrap();
-    let get = |uri: &str| json_request(Method::GET, uri, json!({}), None, Some((&cookie, csrf)));
-    let overview = json_body(send(&app, get("/api/v1/admin/overview"), StatusCode::OK).await).await;
-    let users = overview["users"].as_array().unwrap();
-    let instances = |account: Uuid| {
-        let user = users.iter().find(|user| user["id"] == account.to_string());
-        user.unwrap()["instances"].as_array().unwrap()
+    let get = async |uri: &str| {
+        let request = json_request(Method::GET, uri, json!({}), None, Some((&cookie, csrf)));
+        json_body(send(&app, request, StatusCode::OK).await).await
     };
-    let selected = instances(owner);
+    let detail_path = format!("/api/v1/admin/users/{owner}");
+    let overview_path = "/api/v1/admin/overview";
+    let overview = get(overview_path).await;
+    fn instances(overview: &Value, account: Uuid) -> &[Value] {
+        overview["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|user| user["id"] == account.to_string())
+            .unwrap()["instances"]
+            .as_array()
+            .unwrap()
+    }
+    let selected = instances(&overview, owner);
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0]["id"], winner.to_string());
     assert_eq!(selected[0]["status"], "active");
     assert_eq!(selected[0]["online"], false);
-    assert_eq!(instances(other).len(), 1);
-    assert_eq!(instances(other)[0]["id"], other_device.to_string());
-    assert!(instances(empty).is_empty());
+    assert_eq!(instances(&overview, other).len(), 1);
+    assert_eq!(
+        instances(&overview, other)[0]["id"],
+        other_device.to_string()
+    );
+    assert!(instances(&overview, empty).is_empty());
 
-    let detail = json_body(
-        send(
-            &app,
-            get(&format!("/api/v1/admin/users/{owner}")),
-            StatusCode::OK,
-        )
-        .await,
-    )
-    .await;
+    let detail = get(&detail_path).await;
     assert_eq!(detail["instances"].as_array().unwrap().len(), 4);
     assert_eq!(selected[0], detail["instances"][0]);
+
+    let (older_token, newer_token) = ("representative-older-device", "representative-newer-device");
+    for (id, age, token) in [
+        (old_device, "-2 minutes", older_token),
+        (winner, "-1 minute", newer_token),
+    ] {
+        sqlx::query("UPDATE devices SET last_seen_at=datetime('now',?), token_hash=? WHERE id=?")
+            .bind(age)
+            .bind(sha2::Sha256::digest(token.as_bytes()).to_vec())
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let logout = |token| authorized_request(Method::POST, "/v1/auth/logout", token, Body::empty());
+    send(&app, logout(newer_token), StatusCode::NO_CONTENT).await;
+    let overview = get(overview_path).await;
+    assert_eq!(overview["online_users"], 2);
+    let selected = &instances(&overview, owner)[0];
+    assert_eq!(selected["online"], true);
+    assert_eq!(selected["id"], old_device.to_string());
+    let detail = get(&detail_path).await;
+    assert_eq!(*selected, detail["instances"][0]);
+
+    send(&app, logout(older_token), StatusCode::NO_CONTENT).await;
+    let overview = get(overview_path).await;
+    assert_eq!(overview["online_users"], 1);
+    let selected = &instances(&overview, owner)[0];
+    assert_eq!(selected["online"], false);
+    assert_eq!(selected["id"], winner.to_string());
+    assert_eq!(*selected, get(&detail_path).await["instances"][0]);
     drop(app);
     close_test_state(state, pool).await;
 }
