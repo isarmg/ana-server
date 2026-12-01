@@ -361,7 +361,8 @@ pub(crate) async fn update_user(
         .fetch_one(&mut *transaction)
         .await?;
         if has_media_or_active_upload {
-            return Err(AppError::conflict(
+            return Err(AppError::conflict_with_code(
+                "admin.storage_in_use",
                 "storage_path cannot change while media or active uploads exist",
             ));
         }

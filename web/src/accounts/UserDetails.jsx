@@ -214,8 +214,11 @@ function ProfileForm({ user, path, setData, mutation, busy }) {
         ) : (
           <Failure error={mutation.error} message={mutation.error?.code === "admin.profile_changed"
             ? t("账号设置已在服务器上更改。请核对刷新后的设置，再重新保存。", "Account settings changed on the server. Review the refreshed values before saving again.")
-            : t("未能保存备份账号，请检查名称、路径和配额后重试。",
-              "Unable to save the backup account. Check the name, path, and quota, then retry.")} />
+            : mutation.error?.code === "admin.storage_in_use"
+              ? t("此账号已有备份数据或尚未完成的上传，不能更改存储路径。恢复原路径后可保存其他设置。",
+                "This account has backup data or an unfinished upload. Restore the original storage path to save other settings.")
+              : t("未能保存备份账号，请检查名称、路径和配额后重试。",
+                "Unable to save the backup account. Check the name, path, and quota, then retry.")} />
         )}
         <label className="xcss-form-field">
           <span>{labels.display_name}</span>

@@ -178,6 +178,18 @@ try {
             } });
           }
           assert.deepEqual(basis, current);
+          if (profile.storage_path === "blobs/assigned-elsewhere") {
+            return route.fulfill({status: 409, json: {
+              code: "conflict", message: "storage path overlap",
+              retryable: false, request_id: "path-conflict-123",
+            }});
+          }
+          if (profile.storage_path !== current.storage_path && (users[0].used_bytes || users[0].pending_bytes)) {
+            return route.fulfill({ status: 409, json: {
+              code: "admin.storage_in_use", message: "storage_path cannot change",
+              retryable: false, request_id: "storage-in-use-123",
+            } });
+          }
           if (expectedQuotaUpdates.length) assert.equal(input.quota_bytes, expectedQuotaUpdates.shift());
           Object.assign(users[0], profile);
           if (holdQuotaResponse) await new Promise(resolve => { releaseQuotaResponse = resolve; });
@@ -360,6 +372,24 @@ try {
       await expect.poll(() => users[0].quota_bytes).toBe(322122547);
       await expect(profileForm).toHaveAttribute("aria-busy", "false");
       assert.equal(users[0].display_name, "其他会话的新名称");
+      await profilePath.fill("blobs/assigned-elsewhere");
+      await saveProfile.click();
+      await expect(conflict).toContainText("path-conflict-123");
+      await expect(conflict).toContainText("请检查名称、路径和配额");
+      await profilePath.fill("blobs/rejected");
+      await profileQuota.fill("0.4");
+      await saveProfile.click();
+      await expect(conflict).toContainText("恢复原路径后可保存其他设置");
+      await expect(conflict).toContainText("storage-in-use-123");
+      await expect(conflict).not.toContainText("storage_path cannot change");
+      assert.equal(users[0].storage_path, "blobs/refreshed");
+      assert.equal(users[0].quota_bytes, 322122547);
+      await expect(profileQuota).toHaveValue("0.4");
+      await profilePath.fill("blobs/refreshed");
+      await saveProfile.click();
+      await expect.poll(() => users[0].quota_bytes).toBe(429496730);
+      await expect(profileForm).toHaveAttribute("aria-busy", "false");
+      await expect(conflict).toHaveCount(0);
       users[0].display_name = "验收备份账户";
       await globalRefresh.click();
       await expect(accountDetails.getByRole("heading", { name: "验收备份账户", exact: true })).toBeVisible();

@@ -20,3 +20,4 @@ Token 或 API Key 写入管理员浏览器存储。
 
 管理 Web 更新账号时，PUT 请求的 `basis` 包含上次读取的 `username`、`display_name`、`storage_path`
 和 `quota_bytes`。服务器在写事务中比较这些字段，发生并发修改时返回 `409 admin.profile_changed`。
+账号已有备份数据或未完成的上传时，更换存储路径返回 `409 admin.storage_in_use`；保持原路径仍可更新其他设置。

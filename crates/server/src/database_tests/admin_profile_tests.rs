@@ -13,10 +13,10 @@ fn profile_basis(user: &Value) -> Value {
 async fn profile_update_rejects_stale_basis_and_accepts_the_current_profile() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
-    let (account, _) = seed_account(&pool, "blobs/profile", "profile").await;
+    let (account, device) = seed_account(&pool, "blobs/profile", "profile").await;
     let storage_path = workspace.data().join("blobs/profile");
     assert!(!storage_path.exists());
-    let app = test_router(state).await;
+    let app = test_router(state.clone()).await;
     let login = send(
         &app,
         json_request(
@@ -81,4 +81,43 @@ async fn profile_update_rejects_stale_basis_and_accepts_the_current_profile() {
         json_body(send(&app, request(Method::PUT, move_storage), StatusCode::OK).await).await;
     assert_eq!(moved["storage_path"], "blobs/profile-next");
     assert!(workspace.data().join("blobs/profile-next").is_dir());
+
+    let upload = seed_received_upload(&state, account, device, b"backup", "profile").await;
+    let mut nonempty_path_update = profile_basis(&moved);
+    nonempty_path_update["basis"] = profile_basis(&moved);
+    nonempty_path_update["storage_path"] = json!("blobs/profile-blocked");
+    for upload_in_progress in [true, false] {
+        if !upload_in_progress {
+            upload_commit::complete(&state, upload, account)
+                .await
+                .unwrap();
+        }
+        let conflict = send(
+            &app,
+            request(Method::PUT, nonempty_path_update.clone()),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        let failure = json_body(conflict).await;
+        assert_eq!(failure["code"], "admin.storage_in_use");
+        assert_eq!(failure["retryable"], false);
+        assert!(!workspace.data().join("blobs/profile-blocked").exists());
+    }
+    seed_account(&pool, "blobs/profile-taken", "profile-taken").await;
+    nonempty_path_update["storage_path"] = json!("blobs/profile-taken");
+    let overlap = send(
+        &app,
+        request(Method::PUT, nonempty_path_update),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(json_body(overlap).await["code"], "conflict");
+
+    let mut keep_storage = profile_basis(&moved);
+    keep_storage["basis"] = profile_basis(&moved);
+    keep_storage["display_name"] = json!("Keep the original storage path");
+    let saved =
+        json_body(send(&app, request(Method::PUT, keep_storage), StatusCode::OK).await).await;
+    assert_eq!(saved["display_name"], "Keep the original storage path");
+    assert_eq!(saved["storage_path"], moved["storage_path"]);
 }
