@@ -37,8 +37,10 @@ export function frontendReceipt(output, root) {
           .filter((child) => indices.has(child))
           .map((child) => indices.get(child));
         if (!id.startsWith('\0')) {
-          const path = relative(root, id);
-          return { path, sha256: digest(readFileSync(id)), files, imports };
+          // Vite's raw loader keeps the query in the graph ID.
+          const source = id.replace(/\?raw$/, '');
+          const path = relative(root, source);
+          return { path, sha256: digest(readFileSync(source)), files, imports };
         }
         const code = info?.code || Object.values(bundle)
           .find((chunk) => chunk.type === 'chunk' && chunk.modules[id]?.code)?.modules[id].code;
