@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../auth/useAuth.js";
-import { changeLocale, changeTheme, watchSystemTheme } from "./preferences.js";
+import { applyTheme, changeLocale, changeTheme, watchSystemTheme } from "./preferences.js";
 
 const AppContext = createContext(null);
 
@@ -27,11 +27,10 @@ export function RuntimeProvider({ locale: firstLocale, theme: firstTheme, childr
     setLocale(next);
     setNotices([]);
   }, [locale]);
-  const applyTheme = useCallback(value => {
-    document.documentElement.dataset.theme = value;
+  useEffect(() => watchSystemTheme(value => {
+    applyTheme(value);
     setTheme(value);
-  }, []);
-  useEffect(() => watchSystemTheme(applyTheme), [applyTheme]);
+  }), []);
   const switchTheme = useCallback(() => {
     const next = theme === "light" ? "dark" : "light";
     changeTheme(next);

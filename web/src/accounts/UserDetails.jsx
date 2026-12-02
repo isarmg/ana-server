@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useState } from "react";
+import { useCallback, useState } from "react";
 import { ResetBackupPassword } from "./BackupCredentials.jsx";
 import { useDeviceAction } from "./deviceActions.js";
 import { deviceStatus, timestamp, validateUser } from "./models.js";
@@ -41,15 +41,8 @@ function DetailsContent({ user, path, setData, hidden }) {
   const { t, locale } = useApp();
   const profile = useMutation();
   const credentials = useMutation();
-  const [selectedDeviceId, setSelectedDeviceId] = useState(null);
-  const devices = useDeviceAction(() => setSelectedDeviceId(null));
+  const devices = useDeviceAction();
   const busy = profile.busy || devices.busy || credentials.busy;
-  const selectedDevice = user.instances.find(device => device.id === selectedDeviceId) ?? user.instances[0];
-
-  function selectOperation(device) {
-    setSelectedDeviceId(device.id);
-    devices.selectDevice(device);
-  }
 
   return (
     <div className="xcss-content-stack" hidden={hidden}>
@@ -58,15 +51,15 @@ function DetailsContent({ user, path, setData, hidden }) {
         <h2>{user.display_name}</h2>
         <dl className="media-detail-list">
           <dt>{t("账号名称", "Account name")}</dt><dd>{user.display_name}</dd>
-          <dt>{t("设备 ID", "Device ID")}</dt><dd><code>{selectedDevice?.id ?? "—"}</code></dd>
         </dl>
       </section>
       <section className="xcss-content-panel xcss-content-stack" aria-label={t("备份状态", "Backup status")}>
         <h2>{t("备份状态", "Backup status")}</h2>
         {user.instances.map(device => (
-          <Fragment key={device.id}>
+          <section className="xcss-content-stack" key={device.id} aria-label={device.name}>
             <dl className="media-detail-list">
               <dt>{t("客户端", "Client")}</dt><dd>{device.name}</dd>
+              <dt>{t("设备 ID", "Device ID")}</dt><dd><code>{device.id}</code></dd>
               <dt>{t("平台", "Platform")}</dt><dd>{device.platform}</dd>
               <dt>{t("设备状态", "Device status")}</dt><dd>{deviceStatus(device.status, t)}</dd>
               <dt>{t("在线状态", "Online status")}</dt><dd>{device.online ? t("在线", "Online") : t("离线", "Offline")}</dd>
@@ -80,16 +73,17 @@ function DetailsContent({ user, path, setData, hidden }) {
               >
                 {t("设备日志", "Device logs")}
               </a>
-              <button className="xcss-button" type="button" disabled={busy} onClick={() => selectOperation(device)}>
+              <button className="xcss-button" type="button" disabled={busy} onClick={() => devices.selectDevice(device)}>
                 {device.status === "revoked" ? t("删除设备", "Delete device") : t("撤销设备", "Revoke device")}
               </button>
             </div>
-          </Fragment>
+          </section>
         ))}
       </section>
       <ProfileForm user={user} path={path} setData={setData} mutation={profile} busy={busy} />
       {devices.operation && !hidden && (
         <DeviceConfirmation
+          name={devices.operation.name}
           deleting={devices.operation.deleting}
           error={devices.error}
           busy={busy}
@@ -229,7 +223,7 @@ function ProfileForm({ user, path, setData, mutation, busy }) {
   );
 }
 
-function DeviceConfirmation({ deleting, error, busy, onClose, onConfirm }) {
+function DeviceConfirmation({ name, deleting, error, busy, onClose, onConfirm }) {
   const { t } = useApp();
   const title = deleting ? t("删除设备", "Delete device") : t("撤销设备", "Revoke device");
   const description = deleting
@@ -244,6 +238,7 @@ function DeviceConfirmation({ deleting, error, busy, onClose, onConfirm }) {
 
   return (
     <Dialog title={title} onClose={onClose}>
+      <p>{t("设备：", "Device: ")}{name}</p>
       <p>{description}</p>
       <Failure error={error} message={failure} />
       <div className="xcss-actions">

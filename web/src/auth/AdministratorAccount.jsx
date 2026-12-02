@@ -3,12 +3,17 @@ import { useApp } from "../app/runtime.jsx";
 import { Failure } from "../shared/ui.jsx";
 import { validPassword, validUsername } from "./credentials.js";
 
+const updateErrors = new Map([
+  ["admin.current_password_invalid", ["当前密码不正确。", "The current password is incorrect."]],
+  ["admin.conflict", ["邮箱已被使用。", "This email is already in use."]],
+]);
+const defaultError = ["账号未能更新，请检查输入并重试。",
+  "The account could not be updated. Check the input and retry."];
+
 export function AdministratorAccount() {
   const { t, auth, updateAccount } = useApp();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(null);
-  const defaultMessage = t("账号未能更新，请检查输入并重试。",
-    "The account could not be updated. Check the input and retry.");
 
   async function submit(event) {
     event.preventDefault();
@@ -18,25 +23,25 @@ export function AdministratorAccount() {
     const current = form.elements.namedItem("current_password");
     const password = form.elements.namedItem("new_password");
     const confirmation = form.elements.namedItem("confirm_password");
-    const reject = (field, message) => {
-      setFailure({ message });
+    const reject = (field, chinese, english) => {
+      setFailure({ message: [chinese, english] });
       field.focus();
     };
     if (!validUsername(username.value)) {
-      reject(username, t("请输入有效的小写邮箱。", "Enter a valid lowercase email."));
+      reject(username, "请输入有效的小写邮箱。", "Enter a valid lowercase email.");
       return;
     }
     if (!validPassword(current.value)) {
-      reject(current, t("请输入有效的当前密码。", "Enter a valid current password."));
+      reject(current, "请输入有效的当前密码。", "Enter a valid current password.");
       return;
     }
     if (password.value && !validPassword(password.value)) {
-      reject(password, t("新密码须为 12 至 1024 个可见 ASCII 字符，不能含空白。",
-        "Use 12 to 1024 visible ASCII characters with no whitespace."));
+      reject(password, "新密码须为 12 至 1024 个可见 ASCII 字符，不能含空白。",
+        "Use 12 to 1024 visible ASCII characters with no whitespace.");
       return;
     }
     if (password.value !== confirmation.value) {
-      reject(confirmation, t("两次输入的新密码不一致。", "The new passwords do not match."));
+      reject(confirmation, "两次输入的新密码不一致。", "The new passwords do not match.");
       return;
     }
     setBusy(true);
@@ -49,11 +54,7 @@ export function AdministratorAccount() {
       current.value = "";
       password.value = "";
       confirmation.value = "";
-      const message = {
-        "admin.current_password_invalid": t("当前密码不正确。", "The current password is incorrect."),
-        "admin.conflict": t("邮箱已被使用。", "This email is already in use."),
-      }[error.code] ?? defaultMessage;
-      setFailure({ error, message });
+      setFailure({ error, message: updateErrors.get(error.code) ?? defaultError });
       (error.code === "admin.conflict" ? username : current).focus();
     } finally {
       setBusy(false);
@@ -80,7 +81,7 @@ export function AdministratorAccount() {
             required={name === "current_password"} readOnly={busy} />
         </label>
       ))}
-      {failure && <Failure error={failure.error ?? failure} message={failure.message} />}
+      {failure && <Failure error={failure.error ?? failure} message={t(...failure.message)} />}
       <button className="xcss-button" type="submit" disabled={busy}>
         {busy ? t("正在保存…", "Saving…") : t("保存", "Save")}
       </button>

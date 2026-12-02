@@ -12,11 +12,12 @@
 Admin Core、SQLite Store、Axum Adapter 拥有。空闲 30 分钟、绝对 12 小时、每管理员 32 个/全局 1024 个
 Session 是固定平台策略，不提供产品级 TTL 配置。管理员登录按实际数据库每 60 秒最多 60 次尝试；所有已接收尝试计入，成功不清空计数，达到上限返回 429 且不会延长窗口。请求体和密码计算仍受全局资源预算约束，不按 IP、任意账号或会话创建计数桶。
 
-管理实例列表的 `GET /api/v1/admin/overview` 每页最多 50 个账户，响应额外包含
+管理端的 `GET /api/v1/admin/overview` 每页最多 50 个备份账号，响应额外包含
 `previous_cursor`、`next_cursor` 和全局 `online_users`。其余全局 total/unlimited/used/pending/quota
 由 SQL 聚合全部数据，不按当前页推断。按名称 NOCASE、原名、稳定 UUID 排序，使用原样返回的 cursor
 正反翻页；名称重复或锚点行被删除仍可继续，刷新、创建和删除后返回第一页以核对最新列表。
-总览的代表设备与详情设备列表均优先展示在线设备。
+每个账号包含在线设备数 `online_device_count` 和登记设备总数 `device_count`，最后在线时间 `last_seen_at` 取该账号所有设备的最新记录。
+账号详情列出各台设备，并优先展示在线设备。
 `GET /api/v1/admin/users/{account_id}` 直接读取单个详情，`PUT` 保存后也不扫描全表。
 密码账号最多同时保留 32 个活跃设备。列表与详情响应预算为 1 MiB、时限 10 秒，错误/空页
 与真正零实例分别表达，超出 JavaScript 精确整数范围的统计明确失败，不截断或重写存量数据。
@@ -36,11 +37,11 @@ Session 是固定平台策略，不提供产品级 TTL 配置。管理员登录�
 预览解码最多并发 2 个任务，取消页面请求后，已开始的解码仍占用名额直到实际结束。
 缓存命中的预览无需获取解码名额。上述限制是运行预算，不代表实测吞吐或内存使用量。
 
-手机向 `POST /v1/auth/login` 提交 `{username,password,device_name,platform,device_id?}`。成功响应包含 `account_id`、`device_id` 和设备 `bearer_token`。密码使用 Argon2id 存储。服务器限制单账号的登录尝试和同时运行的密码校验。已登录设备可向 `POST /v1/auth/logout` 撤销当前令牌。
+手机向 `POST /v1/auth/login` 提交 `{username,password,device_name,platform,device_id?}`。成功响应包含 `account_id`、`device_id` 和设备 `bearer_token`。同一备份账号可以同时登录多台设备，每台设备持有独立令牌。`platform` 记录设备的平台，供账号详情显示。密码使用 Argon2id 存储。服务器限制单账号的登录尝试和同时运行的密码校验。已登录设备可向 `POST /v1/auth/logout` 撤销当前令牌。
 
 ## 当前数据库合同
 
-服务端软件版本是 `2.0.1`，数据库合同使用 `v1`。`product_metadata` 必须精确为
+服务端软件版本是 `2.0.2`，数据库合同使用 `v1`。`product_metadata` 必须精确为
 `application=ana-server`、`application_version=v1`、
 `schema_revision=2`。旧结构的处理见[安装与切换说明](server-release-readme.md)。移动队列对应
 `ana` 1.0.0、schema revision 1 与 SHA-256

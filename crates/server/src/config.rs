@@ -1,5 +1,4 @@
-#[cfg(test)]
-use crate::config_definition::DEFAULT_BIND;
+use crate::config_definition::{Settings, validate};
 #[cfg(test)]
 use crate::platform::config::{ConfigSource, Override};
 use crate::platform::config::{EnvMapping, EnvValueKind};
@@ -52,7 +51,7 @@ impl Config {
             &defaults,
             Some(&file),
             &environment,
-            |settings, source| crate::config_definition::validate(settings, root, source),
+            |settings, source| validate(settings, root, source),
         )?;
         let data_dir = settings.data_dir.context("data_dir is required")?;
         let storage_dir = settings
@@ -73,9 +72,13 @@ impl Config {
     }
 }
 
-use crate::config_definition::Settings;
 #[cfg(test)]
-use crate::config_definition::validate_intrinsic;
+fn validate_test_settings(
+    settings: &Settings,
+    source: ConfigSource,
+) -> Result<(), crate::platform::config::ConfigError> {
+    validate(settings, Path::new("/opt/isarmg/ana-server"), source)
+}
 
 const ENVIRONMENT: &[EnvMapping<'static>] = &[
     EnvMapping {
@@ -126,53 +129,15 @@ const ENVIRONMENT: &[EnvMapping<'static>] = &[
 ];
 
 #[cfg(test)]
-fn bind_address(value: Option<String>) -> Result<SocketAddr> {
-    value
-        .unwrap_or_else(|| DEFAULT_BIND.to_owned())
-        .parse()
-        .context("BIND must be a socket address")
-}
-
-#[cfg(test)]
-fn configured_administrator_username(value: String) -> Result<String> {
-    crate::platform::admin_auth::require_canonical_administrator_username(&value)
-        .map_err(|error| anyhow::anyhow!("ADMIN_USERNAME is invalid: {error}"))?;
-    Ok(value)
-}
-
-#[cfg(test)]
 mod tests {
-    use super::{
-        ConfigSource, Settings, bind_address, configured_administrator_username, validate_intrinsic,
-    };
+    use super::*;
 
     #[test]
     fn omitted_bind_is_exact_loopback_default() {
         assert_eq!(
-            bind_address(None).unwrap(),
-            "127.0.0.1:8080".parse().unwrap()
+            Settings::default().bind,
+            "127.0.0.1:8080".parse::<SocketAddr>().unwrap()
         );
-        assert_eq!(
-            bind_address(Some("192.0.2.10:8443".to_owned())).unwrap(),
-            "192.0.2.10:8443".parse().unwrap()
-        );
-    }
-
-    #[test]
-    fn administrator_username_is_a_canonical_email() {
-        assert_eq!(
-            configured_administrator_username("admin.ops@example.test".to_owned()).unwrap(),
-            "admin.ops@example.test"
-        );
-        for invalid in [
-            "admin",
-            "Admin@example.test",
-            " admin@example.test",
-            "a@b",
-            "管理员@example.test",
-        ] {
-            assert!(configured_administrator_username(invalid.to_owned()).is_err());
-        }
     }
 
     #[test]
@@ -190,7 +155,7 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(
-                validate_intrinsic(&settings, ConfigSource::File).is_ok(),
+                validate_test_settings(&settings, ConfigSource::File).is_ok(),
                 valid
             );
         }
@@ -208,7 +173,7 @@ mod precedence_contract_tests {
                 ..Settings::default()
             };
             assert_eq!(
-                validate_intrinsic(&settings, ConfigSource::File)
+                validate_test_settings(&settings, ConfigSource::File)
                     .unwrap_err()
                     .path,
                 "/max_part_bytes"
@@ -219,7 +184,7 @@ mod precedence_contract_tests {
                 max_part_bytes: value,
                 ..Settings::default()
             };
-            validate_intrinsic(&settings, ConfigSource::File).unwrap();
+            validate_test_settings(&settings, ConfigSource::File).unwrap();
         }
         let file = serde_json::to_vec(&serde_json::json!({"max_part_bytes": 1})).unwrap();
         let error = crate::platform::config::resolve_validated(
@@ -229,7 +194,7 @@ mod precedence_contract_tests {
                 "/max_part_bytes",
                 serde_json::json!(64 * 1024 * 1024),
             )],
-            validate_intrinsic,
+            validate_test_settings,
         )
         .err()
         .unwrap();
@@ -247,7 +212,7 @@ mod precedence_contract_tests {
                 "/upload_global_concurrency",
                 serde_json::json!(16),
             )],
-            validate_intrinsic,
+            validate_test_settings,
         )
         .err()
         .expect("invalid lower layer must fail");
@@ -308,7 +273,7 @@ mod unified_configuration_tests {
                 &Settings::default(),
                 Some(file),
                 &[],
-                validate_intrinsic
+                validate_test_settings
             )
             .is_err()
         );
@@ -324,7 +289,7 @@ mod unified_configuration_tests {
             &Settings::default(),
             Some(file),
             &environment,
-            validate_intrinsic,
+            validate_test_settings,
         )
         .unwrap();
         assert_eq!(
@@ -342,7 +307,7 @@ mod unified_configuration_tests {
                 &defaults,
                 Some(file),
                 &[],
-                validate_intrinsic
+                validate_test_settings
             )
             .is_err()
         );
@@ -358,7 +323,7 @@ mod unified_configuration_tests {
                 &Settings::default(),
                 Some(file),
                 &[],
-                validate_intrinsic,
+                validate_test_settings,
             )
             .err()
             .unwrap();
@@ -397,7 +362,7 @@ mod state_configuration_tests {
                     &Settings::default(),
                     Some(file),
                     &[],
-                    validate_intrinsic
+                    validate_test_settings
                 )
                 .is_err()
             );
@@ -411,7 +376,7 @@ mod state_configuration_tests {
                 &Settings::default(),
                 Some(file),
                 &[],
-                validate_intrinsic
+                validate_test_settings
             )
             .is_err()
         );

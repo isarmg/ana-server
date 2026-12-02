@@ -17,7 +17,7 @@ function LoginForm() {
     if (!username.value || !password.value) {
       const missing = username.value ? password : username;
       setFailure({ message: missing === username
-        ? t("请输入邮箱。", "Enter your email.") : t("请输入密码。", "Enter your password.") });
+        ? ["请输入邮箱。", "Enter your email."] : ["请输入密码。", "Enter your password."] });
       missing.focus();
       return;
     }
@@ -27,8 +27,8 @@ function LoginForm() {
       if (!validUsername(username.value) || !validPassword(password.value)) throw new Error("invalid_credentials");
       await login({ username: username.value, password: password.value });
     } catch (error) {
-      setFailure({ error, message: t("登录失败，请检查邮箱和密码后重试。",
-        "Sign in failed. Check your credentials and try again.") });
+      setFailure({ error, message: ["登录失败，请检查邮箱和密码后重试。",
+        "Sign in failed. Check your credentials and try again."] });
       password.value = "";
       password.focus();
     } finally {
@@ -46,13 +46,13 @@ function LoginForm() {
       <input className="xcss-input" name="password" type="password" autoComplete="current-password"
         required readOnly={busy} />
     </label>
-    {failure && <Failure error={failure.error ?? failure} message={failure.message} />}
+    {failure && <Failure error={failure.error ?? failure} message={t(...failure.message)} />}
     <button type="submit" className="xcss-button" disabled={busy}>{busy ? t("正在登录…", "Signing in…") : t("登录", "Sign in")}</button>
   </form>;
 }
 
 export function LoginPage() {
-  const { t, locale, auth, logout, restore } = useApp();
+  const { t, auth, logout, restore } = useApp();
   return <main className="xcss-auth-shell">
     <div className="xcss-auth-content">
       <div className="xcss-login-controls"><PreferenceActions /></div>
@@ -69,7 +69,7 @@ export function LoginPage() {
         <div className="xcss-product-identity"><strong>ana-server</strong></div>
         {auth.phase === "error"
           ? <Failure error={auth.error} message={t("无法恢复管理员会话。", "Unable to restore administrator session.")} onRetry={restore} />
-          : <LoginForm key={locale} />}
+          : <LoginForm />}
       </div>
     </div>
   </main>;

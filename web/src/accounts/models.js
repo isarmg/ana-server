@@ -11,18 +11,19 @@ function isInstance(value) {
 function isUser(value) {
   return record(value) && fields(value,
     ["id", "username", "display_name", "storage_path", "created_at", "last_seen_at"], string) &&
-    fields(value, ["quota_bytes", "used_bytes", "pending_bytes", "device_count", "resource_count"], integer) &&
-    items(value.instances, 100, isInstance);
+    fields(value, ["quota_bytes", "used_bytes", "pending_bytes", "device_count", "resource_count"], integer);
 }
 
 export function validateUser(value, expectedId) {
-  return verified(value, isUser(value) && (expectedId === undefined || value.id === expectedId));
+  return verified(value, isUser(value) && items(value.instances, 100, isInstance) &&
+    (expectedId === undefined || value.id === expectedId));
 }
 
 export function validateOverview(value) {
   return verified(value, record(value) && cursors(value) && fields(value,
     ["total_users", "online_users", "unlimited_users", "used_bytes", "pending_bytes", "quota_bytes"], integer) &&
-    items(value.users, 50, isUser));
+    items(value.users, 50, user => isUser(user) && integer(user.online_device_count) &&
+      user.online_device_count <= user.device_count));
 }
 
 export function bytes(value) {

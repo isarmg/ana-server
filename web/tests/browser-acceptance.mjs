@@ -52,8 +52,16 @@ async function assertColumnContentAlignment(table) {
   });
   assert.ok(offsets.every(offset => offset < 0.5), `column content offsets: ${JSON.stringify(offsets)}`);
 }
+async function expectSvgCorners(surface, width, fill) {
+  await expect(surface).toHaveCSS("border-image-source", /data:image\/svg\+xml,/);
+  await expect(surface).toHaveCSS("border-image-width", width);
+  if (fill) {
+    await expect(surface).toHaveCSS("border-image-source", new RegExp(`%22${encodeURIComponent(fill)}%22`));
+  }
+}
 const time = "2026-09-04T00:00:00Z", userId = "018f1f4b-7a5d-7b5f-8d31-123456789abc";
 const instanceId = "018f1f4b-7a5d-7b5f-8d31-123456789abd";
+const secondInstanceId = "018f1f4b-7a5d-7b5f-8d31-123456789abf";
 const serverDate = "2042-07-06", previousDate = "2042-07-05";
 const logBudgetPadding = "x".repeat(128 * 1024);
 function instance(overrides = {}) {
@@ -63,6 +71,9 @@ function backupUser(overrides = {}) {
   return { id: userId, username: "backup@example.test", display_name: "验收备份账户", storage_path: "blobs/acceptance", quota_bytes: 123456789,
     used_bytes: 1024, pending_bytes: 512, device_count: 1, resource_count: 3, created_at: time, last_seen_at: time,
     instances: [instance()], ...overrides };
+}
+function onlineDeviceCount(instances) {
+  return instances.filter(device => device.status === "active" && device.online).length;
 }
 async function openAccountForm(page) {
   await page.getByRole("button", { name: "新建账号", exact: true }).click();
@@ -80,7 +91,9 @@ try {
       const context = await browser.newContext({ locale: "zh-CN", timezoneId: "UTC", viewport: { width: 390, height: 844 } });
       const page = await context.newPage(), errors = [], mutations = [];
       const logQueries = [], overviewQueries = [], detailQueries = [];
-      let users = [backupUser()], failCreate = true, failDelete = true, oversizeNextLog = false;
+      let users = [backupUser({ device_count: 2, instances: [instance(), instance({
+        id: secondInstanceId, name: "验收平板", platform: "ios", online: true, last_seen_at: time,
+      })] })], failCreate = true, failDelete = true, oversizeNextLog = false;
       let failOverview = false, failDetails = false;
       const expectedQuotaUpdates = [123456789, 107374182];
       const profileRequests = [];
@@ -116,10 +129,12 @@ try {
           if (anchor?.before) eligible = eligible.toReversed();
           let pageUsers = eligible.slice(0,50); if (anchor?.before) pageUsers = pageUsers.toReversed();
           const encode = (user,before) => Buffer.from(JSON.stringify({name:user.display_name,id:user.id,before})).toString("base64url");
-          return route.fulfill({json:{users:pageUsers,
+          return route.fulfill({json:{users:pageUsers.map(({ instances, ...user }) => ({
+            ...user, online_device_count: onlineDeviceCount(instances),
+          })),
             previous_cursor:pageUsers.length && all.some(user => compare(user,pageUsers[0])<0) ? encode(pageUsers[0],true) : null,
             next_cursor:pageUsers.length && all.some(user => compare(user,pageUsers.at(-1))>0) ? encode(pageUsers.at(-1),false) : null,
-            total_users: users.length, online_users:users.filter(user=>user.instances.some(instance=>instance.status==="active"&&instance.online)).length,
+            total_users: users.length, online_users:users.filter(user=>onlineDeviceCount(user.instances)>0).length,
             unlimited_users:users.filter(user=>user.quota_bytes===0).length,
             used_bytes:users.reduce((sum,user)=>sum+user.used_bytes,0),
             pending_bytes:users.reduce((sum,user)=>sum+user.pending_bytes,0),
@@ -254,21 +269,41 @@ try {
       assert.ok(statisticPositions.every(row => Math.abs(row.label - statisticPositions[0].label) < 1 && Math.abs(row.value - row.label) < 1), JSON.stringify(statisticPositions));
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(statistics.getByRole("columnheader")).toHaveText(["统计项", "总数 / 在线"]);
-      await expect(statistics.getByRole("row").nth(1).locator("th, td")).toHaveText(["总数", "1 / 0"]);
+      await expect(statistics.getByRole("row").nth(1).locator("th, td")).toHaveText(["账号总数 / 在线", "1 / 1"]);
       const accountTable = page.getByRole("table", { name: "账号列表" });
       await expect(accountTable.getByRole("link", { name: "验收备份账户" })).toBeVisible();
+      await expectSvgCorners(accountTable.locator(".."), "16px");
       await checkAccountPage(page);
       const accountNameStyle = await accountTable.getByRole("link", { name: "验收备份账户" }).evaluate(element => ({ color: getComputedStyle(element).color, parentColor: getComputedStyle(element.parentElement).color, decoration: getComputedStyle(element).textDecorationLine }));
       assert.equal(accountNameStyle.color, accountNameStyle.parentColor);
       assert.equal(accountNameStyle.decoration, "none");
-      await expect(accountTable.getByRole("columnheader")).toHaveText(["账号", "设备状态", "在线状态", "操作系统/架构", "最后在线", "已用容量 / 配额", "操作"]);
+      await expect(accountTable.getByRole("columnheader")).toHaveText(["账号", "在线设备 / 总数", "最后在线", "已用容量 / 配额"]);
+      const accountRow = accountTable.locator("tbody tr").first();
+      await expect(accountRow.getByRole("cell")).toHaveText(["1 / 2", "2026/9/4 00:00:00 UTC", "1.0 KiB / 118 MiB"]);
+      await expect(accountRow.getByRole("button")).toHaveCount(0);
       await expect(accountTable).not.toContainText(instanceId);
       assert.ok((await accountTable.locator("th, td").evaluateAll(elements => elements.map(element => getComputedStyle(element).textAlign))).every(value => value === "left"));
       await assertColumnContentAlignment(accountTable);
-      assert.ok((await accountTable.locator(".xcss-actions").evaluateAll(elements => elements.map(element => getComputedStyle(element).justifyContent))).every(value => value === "flex-start"));
       await expect(page.getByRole("complementary")).toHaveCount(0);
       assert.deepEqual((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations, []);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await accountRow.getByRole("link").click();
+      const phone = page.getByRole("region", { name: "验收手机", exact: true });
+      const tablet = page.getByRole("region", { name: "验收平板", exact: true });
+      await expect(phone.locator("dd").nth(1)).toHaveText(instanceId);
+      await expect(phone.locator("dd").nth(2)).toHaveText("android");
+      await expect(tablet.locator("dd").nth(1)).toHaveText(secondInstanceId);
+      await expect(tablet.locator("dd").nth(2)).toHaveText("ios");
+      await tablet.getByRole("button", { name: "撤销设备", exact: true }).click();
+      const tabletDialog = page.getByRole("dialog", { name: "撤销设备", exact: true });
+      await expectSvgCorners(tabletDialog, "16px");
+      await expect(tabletDialog).toContainText("验收平板");
+      await tabletDialog.getByRole("button", { name: "取消", exact: true }).click();
+      assert.equal(mutations.length, 0);
+      users[0].instances.pop();
+      users[0].device_count = 1;
+      await page.getByRole("button", { name: "账号列表", exact: true }).click();
+      await expect(accountRow.getByRole("cell").first()).toHaveText("0 / 1");
       const globalRefresh = page.getByRole("group", { name: "全局操作" }).getByRole("button", { name: "刷新", exact: true });
       failOverview = true;
       await globalRefresh.click();
@@ -309,24 +344,44 @@ try {
       createdAccount.device_count = 1;
       await page.getByRole("button", { name: "账号列表", exact: true }).click();
       await expect(page.getByRole("link", { name: "新账号", exact: true })).toBeVisible();
-      const createdRow = accountTable.locator("tbody tr").filter({ has: page.getByRole("link", { name: "新账号", exact: true }) });
-      await createdRow.getByRole("button", { name: "撤销", exact: true }).click();
-      await createdRow.getByRole("button", { name: "取消", exact: true }).click();
-      await expect(createdRow.getByRole("button", { name: "确认撤销", exact: true })).toHaveCount(0);
-
       await page.getByRole("link", { name: "验收备份账户", exact: true }).click();
       await expect(page.getByRole("button", { name: "详细信息", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(page.getByRole("link", { name: "返回账号列表", exact: true })).toHaveCount(0);
       const accountDetails = page.getByRole("region", { name: "备份账号信息" });
       await expect(accountDetails.getByRole("heading", { name: "验收备份账户", exact: true })).toBeVisible();
+      await expectSvgCorners(accountDetails, "16px");
       await expect(accountDetails.getByText("账号名称", { exact: true })).toBeVisible();
-      await expect(accountDetails.getByText("设备 ID", { exact: true })).toBeVisible();
-      await expect(accountDetails).toContainText(instanceId);
+      await expect(accountDetails.getByText("设备 ID", { exact: true })).toHaveCount(0);
+      await expect(phone.getByText("设备 ID", { exact: true })).toBeVisible();
+      await expect(phone).toContainText(instanceId);
       await expect(page.getByRole("region", { name: "账号设置" })).toBeVisible();
       await expect(page.getByRole("region", { name: "备份状态", exact: true })).toBeVisible();
       await expect(page.getByRole("form", { name: "编辑备份账号 验收备份账户", exact: true }).getByLabel("密码")).toHaveCount(0);
       await expect(page.getByRole("complementary")).toHaveCount(0);
       const editForm = page.getByRole("form", { name: "编辑备份账号 验收备份账户", exact: true });
+      const storageField = editForm.getByLabel("存储路径", { exact: true });
+      await expectSvgCorners(accountDetails, "16px", "#f2f2f2");
+      await expectSvgCorners(storageField, "10px", "#e3e3e3");
+      await editForm.getByLabel("账号名称", { exact: true }).focus();
+      await page.keyboard.press("Tab");
+      await expect(storageField).toBeFocused();
+      await expect(storageField).toHaveCSS("outline-style", "solid");
+      await expect(storageField).toHaveCSS("outline-width", "2px");
+
+      await page.emulateMedia({ colorScheme: "dark" });
+      await expectSvgCorners(accountDetails, "16px", "#252c31");
+      await expectSvgCorners(storageField, "10px", "#354047");
+      await page.emulateMedia({ forcedColors: "active" });
+      await expect(accountDetails).toHaveCSS("border-image-source", "none");
+      await expect(accountDetails).toHaveCSS("border-top-width", "1px");
+      await expect(storageField).toHaveCSS("border-image-source", "none");
+      await expect(storageField).toHaveCSS("outline-style", "solid");
+      await page.emulateMedia({ forcedColors: "none" });
+      await expectSvgCorners(storageField, "10px", "#354047");
+      await page.getByRole("button", { name: "切换到浅色模式", exact: true }).click();
+      await expectSvgCorners(accountDetails, "16px", "#f2f2f2");
+      await expectSvgCorners(storageField, "10px", "#e3e3e3");
+
       const originalForm = await editForm.elementHandle();
       const detailRequestsBeforeSave = detailQueries.length;
       holdQuotaResponse = true;
@@ -420,15 +475,16 @@ try {
       assert.ok(users.some(user => user.id === userId), "a lost cancellation response must not delete the account");
       await expect(page.getByText("已撤销", { exact: true })).toBeVisible();
       failDelete = true;
-      await page.getByRole("button", { name: "账号列表", exact: true }).click();
-      const originalRow = accountTable.locator("tbody tr").filter({ has: page.getByRole("link", { name: "验收备份账户", exact: true }) });
-      await originalRow.getByRole("button", { name: "删除", exact: true }).click();
-      await originalRow.getByRole("button", { name: "确认删除", exact: true }).click();
-      await expect(page.getByRole("alert")).toContainText("delete-failure-123");
+      await phone.getByRole("button", { name: "删除设备", exact: true }).click();
+      const deleteDialog = page.getByRole("dialog", { name: "删除设备", exact: true });
+      const confirmDelete = deleteDialog.getByRole("button", { name: "确认", exact: true });
+      await confirmDelete.click();
+      await expect(deleteDialog.getByRole("alert")).toContainText("delete-failure-123");
       await expect(page.locator("body")).not.toContainText("SECRET backup path");
-      await originalRow.getByRole("button", { name: "确认删除", exact: true }).click();
-      await expect(originalRow.getByRole("button", { name: "删除", exact: true })).toHaveCount(0);
+      await confirmDelete.click();
+      await expect(phone).toHaveCount(0);
 
+      await page.getByRole("button", { name: "账号列表", exact: true }).click();
       await page.getByRole("button", { name: "日志", exact: true }).click();
       const logDate = rangeEditor(page, "media-log-date");
       await logDate.expectValue(serverDate);
@@ -568,14 +624,21 @@ try {
       await navigation.getByRole("button",{name:"下一页",exact:true}).click();
       const removed = users[50].id;
       await expect(rows.first().getByRole("link")).toHaveAttribute("href",`#details/${removed}`);
-      await rows.first().getByRole("button",{name:"撤销",exact:true}).click();
-      await rows.first().getByRole("button",{name:"确认撤销",exact:true}).click();
+      await rows.first().getByRole("link").click();
+      await page.getByRole("button", { name: "撤销设备", exact: true }).click();
+      await page.getByRole("dialog", { name: "撤销设备", exact: true }).getByRole("button", { name: "确认", exact: true }).click();
+      const deleteDevice = page.getByRole("button", { name: "删除设备", exact: true });
+      await expect(deleteDevice).toBeVisible();
+      await page.getByRole("button", { name: "账号列表", exact: true }).click();
       await expect(navigation.getByRole("button",{name:"上一页",exact:true})).toBeDisabled();
       await expect(statistics.getByRole("row").nth(1)).toContainText("125 / 62");
       await navigation.getByRole("button",{name:"下一页",exact:true}).click();
       await expect(rows.first().getByRole("link")).toHaveAttribute("href",`#details/${removed}`);
-      await rows.first().getByRole("button",{name:"删除",exact:true}).click();
-      await rows.first().getByRole("button",{name:"确认删除",exact:true}).click();
+      await rows.first().getByRole("link").click();
+      await deleteDevice.click();
+      await confirmDelete.click();
+      await expect(deleteDevice).toHaveCount(0);
+      await page.getByRole("button", { name: "账号列表", exact: true }).click();
       await expect(statistics.getByRole("row").nth(1)).toContainText("125 / 62");
       await expect(navigation.getByRole("button",{name:"上一页",exact:true})).toBeDisabled();
       await openAccountForm(page);

@@ -11,7 +11,7 @@ Bearer Token/API Key 属于不同身份域；消费者不得代持另一身份�
 | `GET /v1/duplicates` | Android、iOS 重复项分组入口 | 只展示分组和资产，由用户决定处理；不自动删除 |
 | `GET/POST /v1/api-keys`、`DELETE /v1/api-keys/{id}` | 账户 API、自动化工具 | 不接入管理员 Web 或移动图库；API Key 原值仅在创建响应出现一次 |
 | `GET /v1/audit-events` | 账户 API、诊断工具 | 不合并进 `/api/v1/admin/logs`；调用者必须持有对应账户凭据 |
-| `GET /api/v1/admin/overview`、`GET/PUT /api/v1/admin/users/{id}` | 管理 Web | 总览每页最多 50 个账号，每个账号至多展示一台代表设备；全局统计独立于分页；详情按 ID 查询账号及其设备（最多 100 台）；游标不扩大管理员授权 |
+| `GET /api/v1/admin/overview`、`GET/PUT /api/v1/admin/users/{id}` | 管理 Web | 总览每页最多 50 个账号，提供各账号的在线设备数和登记设备总数。全局统计独立于分页。详情按 ID 查询账号及其设备（最多 100 台）。游标仅在管理员授权范围内分页 |
 | `/api/v1/admin/*` | 管理 Web | 只管理 Server 实例、配额、路径和管理员审计，不读取媒体账户凭据 |
 
 “账户 API、自动化工具”是明确支持的接口面，不代表管理员 Web 的缺口。若以后增加账户设置客户端，

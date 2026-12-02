@@ -69,7 +69,14 @@ export async function checkAdminOrigin(browser, previewUrl, session, secure) {
     await expect(signIn).toBeVisible();
     assert.equal(await page.evaluate(() => window.isSecureContext), secure);
     await page.getByLabel("Email", { exact: true }).fill(session.username);
-    await page.getByLabel("Password", { exact: true }).fill("browser-fixture-password");
+    await signIn.click();
+    await expect(page.getByRole("alert")).toContainText("Enter your password.");
+    await page.getByRole("button", { name: "Switch to Chinese", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("请输入密码。");
+    await expect(page.getByLabel("邮箱", { exact: true })).toHaveValue(session.username);
+    await page.getByLabel("密码", { exact: true }).fill("browser-fixture-password");
+    await page.getByRole("button", { name: "切换为英文", exact: true }).click();
+    await expect(page.getByLabel("Password", { exact: true })).toHaveValue("browser-fixture-password");
     await signIn.click();
     await expect(statistics).toBeVisible();
     const cookies = await context.cookies(origin);

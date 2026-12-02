@@ -262,11 +262,10 @@ async fn tag_asset_limit_bulk_replacement_rejects_atomically_and_counts_distinct
     )
     .await;
     let events = page["events"].as_array().unwrap();
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 3);
     for (kind, id) in [
         ("asset", f.assets[1]),
         ("asset", f.assets[2]),
-        ("asset", f.assets[3]),
         ("tag", f.tags[16]),
     ] {
         assert!(events.iter().any(|event| {
@@ -275,12 +274,24 @@ async fn tag_asset_limit_bulk_replacement_rejects_atomically_and_counts_distinct
                 && event["operation"] == "upsert"
         }));
     }
+    let after = get_json(&f.app, "/v1/sync/head", TOKEN).await;
+    let relations = f.relations().await;
+    let audit = table_counts(&f.pool, &["audit_events"]).await;
+    assert!(relations.iter().any(|(tag, asset, added)| {
+        *tag == f.tags[16] && *asset == f.assets[3] && added == "2000-01-01 00:00:00"
+    }));
     send(
         &f.app,
         f.replacement(16, &[1, 3, 1, 3]),
         StatusCode::NO_CONTENT,
     )
     .await;
+    assert_eq!(get_json(&f.app, "/v1/sync/head", TOKEN).await, after);
+    assert_eq!(f.relations().await, relations);
+    assert_eq!(
+        table_counts(&f.pool, &["audit_events"]).await,
+        [audit[0] + 1]
+    );
     assert_eq!(f.count(1).await, 16);
     assert_eq!(f.count(3).await, 16);
     let tag = get_json(&f.app, "/v1/tags", TOKEN)

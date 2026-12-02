@@ -344,39 +344,46 @@ async fn administrator_logs_page_every_event_on_the_selected_utc_day() {
 }
 
 #[tokio::test]
-async fn administrator_overview_chooses_each_accounts_representative_device() {
+async fn administrator_overview_counts_all_devices_for_each_account() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
-    let (owner, old_device) = seed_account(&pool, "blobs/representative", "representative").await;
-    let (other, other_device) =
-        seed_account(&pool, "blobs/representative-other", "representative-other").await;
-    let (empty, empty_device) =
-        seed_account(&pool, "blobs/representative-empty", "representative-empty").await;
+    let (owner, android) = seed_account(&pool, "blobs/account-devices", "account-devices").await;
+    let (other, other_device) = seed_account(&pool, "blobs/other-devices", "other-devices").await;
+    let (empty, empty_device) = seed_account(&pool, "blobs/no-devices", "no-devices").await;
     sqlx::query("DELETE FROM devices WHERE id=?")
         .bind(empty_device)
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE devices SET last_seen_at='2000-01-01 00:00:00' WHERE id=?")
-        .bind(old_device)
+    let (android_token, ios_token) = ("overview-android", "overview-ios");
+    sqlx::query(
+        "UPDATE devices SET platform='android', last_seen_at=datetime('now','-2 minutes'), token_hash=? WHERE id=?",
+    )
+        .bind(sha2::Sha256::digest(android_token.as_bytes()).to_vec())
+        .bind(android)
         .execute(&pool)
         .await
         .unwrap();
-
-    let winner = Uuid::from_u128(1);
-    for (id, status, last_seen) in [
-        (Uuid::from_u128(2), "active", "2025-01-01 00:00:00"),
-        (winner, "active", "2025-01-01 00:00:00"),
-        (Uuid::from_u128(3), "revoked", "2099-01-01 00:00:00"),
+    let ios = Uuid::new_v4();
+    for (id, status, age, token) in [
+        (ios, "active", "-1 minute", Some(ios_token)),
+        (
+            Uuid::new_v4(),
+            "active",
+            "-20 minutes",
+            Some("overview-offline"),
+        ),
+        (Uuid::new_v4(), "revoked", "-4 minutes", None),
     ] {
         sqlx::query(
-            "INSERT INTO devices(id,account_id,name,platform,status,created_at,last_seen_at) \
-             VALUES(?,?,'candidate','test',?,datetime('now'),?)",
+            "INSERT INTO devices(id,account_id,name,platform,status,created_at,last_seen_at,token_hash) \
+             VALUES(?,?,'Fixture iPhone','ios',?,datetime('now'),datetime('now',?),?)",
         )
         .bind(id)
         .bind(owner)
         .bind(status)
-        .bind(last_seen)
+        .bind(age)
+        .bind(token.map(|token| sha2::Sha256::digest(token.as_bytes()).to_vec()))
         .execute(&pool)
         .await
         .unwrap();
@@ -410,69 +417,70 @@ async fn administrator_overview_chooses_each_accounts_representative_device() {
     };
     let detail_path = format!("/api/v1/admin/users/{owner}");
     let overview_path = "/api/v1/admin/overview";
-    let overview = get(overview_path).await;
-    fn instances(overview: &Value, account: Uuid) -> &[Value] {
+    fn summary(overview: &Value, account: Uuid) -> &Value {
         overview["users"]
             .as_array()
             .unwrap()
             .iter()
             .find(|user| user["id"] == account.to_string())
-            .unwrap()["instances"]
-            .as_array()
             .unwrap()
     }
-    let selected = instances(&overview, owner);
-    assert_eq!(selected.len(), 1);
-    assert_eq!(selected[0]["id"], winner.to_string());
-    assert_eq!(selected[0]["status"], "active");
-    assert_eq!(selected[0]["online"], false);
-    assert_eq!(instances(&overview, other).len(), 1);
-    assert_eq!(
-        instances(&overview, other)[0]["id"],
-        other_device.to_string()
-    );
-    assert!(instances(&overview, empty).is_empty());
-
-    let detail = get(&detail_path).await;
-    assert_eq!(detail["instances"].as_array().unwrap().len(), 4);
-    assert_eq!(selected[0], detail["instances"][0]);
-
-    let (older_token, newer_token) = ("representative-older-device", "representative-newer-device");
-    for (id, age, token) in [
-        (old_device, "-2 minutes", older_token),
-        (winner, "-1 minute", newer_token),
-    ] {
-        sqlx::query("UPDATE devices SET last_seen_at=datetime('now',?), token_hash=? WHERE id=?")
-            .bind(age)
-            .bind(sha2::Sha256::digest(token.as_bytes()).to_vec())
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-    let logout = |token| authorized_request(Method::POST, "/v1/auth/logout", token, Body::empty());
-    send(&app, logout(newer_token), StatusCode::NO_CONTENT).await;
     let overview = get(overview_path).await;
     assert_eq!(overview["online_users"], 2);
-    let selected = &instances(&overview, owner)[0];
-    assert_eq!(selected["online"], true);
-    assert_eq!(selected["id"], old_device.to_string());
+    let owner_summary = summary(&overview, owner);
+    assert_eq!(owner_summary["device_count"], 4);
+    assert_eq!(owner_summary["online_device_count"], 2);
+    assert!(owner_summary.get("instances").is_none());
+    assert_eq!(summary(&overview, other)["online_device_count"], 1);
+    assert_eq!(summary(&overview, empty)["device_count"], 0);
+    assert_eq!(summary(&overview, empty)["online_device_count"], 0);
+    assert_eq!(summary(&overview, empty)["last_seen_at"], "");
     let detail = get(&detail_path).await;
-    assert_eq!(*selected, detail["instances"][0]);
+    assert_eq!(detail["instances"].as_array().unwrap().len(), 4);
+    assert_eq!(detail["instances"][0]["id"], ios.to_string());
+    assert_eq!(detail["instances"][0]["platform"], "ios");
+    assert_eq!(detail["instances"][1]["id"], android.to_string());
+    assert_eq!(detail["instances"][1]["platform"], "android");
+    assert_eq!(
+        owner_summary["last_seen_at"],
+        detail["instances"][0]["last_seen_at"]
+    );
+    assert_eq!(owner_summary["last_seen_at"], detail["last_seen_at"]);
+    assert_eq!(detail["online_device_count"], 2);
+    let other_detail = get(&format!("/api/v1/admin/users/{other}")).await;
+    assert_eq!(other_detail["instances"].as_array().unwrap().len(), 1);
+    assert_eq!(other_detail["instances"][0]["id"], other_device.to_string());
 
-    send(&app, logout(older_token), StatusCode::NO_CONTENT).await;
+    let logout = |token| authorized_request(Method::POST, "/v1/auth/logout", token, Body::empty());
+    send(&app, logout(ios_token), StatusCode::NO_CONTENT).await;
+    let overview = get(overview_path).await;
+    assert_eq!(overview["online_users"], 2);
+    assert_eq!(summary(&overview, owner)["online_device_count"], 1);
+    assert_eq!(
+        summary(&overview, owner)["last_seen_at"],
+        owner_summary["last_seen_at"]
+    );
+    let detail = get(&detail_path).await;
+    assert_eq!(detail["instances"][0]["id"], android.to_string());
+    assert_eq!(detail["instances"][0]["online"], true);
+    assert_eq!(detail["instances"][1]["id"], ios.to_string());
+    assert_eq!(detail["instances"][1]["online"], false);
+
+    send(&app, logout(android_token), StatusCode::NO_CONTENT).await;
     let overview = get(overview_path).await;
     assert_eq!(overview["online_users"], 1);
-    let selected = &instances(&overview, owner)[0];
-    assert_eq!(selected["online"], false);
-    assert_eq!(selected["id"], winner.to_string());
-    assert_eq!(*selected, get(&detail_path).await["instances"][0]);
+    assert_eq!(summary(&overview, owner)["online_device_count"], 0);
+    assert_eq!(summary(&overview, owner)["device_count"], 4);
+    assert_eq!(
+        summary(&overview, owner)["last_seen_at"],
+        owner_summary["last_seen_at"]
+    );
     drop(app);
     close_test_state(state, pool).await;
 }
 
 #[tokio::test]
-async fn administrator_instance_pages_keep_global_statistics_and_direct_details() {
+async fn administrator_account_pages_keep_global_statistics_and_direct_details() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let mut accounts = Vec::new();
@@ -556,11 +564,9 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
         assert_eq!(page["quota_bytes"], 124 * 100_000_000_i64);
         assert_eq!(page["used_bytes"], stored.len());
         assert_eq!(page["pending_bytes"], pending.len());
-        assert!(
-            users
-                .iter()
-                .all(|user| user["instances"].as_array().unwrap().len() == 1)
-        );
+        assert!(users.iter().all(|user| user["device_count"] == 1
+            && user["online_device_count"] == if user["last_seen_at"] == "" { 0 } else { 1 }
+            && user.get("instances").is_none()));
         ids.extend(
             users
                 .iter()
@@ -598,7 +604,7 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
     );
     assert!(page["next_cursor"].is_null());
     let target = accounts[124].0;
-    let detail = json_body(
+    let mut detail = json_body(
         send(
             &app,
             get(format!("/api/v1/admin/users/{target}")),
@@ -608,7 +614,8 @@ async fn administrator_instance_pages_keep_global_statistics_and_direct_details(
     )
     .await;
     assert_eq!(detail["id"], target.to_string());
-    assert_eq!(detail["instances"].as_array().unwrap().len(), 1);
+    let instances = detail.as_object_mut().unwrap().remove("instances").unwrap();
+    assert_eq!(instances.as_array().unwrap().len(), 1);
     assert_eq!(detail["used_bytes"], stored.len());
     assert_eq!(detail["pending_bytes"], pending.len());
     assert_eq!(page["users"].as_array().unwrap().last(), Some(&detail));

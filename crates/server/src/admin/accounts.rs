@@ -15,7 +15,7 @@ use crate::{
 
 use super::{
     MAX_JSON_INTEGER,
-    devices::{AdminInstance, INSTANCE_ONLINE, load_account_instances, representative_instances},
+    devices::{AdminInstance, INSTANCE_ONLINE, load_account_instances},
 };
 
 const DEFAULT_QUOTA_BYTES: i64 = 100 * 1024 * 1024 * 1024;
@@ -66,6 +66,13 @@ pub(crate) struct SetUserPasswordRequest {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct AdminUser {
+    #[serde(flatten)]
+    account: AccountSummary,
+    instances: Vec<AdminInstance>,
+}
+
+#[derive(Debug, Serialize)]
+struct AccountSummary {
     id: Uuid,
     username: String,
     display_name: String,
@@ -74,15 +81,15 @@ pub(crate) struct AdminUser {
     used_bytes: i64,
     pending_bytes: i64,
     device_count: i64,
+    online_device_count: i64,
     resource_count: i64,
     created_at: String,
     last_seen_at: String,
-    instances: Vec<AdminInstance>,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Overview {
-    users: Vec<AdminUser>,
+    users: Vec<AccountSummary>,
     previous_cursor: Option<String>,
     next_cursor: Option<String>,
     total_users: i64,
@@ -164,7 +171,8 @@ pub(crate) async fn overview(
         format!("ORDER BY display_name COLLATE NOCASE {order},display_name {order},id {order}");
     // Select the page first so the media and device aggregates run only for its accounts.
     let sql = format!(
-        "{USER_SELECT} WHERE a.id IN (SELECT id FROM accounts {predicate} {order_by} LIMIT 50) {order_by}"
+        "{} WHERE a.id IN (SELECT id FROM accounts {predicate} {order_by} LIMIT 50) {order_by}",
+        account_select()
     );
     let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
     if let Some(cursor) = cursor.as_ref() {
@@ -174,13 +182,8 @@ pub(crate) async fn overview(
         .fetch_all(&state.pool)
         .await?
         .into_iter()
-        .map(|row| row_to_user(row, Vec::new()))
+        .map(row_to_account)
         .collect::<Result<Vec<_>, _>>()?;
-    let mut instances =
-        representative_instances(&state.pool, users.iter().map(|user| user.id)).await?;
-    for user in &mut users {
-        user.instances.extend(instances.remove(&user.id));
-    }
     if cursor.as_ref().is_some_and(|cursor| cursor.before) {
         users.reverse();
     }
@@ -397,32 +400,36 @@ pub(crate) async fn update_user(
     Ok(Json(load_user(&state, id).await?))
 }
 
-const USER_SELECT: &str = "SELECT a.id,a.username,a.display_name,a.storage_path,a.quota_bytes, \
+fn account_select() -> String {
+    format!(
+        "SELECT a.id,a.username,a.display_name,a.storage_path,a.quota_bytes, \
     strftime('%Y-%m-%dT%H:%M:%SZ',a.created_at) AS created_at, \
     COALESCE((SELECT SUM(b.stored_size) FROM blobs b WHERE b.account_id=a.id),0) AS used_bytes, \
     COALESCE((SELECT SUM(p.expected_size) FROM upload_parts p JOIN uploads u ON u.id=p.upload_id WHERE u.account_id=a.id AND u.state='uploading' AND u.commit_state IN ('receiving','commit_started','finalizing','unknown')),0) AS pending_bytes, \
     (SELECT COUNT(*) FROM devices d WHERE d.account_id=a.id) AS device_count, \
+    (SELECT COUNT(*) FROM devices d WHERE d.account_id=a.id AND {INSTANCE_ONLINE}) AS online_device_count, \
     (SELECT COUNT(*) FROM resources r JOIN assets s ON s.id=r.asset_id WHERE s.account_id=a.id) AS resource_count, \
     COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ',(SELECT MAX(d.last_seen_at) FROM devices d WHERE d.account_id=a.id)),'') AS last_seen_at \
-    FROM accounts a";
+    FROM accounts a"
+    )
+}
 
 async fn load_user(state: &AppState, id: Uuid) -> Result<AdminUser, AppError> {
-    let sql = format!("{USER_SELECT} WHERE a.id=?");
+    let sql = format!("{} WHERE a.id=?", account_select());
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
         .ok_or_else(|| AppError::not_found("user not found"))?;
-    let instances = load_account_instances(&state.pool, id).await?;
-    row_to_user(row, instances)
+    Ok(AdminUser {
+        account: row_to_account(row)?,
+        instances: load_account_instances(&state.pool, id).await?,
+    })
 }
 
-fn row_to_user(
-    row: sqlx::sqlite::SqliteRow,
-    instances: Vec<AdminInstance>,
-) -> Result<AdminUser, AppError> {
+fn row_to_account(row: sqlx::sqlite::SqliteRow) -> Result<AccountSummary, AppError> {
     let exact = |field| -> Result<i64, AppError> { require_json_integer(row.try_get(field)?) };
-    Ok(AdminUser {
+    Ok(AccountSummary {
         id: row.try_get("id")?,
         username: row.try_get("username")?,
         display_name: row.try_get("display_name")?,
@@ -430,11 +437,11 @@ fn row_to_user(
         quota_bytes: exact("quota_bytes")?,
         used_bytes: exact("used_bytes")?,
         pending_bytes: exact("pending_bytes")?,
-        device_count: row.try_get("device_count")?,
+        device_count: exact("device_count")?,
+        online_device_count: exact("online_device_count")?,
         resource_count: exact("resource_count")?,
         created_at: row.try_get("created_at")?,
         last_seen_at: row.try_get("last_seen_at")?,
-        instances,
     })
 }
 

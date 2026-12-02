@@ -178,6 +178,57 @@ async fn upload_commit_recovers_every_durable_crash_boundary_after_restart() {
 }
 
 #[tokio::test]
+async fn committed_upload_replay_succeeds_while_stage_cleanup_is_blocked() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, device) = seed_account(&pool, "blobs/stage-replay", "stage-replay").await;
+    let upload =
+        seed_received_upload(&state, account, device, b"committed bytes", "stage-replay").await;
+    upload_commit::complete_with_failpoint(
+        &state,
+        upload,
+        account,
+        CommitFailpoint::MetadataCommitted,
+    )
+    .await
+    .expect_err("stop immediately after committing metadata");
+    let (staged_key, resource_id): (String, Uuid) =
+        sqlx::query_as("SELECT commit_staged_key, commit_resource_id FROM uploads WHERE id = ?")
+            .bind(upload)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let stage = workspace.data().join(&staged_key);
+    // A directory at the stage path blocks unlink. The final object is separate.
+    std::fs::remove_file(&stage).unwrap();
+    std::fs::create_dir(&stage).unwrap();
+
+    let replay = upload_commit::complete(&state, upload, account)
+        .await
+        .expect("stage cleanup must not block the verified receipt");
+    assert_eq!(replay.resource_id, resource_id);
+    assert_eq!(
+        upload_commit::reconcile_all(&state).await.unwrap().errors,
+        1
+    );
+    let read_stage_key = || {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT commit_staged_key FROM uploads WHERE id = ?",
+        )
+        .bind(upload)
+        .fetch_one(&pool)
+    };
+    assert_eq!(read_stage_key().await.unwrap(), Some(staged_key));
+    std::fs::remove_dir(stage).unwrap();
+    assert_eq!(
+        upload_commit::reconcile_all(&state).await.unwrap().errors,
+        0
+    );
+    assert_eq!(read_stage_key().await.unwrap(), None);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
 async fn upload_commit_serializes_retries_and_deduplicates_concurrent_uploads() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;

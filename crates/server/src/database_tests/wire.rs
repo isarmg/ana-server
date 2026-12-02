@@ -922,15 +922,14 @@ async fn v02_wire_is_strict_across_the_real_sqlite_file_flow_and_restart() {
         )
     };
     send(&app, create_key(&"备".repeat(101)), StatusCode::BAD_REQUEST).await;
-    let api_key = json_body(
-        send(
-            &app,
-            create_key(&format!(" {key_name} ")),
-            StatusCode::CREATED,
-        )
-        .await,
+    let response = send(
+        &app,
+        create_key(&format!(" {key_name} ")),
+        StatusCode::CREATED,
     )
     .await;
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let api_key = json_body(response).await;
     assert_eq!(api_key["name"], key_name);
     let api_token = api_key["token"]
         .as_str()

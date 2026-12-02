@@ -271,12 +271,7 @@ async fn complete_work(
 
     let outcome = commit_metadata_with_race_retry(state, &ready).await?;
     stop_at(failpoint, CommitFailpoint::MetadataCommitted)?;
-    if let Some(staged_key) = ready.staged_key
-        && let Err(error) =
-            cleanup_committed_stage(state, ready.upload_id, ready.account_path, staged_key).await
-    {
-        tracing::warn!(upload_id = %upload_id, ?error, "committed staged blob needs reconciliation cleanup");
-    }
+    cleanup_stage_after_commit(state, &ready).await;
     remove_terminal_upload_parts(state, upload_id);
     Ok(outcome)
 }
@@ -692,14 +687,21 @@ async fn validate_committed(
             .await;
         }
     }
-    if let Some(staged_key) = ready.staged_key {
-        cleanup_committed_stage(state, ready.upload_id, ready.account_path, staged_key).await?;
-    }
+    cleanup_stage_after_commit(state, &ready).await;
     Ok(CommitOutcome {
         resource_id,
         asset_id: ready.asset_id,
         deduplicated: record.deduplicated,
     })
+}
+
+async fn cleanup_stage_after_commit(state: &AppState, ready: &ReadyCommit<'_>) {
+    if let Some(staged_key) = ready.staged_key
+        && let Err(error) =
+            cleanup_committed_stage(state, ready.upload_id, ready.account_path, staged_key).await
+    {
+        tracing::warn!(upload_id = %ready.upload_id, ?error, "committed staged blob needs reconciliation cleanup");
+    }
 }
 
 async fn cleanup_committed_stage(

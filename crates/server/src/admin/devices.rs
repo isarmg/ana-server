@@ -1,8 +1,6 @@
-use std::collections::HashMap;
-
 use axum::{extract::State, http::StatusCode};
 use serde::Serialize;
-use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::{audit, error::AppError, platform::server_http::ContractPath, routes::AppState};
@@ -99,15 +97,6 @@ pub(crate) async fn remove_instance(
 pub(super) const INSTANCE_ONLINE: &str = "(d.status='active' AND d.token_hash IS NOT NULL AND d.last_seen_at IS NOT NULL AND d.last_seen_at>=datetime('now','-10 minutes'))";
 const INSTANCE_TIE_BREAK: &str = "(d.status='active') DESC,d.last_seen_at DESC,d.id";
 
-fn instance_select() -> String {
-    format!(
-        "SELECT d.id,d.account_id,d.name,d.platform,d.status,{INSTANCE_ONLINE} AS online, \
-         strftime('%Y-%m-%dT%H:%M:%SZ',d.created_at) created_at, \
-         COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ',d.last_seen_at),'') last_seen_at \
-         FROM devices d"
-    )
-}
-
 fn row_to_instance(row: sqlx::sqlite::SqliteRow) -> Result<AdminInstance, AppError> {
     let id: Uuid = row.try_get("id")?;
     Ok(AdminInstance {
@@ -121,40 +110,15 @@ fn row_to_instance(row: sqlx::sqlite::SqliteRow) -> Result<AdminInstance, AppErr
     })
 }
 
-// The overview shows one representative device per account, preferring an online device.
-pub(super) async fn representative_instances(
-    pool: &SqlitePool,
-    accounts: impl ExactSizeIterator<Item = Uuid>,
-) -> Result<HashMap<Uuid, AdminInstance>, AppError> {
-    let mut instances = HashMap::with_capacity(accounts.len());
-    if accounts.len() == 0 {
-        return Ok(instances);
-    }
-    // Rank devices once for each selected account, then load the winning rows.
-    let mut query = QueryBuilder::<Sqlite>::new(format!(
-        "{} WHERE d.id IN (SELECT (SELECT d.id FROM devices d WHERE d.account_id=a.id \
-         ORDER BY {INSTANCE_ONLINE} DESC,{INSTANCE_TIE_BREAK} LIMIT 1) \
-         FROM accounts a WHERE a.id IN (",
-        instance_select()
-    ));
-    let mut ids = query.separated(",");
-    for id in accounts {
-        ids.push_bind(id);
-    }
-    ids.push_unseparated("))");
-    for row in query.build().fetch_all(pool).await? {
-        instances.insert(row.try_get::<Uuid, _>("account_id")?, row_to_instance(row)?);
-    }
-    Ok(instances)
-}
-
 pub(super) async fn load_account_instances(
     pool: &SqlitePool,
     account_id: Uuid,
 ) -> Result<Vec<AdminInstance>, AppError> {
     let sql = format!(
-        "{} WHERE d.account_id=? ORDER BY online DESC,{INSTANCE_TIE_BREAK} LIMIT 100",
-        instance_select()
+        "SELECT d.id,d.name,d.platform,d.status,{INSTANCE_ONLINE} AS online, \
+         strftime('%Y-%m-%dT%H:%M:%SZ',d.created_at) created_at, \
+         COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ',d.last_seen_at),'') last_seen_at \
+         FROM devices d WHERE d.account_id=? ORDER BY online DESC,{INSTANCE_TIE_BREAK} LIMIT 100"
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(account_id)

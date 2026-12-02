@@ -5,7 +5,7 @@ use ana_protocol::{
 use axum::{
     Json,
     extract::{Extension, State},
-    http::StatusCode,
+    http::{HeaderName, StatusCode, header},
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -25,7 +25,14 @@ pub async fn create_api_key(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     ContractJson(request): ContractJson<CreateApiKeyRequest>,
-) -> Result<(StatusCode, Json<ApiKeyCreated>), AppError> {
+) -> Result<
+    (
+        StatusCode,
+        [(HeaderName, &'static str); 1],
+        Json<ApiKeyCreated>,
+    ),
+    AppError,
+> {
     let name = request.name.trim();
     if !(1..=100).contains(&name.chars().count()) {
         return Err(AppError::bad_request(
@@ -97,6 +104,7 @@ pub async fn create_api_key(
     transaction.commit().await?;
     Ok((
         StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
         Json(ApiKeyCreated {
             api_key_id,
             name: name.to_owned(),

@@ -47,54 +47,21 @@ pub(crate) fn storage_path_spec() -> serde_json::Value {
     fallback["suffix"] = serde_json::json!("media");
     serde_json::json!({"base":"config","value":"/storage_dir","fallback":fallback,"suffix":"","encoding":"path"})
 }
-pub(crate) fn intrinsic_rules() -> serde_json::Value {
+pub(crate) fn current_rules() -> serde_json::Value {
     use serde_json::json;
-    let mut rules = vec![
+    json!([
         json!({"kind":"enum","fields":["/log_level"],"arguments":{"values":["off","error","warn","info","debug","trace"]}}),
         json!({"kind":"socket-address","fields":["/bind"],"arguments":{"loopback_when":"/development"}}),
         json!({"kind":"path","fields":["/data_dir"],"arguments":{"absolute":true}}),
-    ];
-    rules.extend([
         json!({"kind":"path","fields":["/storage_dir"],"arguments":{"absolute":true,"optional":true}}),
         json!({"kind":"integer-range","fields":["/max_part_bytes"],"arguments":{"minimum":MINIMUM_PART_BYTES,"maximum":MAXIMUM_PART_BYTES}}),
         json!({"kind":"integer-range","fields":["/upload_global_concurrency"],"arguments":{"minimum":1,"maximum":tokio::sync::Semaphore::MAX_PERMITS}}),
         json!({"kind":"integer-range","fields":["/upload_per_instance_concurrency"],"arguments":{"minimum":1,"maximum":tokio::sync::Semaphore::MAX_PERMITS}}),
         json!({"kind":"integer-order","fields":["/upload_per_instance_concurrency","/upload_global_concurrency"],"arguments":{"relation":"less-or-equal"}}),
-    ]);
-    json!(rules)
-}
-
-pub(crate) fn current_rules() -> serde_json::Value {
-    use serde_json::json;
-    let mut rules = intrinsic_rules().as_array().unwrap().clone();
-    rules.extend([
         json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[data_path_spec()],"protected":crate::platform::server_layout::ROOT_RESERVED_DIRECTORIES}}),
         json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[storage_path_spec()],"protected":crate::platform::server_layout::ROOT_RESERVED_DIRECTORIES}}),
         json!({"kind":"path-relation","fields":[],"arguments":{"parent":data_path_spec(),"child":storage_path_spec(),"allow_child_subtree":true,"forbidden_child_first_component_prefixes":["ana-server.sqlite3",".state-"]}}),
-    ]);
-    json!(rules)
-}
-
-#[cfg(test)]
-pub(crate) fn validate_intrinsic(
-    settings: &Settings,
-    source: crate::platform::config::ConfigSource,
-) -> Result<(), crate::platform::config::ConfigError> {
-    let value = serde_json::to_value(settings).map_err(|_| {
-        crate::platform::config::ConfigError::new(
-            crate::platform::config::Reason::InvalidMapping,
-            "",
-            source,
-        )
-    })?;
-    // Intrinsic rules do not refer to an installation root. Runtime additionally
-    // validates all root-dependent rules with its explicit physical ROOT.
-    crate::platform::configuration_contract::validate_rules(
-        &intrinsic_rules(),
-        &value,
-        Path::new("/configuration-validation"),
-        source,
-    )
+    ])
 }
 
 pub(crate) fn validate(

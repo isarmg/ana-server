@@ -1,4 +1,23 @@
-/* Business layout only; xcss owns fonts, themes and UI controls. */
+/* Stretch the SVG's straight center strips and keep each corner at its own size. */
+@media (forced-colors: none) {
+  html[data-ana-server-corners][data-xcss-appearance="content-blocks"] {
+    :is(.xcss-content-panel, .xcss-table-scroll, .xcss-dialog, .xcss-toast, .xcss-error, .xcss-auth-card) {
+      background-color: transparent;
+      border-image: var(--ana-panel-corners);
+    }
+    .xcss-input:not(.xcss-auth-card *) {
+      border-color: transparent;
+      border-image: var(--ana-input-corners);
+    }
+  }
+}
+
+html[data-xcss-appearance="content-blocks"] .xcss-input:not(.xcss-auth-card *):focus-visible {
+  outline: 2px solid var(--xcss-focus);
+  outline-offset: 2px;
+  @media (forced-colors: active) { outline-color: Highlight; }
+}
+
 .media-business { min-width: 0; }
 .media-sections { grid-template-columns: minmax(0, 1fr); display: grid; gap: var(--xcss-content-spacing, 16px); }
 .media-detail-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .55rem 1.25rem; margin: 0; }

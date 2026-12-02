@@ -66,7 +66,7 @@ function Header({ route }) {
 }
 
 function Management() {
-  const { t, locale, notices } = useApp();
+  const { t, notices } = useApp();
   const [route, setRoute] = useState(() => currentRoute());
   useEffect(() => {
     const changed = () => setRoute(currentRoute);
@@ -75,7 +75,7 @@ function Management() {
   }, []);
 
   let page = <Overview />;
-  if (route.section === "account") page = <AdministratorAccount key={locale} />;
+  if (route.section === "account") page = <AdministratorAccount />;
   else if (route.section === "new-account") page = <CreateBackupAccount />;
   else if (route.section === "details") page = <UserDetails key={route.userId} userId={route.userId} />;
   else if (route.section === "logs") page = <Logs userId={route.userId} deviceId={route.deviceId} />;

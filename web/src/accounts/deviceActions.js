@@ -3,14 +3,14 @@ import { useApp } from "../app/runtime.jsx";
 import { validateEmpty } from "../shared/responses.js";
 import { useMutation } from "../shared/ui.jsx";
 
-export function useDeviceAction(onSuccess) {
+export function useDeviceAction() {
   const { api, refresh } = useApp();
   const [operation, setOperation] = useState(null);
   const { busy, error, clearError, run } = useMutation();
 
   function selectDevice(device) {
     clearError();
-    setOperation(device ? { id: device.id, deleting: device.status === "revoked" } : null);
+    setOperation(device ? { id: device.id, name: device.name, deleting: device.status === "revoked" } : null);
   }
 
   function confirmDevice() {
@@ -21,7 +21,6 @@ export function useDeviceAction(onSuccess) {
       async signal => validateEmpty(await api(path, { method: deleting ? "DELETE" : "POST", signal })),
       () => {
         setOperation(null);
-        onSuccess?.();
         refresh();
       },
     );

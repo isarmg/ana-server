@@ -20,6 +20,15 @@ export async function checkAccountPage(page) {
   await expect(account.locator('.xcss-form-field > span')).toHaveText(['邮箱', '当前密码', '新密码', '确认新密码']);
   await expect(account.getByRole('button')).toHaveText(['保存']);
   await account.getByLabel('当前密码', { exact: true }).fill('discarded-account-draft');
+  await account.getByLabel('新密码', { exact: true }).fill('draft-replacement-password');
+  await account.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(account.getByRole('alert')).toContainText('两次输入的新密码不一致');
+  await page.getByRole('button', { name: '切换为英文', exact: true }).click();
+  const englishAccount = page.getByRole('region', { name: 'Account settings', exact: true });
+  await expect(englishAccount.getByRole('alert')).toContainText('The new passwords do not match.');
+  await expect(englishAccount.getByLabel('Current password', { exact: true })).toHaveValue('discarded-account-draft');
+  await expect(englishAccount.getByLabel('New password', { exact: true })).toHaveValue('draft-replacement-password');
+  await page.getByRole('button', { name: 'Switch to Chinese', exact: true }).click();
   await page.getByRole('button', { name: '账号列表', exact: true }).click();
   await expect(account).toHaveCount(0);
   await trigger.click();

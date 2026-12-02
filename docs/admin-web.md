@@ -25,6 +25,10 @@ npm run test:startup
 
 浏览器验收覆盖登录和会话、账号及设备管理、日志过滤与分页、明暗模式、键盘操作和启动失败后的重载。发布流程还验证实际内嵌资源的 SHA-256，记录 npm 运行时模块及上游许可证，并在安装候选包上检查生产环境认证与 systemd 生命周期。
 
+账号列表按备份账号显示在线设备数、登记设备总数、最后在线时间和存储配额。打开账号详情可查看各设备的平台和状态，并对指定设备执行操作。
+
+面板和输入框的圆角使用 `mac-mini-bezier7` 的 SVG 轮廓。四角由原 XCSS 几何实现以 `0.02 CSS px` 容差生成，九宫格切片仅拉伸直边。 [原始轮廓生成器](https://github.com/isarmg/ana-server/blob/51cc04ea4ee897929537a466facfdf475ee3aadd/web/vendor/xcss/admin-ui/server-corner-geometry.js)
+
 ## 请求与页面状态
 
 - [请求模块](../web/src/shared/api.js)统一处理同源请求、取消和 10 秒超时。读取 JSON 时，成功响应默认上限为 1 MiB，错误响应上限为 64 KiB。

@@ -231,6 +231,12 @@ pub(super) async fn set_tag_assets(
                 FROM json_each(?1) AS member
                 CROSS JOIN assets a
                 WHERE a.id = unhex(replace(member.value, '-', '')) AND a.account_id = ?2
+            ), added AS (
+                SELECT r.asset_id FROM requested r
+                WHERE NOT EXISTS(SELECT 1 FROM tag_assets WHERE tag_id = ?3 AND asset_id = r.asset_id)
+            ), removed AS (
+                SELECT asset_id FROM tag_assets
+                WHERE tag_id = ?3 AND asset_id NOT IN (SELECT asset_id FROM requested)
             )
             {statement}
             "#
@@ -254,9 +260,8 @@ pub(super) async fn set_tag_assets(
     let exceeds_limit: bool = replacement(
         r#"
         SELECT EXISTS(
-            SELECT 1 FROM requested r
-            WHERE NOT EXISTS(SELECT 1 FROM tag_assets WHERE tag_id = ?3 AND asset_id = r.asset_id)
-              AND (SELECT COUNT(*) FROM tag_assets WHERE asset_id = r.asset_id) >= ?4
+            SELECT 1 FROM added a
+            WHERE (SELECT COUNT(*) FROM tag_assets WHERE asset_id = a.asset_id) >= ?4
         )
         "#,
     )
@@ -267,31 +272,34 @@ pub(super) async fn set_tag_assets(
     if exceeds_limit {
         return Err(tag_capacity_error());
     }
-    replacement(
+    let changes = replacement(
         r#"
         INSERT INTO account_changes(account_id, entity_kind, entity_id, operation, changed_at)
         SELECT ?2, 'asset', asset_id, 'upsert', datetime('now')
         FROM (
-            SELECT asset_id FROM tag_assets WHERE tag_id = ?3
-            UNION SELECT asset_id FROM requested
+            SELECT asset_id FROM removed
+            UNION ALL SELECT asset_id FROM added
         )
         "#,
     )
     .execute(&mut *transaction)
     .await?;
-    sqlx::query("DELETE FROM tag_assets WHERE tag_id = ?")
-        .bind(tag_id)
+    if changes.rows_affected() != 0 {
+        replacement(
+            "DELETE FROM tag_assets WHERE tag_id = ?3 AND asset_id IN (SELECT asset_id FROM removed)",
+        )
         .execute(&mut *transaction)
         .await?;
-    replacement(
-        r#"
-        INSERT INTO tag_assets(tag_id, asset_id, added_at)
-        SELECT ?3, asset_id, datetime('now') FROM requested
-        "#,
-    )
-    .execute(&mut *transaction)
-    .await?;
-    audit::record_change(&mut transaction, auth.account_id, "tag", tag_id, "upsert").await?;
+        replacement(
+            r#"
+            INSERT INTO tag_assets(tag_id, asset_id, added_at)
+            SELECT ?3, asset_id, datetime('now') FROM added
+            "#,
+        )
+        .execute(&mut *transaction)
+        .await?;
+        audit::record_change(&mut transaction, auth.account_id, "tag", tag_id, "upsert").await?;
+    }
     audit::record_in_transaction(
         &mut transaction,
         &auth,

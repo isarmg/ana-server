@@ -1,3 +1,5 @@
+import { paintServerCorners } from "./server-corners.js";
+
 const LANGUAGE = "sarmg.admin.language";
 const THEME = "sarmg:theme";
 let unsavedTheme = null;
@@ -57,5 +59,11 @@ export function watchSystemTheme(apply) {
 export function changeTheme(theme) {
   // If storage is blocked, respect the manual choice until this page reloads.
   unsavedTheme = storePreference(THEME, theme) ? null : theme;
-  document.documentElement.dataset.theme = theme;
+  applyTheme(theme);
+}
+
+export function applyTheme(theme) {
+  const html = document.documentElement;
+  html.dataset.theme = theme;
+  paintServerCorners(html);
 }

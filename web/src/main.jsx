@@ -6,7 +6,7 @@ import "./styles/web-fonts/fonts.css";
 import "./styles/admin-ui/styles.css";
 import "./app/styles.css";
 import "./app/startup.css";
-import { initialLocale, initialTheme } from "./app/preferences.js";
+import { applyTheme, initialLocale, initialTheme } from "./app/preferences.js";
 
 const html = document.documentElement;
 const panel = document.getElementById("xcss-startup-error");
@@ -14,7 +14,7 @@ const locale = initialLocale();
 const theme = initialTheme();
 panel.hidden = true;
 html.lang = locale;
-html.dataset.theme = theme;
+applyTheme(theme);
 html.dataset.xcssStartup = "pending";
 html.dataset.xcssSelection = "underline";
 const timeout = setTimeout(() => fail("timeout"), 30_000);
