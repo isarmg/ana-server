@@ -20,6 +20,14 @@ function validateSession(value) {
     string(value.csrf_token) && /^[a-zA-Z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value.csrf_token));
 }
 
+async function readSession(signal) {
+  return validateSession(await request(AUTH_PATHS.session, { signal }));
+}
+
+function csrfRejected(error) {
+  return error.status === 403 && error.code === "auth.csrf_rejected";
+}
+
 export function useAuth() {
   const [auth, setAuth] = useState(LOADING);
   const [authBusy, setAuthBusy] = useState(false);
@@ -49,18 +57,35 @@ export function useAuth() {
     }
   }, []);
 
-  const api = useCallback((path, options) => {
+  const api = useCallback(async (path, options) => {
     const from = epoch.current;
-    return request(path, options, current.current.session?.csrf_token, () => {
-      if (from === epoch.current && current.current.session) publish(ANONYMOUS);
-    });
+    const session = current.current.session;
+    const isCurrent = () => from === epoch.current && !options?.signal?.aborted;
+    try {
+      return await request(path, options, session?.csrf_token);
+    } catch (error) {
+      if (session && isCurrent()) {
+        if (error.status === 401) publish(ANONYMOUS);
+        else if (csrfRejected(error)) {
+          // A sign-in in another tab can replace the cookie while this tab is open.
+          // Recover the session for the next user action without replaying this write.
+          try {
+            const refreshed = await readSession(options?.signal);
+            if (isCurrent()) publish({ phase: "authenticated", session: refreshed });
+          } catch (failure) {
+            if (isCurrent() && failure.status === 401) publish(ANONYMOUS);
+          }
+        }
+      }
+      throw error;
+    }
   }, [publish]);
 
   const restore = useCallback(() => busy(async signal => {
     if (current.current.phase === "logoutFailed") return;
     publish(LOADING);
     try {
-      const session = validateSession(await request(AUTH_PATHS.session, { signal }));
+      const session = await readSession(signal);
       if (!signal.aborted) publish({ phase: "authenticated", session });
     } catch (error) {
       if (!signal.aborted) publish(error.status === 401 ? ANONYMOUS : { phase: "error", error });
@@ -92,8 +117,10 @@ export function useAuth() {
       logoutCsrf.current = current.current.session?.csrf_token ?? logoutCsrf.current;
       publish({ phase: "signingOut" });
       try {
+        logoutCsrf.current ??= (await readSession(signal)).csrf_token;
         validateEmpty(await request(AUTH_PATHS.logout, { method: "POST", signal }, logoutCsrf.current));
       } catch (error) {
+        if (csrfRejected(error)) logoutCsrf.current = null;
         if (!signal.aborted && !(error.status === 401 && error.code === "auth.session_required")) {
           publish({ phase: "logoutFailed", error });
           return;

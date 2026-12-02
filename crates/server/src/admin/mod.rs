@@ -12,6 +12,7 @@ pub(crate) use web::web_page;
 
 use axum::{
     extract::{Request, State},
+    http::{HeaderValue, header},
     middleware::Next,
     response::Response,
 };
@@ -40,5 +41,9 @@ pub(crate) async fn require_admin(
         Err(response) => return *response,
     };
     request.extensions_mut().insert(identity);
-    next.run(request).await
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }

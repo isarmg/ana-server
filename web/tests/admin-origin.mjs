@@ -5,14 +5,22 @@ import { adminFixtureHost } from "./preview.mjs";
 export async function checkAdminOrigin(browser, previewUrl, session, secure) {
   const origin = `${secure ? "https" : "http"}://${adminFixtureHost}`;
   const cookieName = secure ? "__Host-admin-ana-server-session" : "admin-http-ana-server-session";
-  const cookie = `${cookieName}=${"B".repeat(43)}`;
   const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`;
   const context = await browser.newContext({ locale: "en", serviceWorkers: "block" });
-  let logoutAttempts = 0;
+  let activeCookie = `${cookieName}=${"B".repeat(43)}`;
+  let activeSession = session;
+  let sessionReads = 0, accountWrites = 0, logoutAttempts = 0, authorizedLogouts = 0;
   const accountStats = {
     total_users: 0, online_users: 0, unlimited_users: 0, used_bytes: 0,
     pending_bytes: 0, quota_bytes: 0, users: [], previous_cursor: null, next_cursor: null,
   };
+
+  async function replaceSession(letter) {
+    const value = letter.repeat(42) + "A";
+    activeCookie = `${cookieName}=${value}`;
+    activeSession = { ...session, csrf_token: value };
+    await context.addCookies([{ name: cookieName, value, url: origin, httpOnly: true, secure, sameSite: "Strict" }]);
+  }
 
   try {
     await context.route("**/*", async route => {
@@ -29,30 +37,40 @@ export async function checkAdminOrigin(browser, previewUrl, session, secure) {
       }
 
       const headers = await request.allHeaders();
-      const authenticated = headers.cookie === cookie;
+      const authenticated = headers.cookie === activeCookie;
       const setCookie = value => ({ "set-cookie": `${value}; ${cookieFlags}` });
+      const rejectSession = () => route.fulfill({ status: 401, json: {
+        code: "auth.session_required", message: "Sign in required", retryable: false,
+      } });
+      const rejectCsrf = () => route.fulfill({ status: 403, json: {
+        code: "auth.csrf_rejected", message: "CSRF token rejected", retryable: false,
+      } });
       switch (`${request.method()} ${url.pathname}`) {
         case "GET /api/v1/auth/session":
-          if (authenticated) return route.fulfill({ json: session });
-          return route.fulfill({
-            status: 401,
-            json: { code: "auth.session_required", message: "Sign in required", retryable: false },
-          });
+          sessionReads += 1;
+          return authenticated ? route.fulfill({ json: activeSession }) : rejectSession();
         case "POST /api/v1/auth/login":
           assert.equal(headers.origin, origin);
           assert.equal(authenticated, false);
           assert.deepEqual(request.postDataJSON(), {
             username: session.username, password: "browser-fixture-password",
           });
-          return route.fulfill({ json: session, headers: setCookie(cookie) });
+          return route.fulfill({ json: activeSession, headers: setCookie(activeCookie) });
         case "GET /api/v1/admin/overview":
+          return authenticated ? route.fulfill({ json: accountStats }) : rejectSession();
+        case "POST /api/v1/platform/administrators/self":
           assert.equal(authenticated, true);
-          return route.fulfill({ json: accountStats });
+          accountWrites += 1;
+          if (headers["x-csrf-token"] !== activeSession.csrf_token) return rejectCsrf();
+          return route.fulfill({ status: 409, json: {
+            code: "admin.conflict", message: "Conflict", retryable: false,
+          } });
         case "POST /api/v1/auth/logout":
           assert.equal(headers.origin, origin);
           assert.equal(authenticated, true);
-          assert.equal(headers["x-csrf-token"], session.csrf_token);
-          if (++logoutAttempts === 1) return route.fulfill({
+          logoutAttempts += 1;
+          if (headers["x-csrf-token"] !== activeSession.csrf_token) return rejectCsrf();
+          if (++authorizedLogouts === 1) return route.fulfill({
             status: 503,
             json: { code: "platform.unavailable", message: "Unavailable", retryable: true },
           });
@@ -88,21 +106,61 @@ export async function checkAdminOrigin(browser, previewUrl, session, secure) {
     assert.equal(cookies[0].domain, new URL(origin).hostname);
     await page.reload();
     await expect(statistics).toBeVisible();
+
+    // A different tab can replace the shared HttpOnly session cookie.
+    await replaceSession("C");
+    const readsBeforeWrite = sessionReads;
+    await page.getByRole("button", { name: "Account settings", exact: true }).click();
+    const email = page.getByLabel("Email", { exact: true });
+    const password = page.getByLabel("Current password", { exact: true });
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await email.fill("other@example.test");
+    await password.fill("browser-fixture-password");
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText("The account could not be updated.");
+    assert.equal(sessionReads, readsBeforeWrite + 1);
+    assert.equal(accountWrites, 1, "session recovery does not replay an account write");
+    await expect(email).toHaveValue("other@example.test");
+    await password.fill("browser-fixture-password");
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText("This email is already in use.");
+    assert.equal(accountWrites, 2);
+
+    await replaceSession("D");
+    const replacedCookies = await context.cookies(origin);
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     const retry = page.getByRole("button", { name: "Retry sign out", exact: true });
     await expect(retry).toBeVisible();
     await expect(statistics).toHaveCount(0);
     assert.equal(logoutAttempts, 1);
-    assert.deepEqual(await context.cookies(origin), cookies);
+    assert.equal(authorizedLogouts, 0);
+    const readsBeforeRetry = sessionReads;
+    const unavailable = page.waitForResponse(response =>
+      response.url() === `${origin}/api/v1/auth/logout` && response.status() === 503);
+    await retry.click();
+    await unavailable;
+    await expect(retry).toBeVisible();
+    assert.equal(logoutAttempts, 2);
+    assert.equal(sessionReads, readsBeforeRetry + 1);
+    assert.deepEqual(await context.cookies(origin), replacedCookies);
     const signedOut = page.waitForResponse(response =>
       response.url() === `${origin}/api/v1/auth/logout` && response.status() === 204);
     await retry.click();
     await signedOut;
     await expect(signIn).toBeVisible();
     await expect(retry).toHaveCount(0);
-    assert.equal(logoutAttempts, 2);
+    assert.equal(logoutAttempts, 3);
     assert.deepEqual(await context.cookies(origin), []);
-    console.log(`${browser.browserType().name()}: ${secure ? "HTTPS" : "HTTP"} administrator sign-in, restore and sign-out retry passed`);
+
+    await email.fill(session.username);
+    await page.getByLabel("Password", { exact: true }).fill("browser-fixture-password");
+    await signIn.click();
+    await expect(statistics).toBeVisible();
+    await context.clearCookies({ name: cookieName });
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(signIn).toBeVisible();
+    await expect(statistics).toHaveCount(0);
+    console.log(`${browser.browserType().name()}: ${secure ? "HTTPS" : "HTTP"} administrator sign-in, session replacement, sign-out retry and expiry passed`);
   } finally {
     await context.close();
   }

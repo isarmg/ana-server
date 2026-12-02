@@ -413,7 +413,9 @@ async fn administrator_overview_counts_all_devices_for_each_account() {
     let csrf = login_body["csrf_token"].as_str().unwrap();
     let get = async |uri: &str| {
         let request = json_request(Method::GET, uri, json!({}), None, Some((&cookie, csrf)));
-        json_body(send(&app, request, StatusCode::OK).await).await
+        let response = send(&app, request, StatusCode::OK).await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        json_body(response).await
     };
     let detail_path = format!("/api/v1/admin/users/{owner}");
     let overview_path = "/api/v1/admin/overview";

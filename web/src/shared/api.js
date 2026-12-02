@@ -57,7 +57,7 @@ async function readJson(response, limit, requestId) {
 export async function request(
   path,
   { method = "GET", body, signal, maxBytes = 1024 * 1024 } = {},
-  csrf, unauthorized,
+  csrf,
 ) {
   const url = apiUrl(path);
   const controller = new AbortController();
@@ -82,7 +82,6 @@ export async function request(
       signal: controller.signal,
     });
     const requestId = response.headers.get("x-request-id");
-    if (response.status === 401) unauthorized?.();
     if (response.status === 204 || response.status === 205 || method === "HEAD" ||
         response.headers.get("content-length") === "0") {
       if (response.ok) return null;

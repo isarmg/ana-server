@@ -74,6 +74,29 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
     .await;
     let new_token = login["bearer_token"].as_str().unwrap();
     get_json(&app, "/v1/devices", new_token).await;
+    let paired_login = json_body(
+        send(
+            &app,
+            json_request(
+                Method::POST,
+                "/v1/auth/login",
+                json!({
+                    "username": "commit.account.key.revocation@example.test",
+                    "password": PASSWORD,
+                    "device_name": "Second Phone",
+                    "platform": "test"
+                }),
+                None,
+                None,
+            ),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(paired_login["account_id"], login["account_id"]);
+    assert_ne!(paired_login["device_id"], login["device_id"]);
+    let paired_token = paired_login["bearer_token"].as_str().unwrap();
     send(
         &app,
         authorized_request(Method::GET, "/v1/devices", key_token, Body::empty()),
@@ -120,6 +143,7 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
         StatusCode::UNAUTHORIZED,
     )
     .await;
+    get_json(&app, "/v1/devices", paired_token).await;
     send(&app, json_request(Method::POST, "/v1/auth/login",
         json!({"username":"commit.account.key.revocation@example.test","password":PASSWORD,"device_name":"Phone","platform":"test","device_id":device_id}), None, None,
     ), StatusCode::CONFLICT).await;

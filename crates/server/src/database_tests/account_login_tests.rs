@@ -135,6 +135,19 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     )
     .await;
 
+    let second_device = json_body(
+        send(
+            &app,
+            login("alpha@example.test", PASSWORD, Value::Null),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(second_device["account_id"], alpha["account_id"]);
+    assert_ne!(second_device["device_id"], alpha["device_id"]);
+    let second_alpha_token = second_device["bearer_token"].as_str().unwrap();
+
     let updated = json_body(
         send(
             &app,
@@ -153,23 +166,14 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     )
     .await;
     let new_alpha_token = updated["bearer_token"].as_str().unwrap();
-    let second_device = json_body(
+    for token in [new_alpha_token, second_alpha_token] {
         send(
             &app,
-            login("alpha@example.test", PASSWORD, Value::Null),
+            authorized_request(Method::GET, &photo, token, Body::empty()),
             StatusCode::OK,
         )
-        .await,
-    )
-    .await;
-    assert_ne!(second_device["device_id"], alpha["device_id"]);
-    let second_alpha_token = second_device["bearer_token"].as_str().unwrap();
-    send(
-        &app,
-        authorized_request(Method::GET, &photo, second_alpha_token, Body::empty()),
-        StatusCode::OK,
-    )
-    .await;
+        .await;
+    }
     let details = json_body(
         send(
             &app,
@@ -202,6 +206,12 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
         &app,
         authorized_request(Method::GET, &photo, new_alpha_token, Body::empty()),
         StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    send(
+        &app,
+        authorized_request(Method::GET, &photo, second_alpha_token, Body::empty()),
+        StatusCode::OK,
     )
     .await;
     send(

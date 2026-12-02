@@ -104,7 +104,7 @@ function App({ ready }) {
     return <div className="xcss-application-boot" role="status" aria-busy="true"
       aria-label={t("正在准备应用…", "Preparing application…")} />;
   }
-  return auth.phase === "authenticated" ? <Management /> : <LoginPage />;
+  return auth.phase === "authenticated" ? <Management key={auth.session.user_id} /> : <LoginPage />;
 }
 
 export function mount(root, preferences, ready, fail) {

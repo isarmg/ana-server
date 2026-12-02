@@ -540,7 +540,7 @@ async fn operation_upload(app: &Router, operation: Uuid, bytes: &[u8], token: &s
 }
 
 #[tokio::test]
-async fn create_retry_cannot_restore_old_bytes_but_new_operations_can_revert_and_update_metadata() {
+async fn retries_cannot_restore_old_bytes_but_new_operations_can_revert_and_update_metadata() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let (_, device) = seed_account(&pool, "blobs/operation-order", "operation-order").await;
@@ -566,6 +566,20 @@ async fn create_retry_cannot_restore_old_bytes_but_new_operations_can_revert_and
         send(
             &app,
             operation_request(old_operation, old.clone(), token),
+            StatusCode::CONFLICT,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(rejected["code"], "upload_superseded");
+    let rejected = json_body(
+        send(
+            &app,
+            empty_action_request(
+                Method::POST,
+                format!("/v1/uploads/{old_operation}/complete"),
+                token,
+            ),
             StatusCode::CONFLICT,
         )
         .await,

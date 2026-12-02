@@ -14,7 +14,7 @@ use crate::{
     error::AppError,
     platform::server_http::{ContractJson, ContractPath},
     upload_commit,
-    upload_records::missing_parts,
+    upload_records::{is_superseded, missing_parts},
 };
 
 use super::AppState;
@@ -60,6 +60,11 @@ async fn complete_upload(
     ContractJson(_request): ContractJson<EmptyRequest>,
 ) -> Result<Json<CompleteUploadResponse>, AppError> {
     let outcome = upload_commit::complete(&state, upload_id, auth.account_id).await?;
+    // A historical receipt can verify its own blob, but the reply's resource
+    // ID resolves to the latest version. Check after verification completes.
+    if is_superseded(&state.pool, upload_id).await? {
+        return Err(AppError::upload_superseded());
+    }
     Ok(Json(CompleteUploadResponse {
         resource_id: outcome.resource_id,
         asset_id: outcome.asset_id,
