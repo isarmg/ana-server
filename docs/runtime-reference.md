@@ -41,7 +41,7 @@ Session 是固定平台策略，不提供产品级 TTL 配置。管理员登录�
 
 ## 当前数据库合同
 
-服务端软件版本是 `2.0.4`，数据库合同使用 `v1`。`product_metadata` 必须精确为
+服务端软件版本是 `2.0.5`，数据库合同使用 `v1`。`product_metadata` 必须精确为
 `application=ana-server`、`application_version=v1`、
 `schema_revision=2`。旧结构的处理见[安装与切换说明](server-release-readme.md)。移动队列对应
 `ana` 1.0.0、schema revision 1 与 SHA-256
