@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn timeline_paginates_account_scoped_live_and_trashed_assets_at_equal_dates() {
+async fn timeline_paginates_live_and_trashed_assets_with_date_bounds_and_ties() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let (account, device) = seed_account(&pool, "blobs/timeline-cursor", "timeline-cursor").await;
@@ -38,6 +38,8 @@ async fn timeline_paginates_account_scoped_live_and_trashed_assets_at_equal_date
         (account, device, 7, 2000, None), // A pending asset has no resources yet.
         (foreign_account, foreign_device, 8, 2000, None),
         (foreign_account, foreign_device, 9, 2000, deleted),
+        (account, device, 10, i64::MIN, None),
+        (account, device, 11, i64::MAX, None),
     ] {
         let asset = Uuid::from_u128(id);
         sqlx::query(
@@ -68,10 +70,25 @@ async fn timeline_paginates_account_scoped_live_and_trashed_assets_at_equal_date
     transaction.commit().await.unwrap();
 
     let app = test_router(state.clone()).await;
-    for (trashed, expected_pages) in [(false, [2, 1, 3]), (true, [5, 4, 6])] {
-        let base = format!("/v1/timeline?limit=1&trashed={trashed}");
+    let cases: [(bool, &str, &[u128]); 5] = [
+        (false, "", &[11, 2, 1, 3, 10]),
+        (true, "", &[5, 4, 6]),
+        (false, "&from_ms=2000&capture_before_ms=3000", &[2, 1]),
+        (
+            false,
+            "&from_ms=1000&to_ms=2000&capture_before_ms=3000",
+            &[3],
+        ),
+        (
+            false,
+            "&from_ms=1000&to_ms=3000&capture_before_ms=2000",
+            &[3],
+        ),
+    ];
+    for (trashed, filter, expected_pages) in cases {
+        let base = format!("/v1/timeline?limit=1&trashed={trashed}{filter}");
         let mut path = base.clone();
-        for (index, expected) in expected_pages.into_iter().enumerate() {
+        for (index, &expected) in expected_pages.iter().enumerate() {
             let page = get_json(&app, &path, token).await;
             let items = page["items"].as_array().unwrap();
             assert_eq!(items.len(), 1);

@@ -228,3 +228,87 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     )
     .await;
 }
+
+#[tokio::test]
+async fn concurrent_logins_share_the_last_slot_and_existing_devices_can_rotate_at_capacity() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let app = test_router(state.clone()).await;
+    let administrator = sign_in_administrator(&app).await;
+    let username = "capacity@example.test";
+    let user = json_body(
+        send(
+            &app,
+            administrator.request(
+                Method::POST,
+                "/api/v1/admin/users",
+                json!({"username": username, "password": PASSWORD, "display_name": "Capacity"}),
+            ),
+            StatusCode::CREATED,
+        )
+        .await,
+    )
+    .await;
+    let account_id = Uuid::from_str(user["id"].as_str().unwrap()).unwrap();
+    sqlx::query(
+        "WITH RECURSIVE slots(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM slots WHERE n<31) \
+         INSERT INTO devices(id,account_id,name,platform,created_at) \
+         SELECT randomblob(16),?,'Fixture phone','test',datetime('now') FROM slots",
+    )
+    .bind(account_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let login = |device_id: Option<Uuid>| {
+        json_request(
+            Method::POST,
+            "/v1/auth/login",
+            json!({"username": username, "password": PASSWORD, "device_name": "Phone", "platform": "test", "device_id": device_id}),
+            None,
+            None,
+        )
+    };
+    let (first, second) = tokio::join!(
+        app.clone().oneshot(login(None)),
+        app.clone().oneshot(login(None)),
+    );
+    let mut responses = [first.unwrap(), second.unwrap()];
+    responses.sort_by_key(|response| response.status());
+    let [accepted, refused] = responses;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(refused).await["message"],
+        "active device limit reached"
+    );
+    let enrolled = json_body(accepted).await;
+    let device_id = Uuid::from_str(enrolled["device_id"].as_str().unwrap()).unwrap();
+    let rotated = json_body(send(&app, login(Some(device_id)), StatusCode::OK).await).await;
+    assert_eq!(rotated["device_id"], enrolled["device_id"]);
+    assert_ne!(rotated["bearer_token"], enrolled["bearer_token"]);
+
+    send(
+        &app,
+        administrator.request(
+            Method::POST,
+            format!("/api/v1/admin/instances/{device_id}/revoke"),
+            json!({}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let revoked = json_body(send(&app, login(Some(device_id)), StatusCode::CONFLICT).await).await;
+    assert_eq!(revoked["message"], "this device has been revoked");
+    let replacement = json_body(send(&app, login(None), StatusCode::OK).await).await;
+    assert_ne!(replacement["device_id"], enrolled["device_id"]);
+    let active: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE account_id=? AND status='active'")
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(active, 32);
+    drop(app);
+    close_test_state(state, pool).await;
+}

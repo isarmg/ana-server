@@ -89,6 +89,7 @@ export async function request(
     }
     const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (type !== "application/json" && !type?.endsWith("+json")) {
+      void response.body?.cancel().catch(() => {});
       throw new ApiError(response.ok ? "invalid_content_type" : "invalid_error_response", response.status, requestId);
     }
     const value = await readJson(response, response.ok ? maxBytes : MAX_ERROR_BYTES, requestId);

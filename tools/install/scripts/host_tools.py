@@ -1,4 +1,5 @@
 """Host-side operations shared by installation, upgrade and maintenance."""
+from contextlib import contextmanager
 import fcntl
 import getpass
 import grp
@@ -34,21 +35,19 @@ def safe_path(path):
         raise ValueError('installation and writable paths cannot contain control characters')
     return path
 
-def atomic(path, value, mode=0o600, owner=None):
+@contextmanager
+def atomic_writer(path, mode=0o600, owner=None):
     path = Path(path)
     temporary = path.with_name('.state-atomic-' + str(uuid.uuid4()))
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     try:
-        try:
+        with os.fdopen(descriptor, 'wb') as stream:
             os.fchmod(descriptor, mode)
             if owner is not None:
                 os.fchown(descriptor, *owner)
-            view = memoryview(value)
-            while view:
-                view = view[os.write(descriptor, view):]
+            yield stream
+            stream.flush()
             os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
         os.replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)
@@ -58,6 +57,10 @@ def atomic(path, value, mode=0o600, owner=None):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+def atomic(path, value, mode=0o600, owner=None):
+    with atomic_writer(path, mode, owner) as stream:
+        stream.write(value)
 
 def directory(path, mode, owner=None):
     path = safe_path(Path(path))

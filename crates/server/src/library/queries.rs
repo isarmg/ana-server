@@ -36,7 +36,7 @@ pub(super) struct TimelineQuery {
     has_location: Option<bool>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(deny_unknown_fields)]
 struct TimelineCursor {
     created_at_ms: i64,
@@ -58,13 +58,13 @@ fn timeline_page_sql(trashed: bool, has_cursor: bool) -> String {
         "deleted_at IS NULL"
     };
     let cursor_range = if has_cursor {
-        "AND (source_created_at_ms, id) < (?14, ?15)"
+        "AND (source_created_at_ms, id) < (?13, ?14)"
     } else {
         ""
     };
     format!(
         r#"
-        SELECT id, source_created_at_ms
+        SELECT id AS asset_id, source_created_at_ms AS created_at_ms
         FROM assets
         WHERE account_id = ?1
           AND {visibility}
@@ -79,15 +79,16 @@ fn timeline_page_sql(trashed: bool, has_cursor: bool) -> String {
               SELECT 1 FROM tag_assets ta WHERE ta.tag_id = ?5 AND ta.asset_id = assets.id
           ))
           AND (?6 IS NULL OR media_kind = ?6)
-          AND (?7 IS NULL OR source_created_at_ms >= ?7)
-          AND (?8 IS NULL OR source_created_at_ms < ?8)
+          -- Use indexable comparisons with fallbacks bracketing all signed
+          -- 64-bit timestamps. The exclusive upper fallback is exactly 2^63.
+          AND source_created_at_ms >= COALESCE(?7, -9223372036854775808)
+          AND source_created_at_ms < COALESCE(?8, 9223372036854775808)
           AND (?9 IS NULL OR device_id = ?9)
           AND (?10 IS NULL OR (
               source_created_at_ms >= unixepoch('1800-01-01') * 1000
               AND CAST(strftime('%m', source_created_at_ms / 1000.0, 'unixepoch') AS INTEGER) = ?10
           ))
-          AND (?11 IS NULL OR source_created_at_ms < ?11)
-          AND (?12 IS NULL OR ?12 = EXISTS (
+          AND (?11 IS NULL OR ?11 = EXISTS (
               SELECT 1 FROM resources r
               WHERE r.asset_id = assets.id AND r.role != 'thumbnail'
                 AND CASE WHEN json_valid(r.metadata) THEN
@@ -98,7 +99,7 @@ fn timeline_page_sql(trashed: bool, has_cursor: bool) -> String {
                 ELSE 0 END
           ))
         ORDER BY source_created_at_ms DESC, id DESC
-        LIMIT ?13
+        LIMIT ?12
         "#
     )
 }
@@ -124,10 +125,11 @@ pub(super) async fn timeline(
         ));
     }
     let kind = query.media_kind.map(MediaKind::as_str);
-    let limit = query.limit.unwrap_or(100).clamp(1, 250) as i64;
+    let limit = query.limit.unwrap_or(100).clamp(1, 250) as usize;
+    let before_ms = query.to_ms.into_iter().chain(query.capture_before_ms).min();
     let cursor = query.cursor.as_deref().map(decode_cursor).transpose()?;
     let sql = timeline_page_sql(query.trashed, cursor.is_some());
-    let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let mut statement = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(auth.account_id)
         .bind(query.favorite)
         .bind(query.archived)
@@ -135,32 +137,23 @@ pub(super) async fn timeline(
         .bind(query.tag_id)
         .bind(kind)
         .bind(query.from_ms)
-        .bind(query.to_ms)
+        .bind(before_ms)
         .bind(query.device_id)
         .bind(query.capture_month)
-        .bind(query.capture_before_ms)
         .bind(query.has_location)
-        .bind(limit + 1);
+        .bind(limit as i64 + 1);
     if let Some(cursor) = cursor {
         statement = statement.bind(cursor.created_at_ms).bind(cursor.asset_id);
     }
     let mut transaction = state.pool.begin().await?;
-    let rows = statement.fetch_all(&mut *transaction).await?;
-    let has_more = rows.len() as i64 > limit;
-    let selected = rows.into_iter().take(limit as usize).collect::<Vec<_>>();
-    let ids = selected
-        .iter()
-        .map(|row| row.get("id"))
-        .collect::<Vec<Uuid>>();
+    let mut rows: Vec<TimelineCursor> = statement.fetch_all(&mut *transaction).await?;
+    let has_more = rows.len() > limit;
+    rows.truncate(limit);
+    let ids = rows.iter().map(|row| row.asset_id).collect::<Vec<_>>();
     let items = load_asset_summaries(&mut transaction, auth.account_id, &ids).await?;
     transaction.commit().await?;
     let next_cursor = if has_more {
-        selected.last().map(|row| {
-            encode_cursor(&TimelineCursor {
-                created_at_ms: row.get("source_created_at_ms"),
-                asset_id: row.get("id"),
-            })
-        })
+        rows.last().map(encode_cursor)
     } else {
         None
     };
@@ -272,7 +265,7 @@ mod tests {
     use sqlx::{Connection, SqliteConnection};
 
     #[tokio::test]
-    async fn live_timeline_uses_the_index_order_and_seeks_on_later_pages() {
+    async fn live_timeline_seeks_to_time_bounds_and_keeps_the_cursor_tie_breaker() {
         let mut connection = SqliteConnection::connect("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(include_str!(
             "../../../../schema/generated/current_schema.sql"
@@ -294,12 +287,17 @@ mod tests {
                 .iter()
                 .map(|row| row.get::<String, _>("detail"))
                 .collect::<Vec<_>>();
+            let upper_bound = if has_cursor {
+                "(source_created_at_ms,id)<(?,?)"
+            } else {
+                "source_created_at_ms<?"
+            };
             assert!(
                 details.iter().any(|detail| {
-                    detail.contains("assets_timeline_idx (account_id=?")
-                        && detail.contains("(source_created_at_ms,id)<(?,?)") == has_cursor
+                    detail.contains("assets_timeline_idx (account_id=? AND source_created_at_ms>?")
+                        && detail.contains(upper_bound)
                 }),
-                "expected an account-scoped timeline index walk, seek={has_cursor}: {details:?}"
+                "expected an account-scoped seek through the timeline time range: {details:?}"
             );
             assert!(
                 !details.iter().any(|detail| detail.contains("TEMP B-TREE")),

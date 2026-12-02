@@ -34,10 +34,10 @@ def source_digest(root):
             relative=path.relative_to(root).as_posix()
             digest.update(relative.encode()+b'\0')
             if path.is_file():
-                value=package.bytes_regular(path,package.MAX_FILE_BYTES)
-                total+=len(value)
+                size, checksum = package.fingerprint(path)
+                total+=size
                 if total>package.MAX_TOTAL_BYTES:raise ValueError('source snapshot exceeds its byte bound')
-                digest.update(hashlib.sha256(value).digest())
+                digest.update(bytes.fromhex(checksum))
             elif not path.is_dir():raise ValueError('source contains a special file')
     return digest.hexdigest()
 

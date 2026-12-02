@@ -129,6 +129,38 @@ async fn administrator_logs_page_every_event_on_the_selected_utc_day() {
             .iter()
             .any(|log| log["action"] == "boundary.previous" || log["action"] == "boundary.next")
     );
+
+    let removed_anchor = all_logs[49]["sequence"].as_i64().unwrap();
+    sqlx::query("DELETE FROM audit_events WHERE sequence=?")
+        .bind(removed_anchor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let older = json_body(
+        send(
+            &app,
+            get_logs(format!(
+                "/api/v1/admin/logs?date={today}&cursor={today}:all:older:{removed_anchor}"
+            )),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(older["logs"].as_array().unwrap(), &all_logs[50..100]);
+    let previous = older["previous_cursor"].as_str().unwrap();
+    let newer = json_body(
+        send(
+            &app,
+            get_logs(format!("/api/v1/admin/logs?date={today}&cursor={previous}")),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(newer["logs"].as_array().unwrap(), &all_logs[..49]);
+    assert!(newer["previous_cursor"].is_null());
+
     for cursor in [
         "bad".to_owned(),
         format!("{today}:all:older:0"),

@@ -91,6 +91,7 @@ function logs(route, state, params) {
   const scope = params.get("instance_id");
   const cursor = params.get("cursor");
   state.logQueries.push(date);
+  state.logScopes.push(scope);
   if (cursor !== null && date === null && startDate === null) {
     return failure(route, 400, "platform.bad_request", "cursor requires an explicit date range");
   }
@@ -120,10 +121,11 @@ function logs(route, state, params) {
   } });
 }
 
-function details(route, state, id) {
+async function details(route, state, id) {
   state.detailQueries.push(id);
   if (state.failNext.delete("details")) return failure(route, 503, "platform.unavailable", "Unavailable");
-  const user = state.users.find(item => item.id === id);
+  const user = structuredClone(state.users.find(item => item.id === id));
+  if (state.detailHold) await state.detailHold.promise;
   return user ? route.fulfill({ json: user }) : failure(route, 404, "platform.not_found", "not found", "fixture-not-found");
 }
 
@@ -210,8 +212,8 @@ export async function withAdminPage(browser, users, scenario) {
   });
   const errors = [];
   const state = {
-    users, mutations: [], logQueries: [], overviewQueries: [], detailQueries: [], profileRequests: [],
-    expectedQuotaUpdates: [], profileHold: null, failNext: new Set(),
+    users, mutations: [], logQueries: [], logScopes: [], overviewQueries: [], detailQueries: [], profileRequests: [],
+    expectedQuotaUpdates: [], profileHold: null, detailHold: null, failNext: new Set(),
   };
   try {
     const page = await context.newPage();
@@ -221,6 +223,7 @@ export async function withAdminPage(browser, users, scenario) {
     assert.deepEqual(errors, []);
   } finally {
     state.profileHold?.resolve();
+    state.detailHold?.resolve();
     await context.close();
   }
 }

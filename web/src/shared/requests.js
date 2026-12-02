@@ -1,40 +1,44 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApp } from "../app/runtime.jsx";
 
-export function useResource(path, validate, attempt) {
+export function useResource(path, validate, { attempt, enabled = true } = {}) {
   const { api, revision } = useApp();
   const [result, setResult] = useState(null);
   const active = useRef(null);
 
   useEffect(() => {
-    if (!path) return;
+    if (!path || !enabled) return;
     const controller = new AbortController();
-    active.current = controller;
-    const retainData = error => setResult(previous => ({
-      path, data: previous?.path === path ? previous.data : null, error,
+    const request = { path, revision, attempt, controller };
+    active.current = request;
+    const retainData = (error, pending) => setResult(previous => ({
+      request, data: previous?.request.path === path ? previous.data : null, error, pending,
     }));
-    retainData(null);
+    retainData(null, true);
     api(path, { signal: controller.signal }).then(value => {
       if (!controller.signal.aborted) {
-        setResult({ path, data: validate(value, path), error: null });
+        setResult({ request, data: validate(value, path), error: null, pending: false });
       }
     }).catch(error => {
-      if (!controller.signal.aborted) retainData(error);
+      if (!controller.signal.aborted) retainData(error, false);
     });
     return () => {
       controller.abort();
-      if (active.current === controller) active.current = null;
+      if (active.current === request) active.current = null;
     };
-  }, [api, path, revision, attempt, validate]);
+  }, [api, path, revision, attempt, enabled, validate]);
 
   const setData = useCallback(data => {
-    active.current?.abort();
-    setResult({ path, data, error: null });
+    const request = active.current;
+    if (request?.path !== path) return;
+    request.controller.abort();
+    setResult({ request, data, error: null, pending: false });
   }, [path]);
-  const current = path && result?.path === path ? result : null;
+  const current = path && result?.request.path === path ? result : null;
   const error = current?.error ?? null;
   const lastData = current?.data ?? null;
-  return { data: error ? null : lastData, error, lastData, setData };
+  const settled = !!current && current.request.revision === revision && current.request.attempt === attempt && !current.pending;
+  return { data: error ? null : lastData, error, lastData, setData, settled };
 }
 
 export function useMutations() {

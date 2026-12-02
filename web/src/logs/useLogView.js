@@ -7,7 +7,7 @@ import { describeLogQuery, initialLogQuery, logPath, logQueryReducer, validateLo
 export function useLogView(userId, deviceId) {
   const { revision } = useApp();
   const scoped = userId !== null;
-  const { data: user, error: userError } = useAccount(userId);
+  const { data: user, error: userError, settled: accountSettled } = useAccount(userId);
   const instance = deviceId !== null
     ? user?.instances.find(device => device.id === deviceId)
     : user?.instances[0];
@@ -15,7 +15,7 @@ export function useLogView(userId, deviceId) {
   const [state, dispatch] = useReducer(logQueryReducer, initialLogQuery);
   const { range, visibleRange, cursor, attempt } = describeLogQuery(state, revision);
   const path = scoped && !instance ? null : logPath(range, cursor, instance?.id);
-  const { data: page, error } = useResource(path, validateLogPage, attempt);
+  const { data: page, error } = useResource(path, validateLogPage, { attempt, enabled: !scoped || accountSettled });
 
   useEffect(() => {
     if (page) dispatch({ type: "loaded", page });

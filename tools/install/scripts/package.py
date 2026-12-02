@@ -65,7 +65,7 @@ def private_chain(path):
             raise ValueError('package directory path must not use symbolic links')
     return path
 
-def bytes_regular(path, maximum=1024 * 1024, expected=None):
+def _read_regular(path, maximum, expected, consume):
     path = Path(path)
     before = path.lstat()
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -81,21 +81,34 @@ def bytes_regular(path, maximum=1024 * 1024, expected=None):
             mode, owner = expected
             if stat.S_IMODE(opened.st_mode) != mode or opened.st_uid != owner:
                 raise ValueError('payload ownership or exact mode mismatch')
-        chunks = []
         total = 0
         while True:
             chunk = os.read(descriptor, min(1024 * 1024, maximum + 1 - total))
             if not chunk: break
             total += len(chunk)
             if total > maximum: raise ValueError('file exceeds its byte bound')
-            chunks.append(chunk)
-        if identity(os.fstat(descriptor)) != identity(opened) or identity(path.lstat()) != identity(opened):
+            consume(chunk)
+        if total != opened.st_size or identity(os.fstat(descriptor)) != identity(opened) or identity(path.lstat()) != identity(opened):
             raise ValueError('file changed while inspecting verified payload')
-        return b''.join(chunks)
+        return total
     finally: os.close(descriptor)
 
+def bytes_regular(path, maximum=1024 * 1024, expected=None):
+    chunks = []
+    _read_regular(path, maximum, expected, chunks.append)
+    return b''.join(chunks)
+
+def fingerprint(path, expected=None, *, write=None):
+    checksum = hashlib.sha256()
+    def consume(chunk):
+        checksum.update(chunk)
+        if write is not None:
+            write(chunk)
+    size = _read_regular(path, MAX_FILE_BYTES, expected, consume)
+    return size, checksum.hexdigest()
+
 def digest(path):
-    return hashlib.sha256(bytes_regular(path, MAX_FILE_BYTES)).hexdigest()
+    return fingerprint(path)[1]
 
 def verify_checksum(package):
     manifest = bytes_regular(package / MANIFEST)
@@ -145,8 +158,7 @@ def verify(package, *, installed=False):
         if total > MAX_TOTAL_BYTES: raise ValueError('package exceeds its total byte bound')
         parent = package / name
         private_chain(parent.parent)
-        data = bytes_regular(parent, MAX_FILE_BYTES, (int(entry['mode'], 8), owner))
-        if len(data) != entry['size'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
+        if fingerprint(parent, (int(entry['mode'], 8), owner)) != (entry['size'], entry['sha256']):
             raise ValueError('verified payload bytes differ')
         declared[name] = entry
     actual = set()
@@ -196,7 +208,8 @@ def finalize(stage, identity_path, schema_path):
         name = relative(path.relative_to(stage).as_posix())
         mode = 0o755 if name.startswith('bin/') or name == 'libexec/setup' or name.endswith('.sh') else 0o644
         path.chmod(mode)
-        files.append({'path': name, 'mode': f'{mode:04o}', 'size': info.st_size, 'sha256': digest(path)})
+        size, checksum = fingerprint(path)
+        files.append({'path': name, 'mode': f'{mode:04o}', 'size': size, 'sha256': checksum})
     manifest = {'manifest_version':1, 'identity':identity, 'schema_identity':schema,
                 'server':f'bin/{product}', 'setup':'libexec/setup', 'services':SERVICES, 'files':files}
     manifest_bytes = (json.dumps(manifest,sort_keys=True,separators=(',', ':'))+'\n').encode()

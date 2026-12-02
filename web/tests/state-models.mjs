@@ -3,6 +3,7 @@ import {
   describeProfile, discardProfileConflicts, editProfileField, emptyProfileDraft, savedProfileDraft,
 } from "../src/accounts/profileDraft.js";
 import { describeLogQuery, initialLogQuery, logPath, logQueryReducer } from "../src/logs/logPage.js";
+import { request } from "../src/shared/api.js";
 
 export function checkProfileDraft() {
   const user = {
@@ -53,4 +54,21 @@ export function checkLogQuery() {
   const filteredNext = logQueryReducer(filtered, { type: "move", revision: 1, cursor: "older", page: filteredPage });
   const retried = logQueryReducer(filteredNext, { type: "reload" });
   assert.deepEqual(describeLogQuery(retried, 1), { range, visibleRange: range, cursor: null, attempt: 2 });
+}
+
+export async function checkRejectedResponse() {
+  const originalFetch = globalThis.fetch;
+  globalThis.window = { location: new URL("https://admin.ana.invalid/admin/") };
+  try {
+    for (const [status, code] of [[200, "invalid_content_type"], [503, "invalid_error_response"]]) {
+      let canceled = false;
+      const body = new ReadableStream({ cancel() { canceled = true; } });
+      globalThis.fetch = async () => new Response(body, { status, headers: { "content-type": "text/html" } });
+      await assert.rejects(request("/api/v1/admin/overview"), { status, code });
+      assert.equal(canceled, true, "rejected HTML responses cannot keep downloading");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalThis.window;
+  }
 }

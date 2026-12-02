@@ -1,4 +1,8 @@
-use std::io::{BufRead, BufReader, Seek};
+use std::{
+    collections::{HashMap, VecDeque, hash_map::Entry},
+    io::{BufRead, BufReader, Seek},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+};
 
 use crate::platform::server_http::ContractPath;
 use crate::{auth::AuthContext, error::AppError, routes::AppState};
@@ -9,7 +13,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use image::ImageDecoder;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt},
+    sync::{OwnedSemaphorePermit, Semaphore},
+};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
@@ -186,19 +193,49 @@ pub async fn content(
 }
 
 const PREVIEW_DECODERS: u32 = 2;
-static PREVIEW_WORK: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
-    std::sync::LazyLock::new(|| {
-        std::sync::Arc::new(tokio::sync::Semaphore::new(PREVIEW_DECODERS as usize))
-    });
-struct CachedPreview {
-    key: String,
-    bytes: Bytes,
+const PREVIEW_CACHE_BYTES: usize = 64 * 1024 * 1024;
+static PREVIEW_WORK: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(PREVIEW_DECODERS as usize)));
+static PREVIEWS: LazyLock<Mutex<PreviewCache>> =
+    LazyLock::new(|| Mutex::new(PreviewCache::default()));
+
+#[derive(Default)]
+struct PreviewCache {
+    by_key: HashMap<String, Bytes>,
+    order: VecDeque<String>,
+    bytes: usize,
 }
-static PREVIEWS: std::sync::Mutex<Vec<CachedPreview>> = std::sync::Mutex::new(Vec::new());
+
+impl PreviewCache {
+    fn insert(&mut self, key: String, bytes: Bytes, limit: usize) {
+        let Entry::Vacant(entry) = self.by_key.entry(key) else {
+            // Simultaneous cache misses can finish with the same preview.
+            return;
+        };
+        self.order.push_back(entry.key().clone());
+        self.bytes += bytes.len();
+        entry.insert(bytes);
+        while self.bytes > limit {
+            let oldest = self
+                .order
+                .pop_front()
+                .expect("cached preview has a FIFO entry");
+            self.bytes -= self
+                .by_key
+                .remove(&oldest)
+                .expect("FIFO entry has cached bytes")
+                .len();
+        }
+    }
+}
 
 fn cached_preview(key: &str) -> Option<Bytes> {
-    let cache = PREVIEWS.lock().unwrap_or_else(|p| p.into_inner());
-    cache.iter().find(|c| c.key == key).map(|c| c.bytes.clone())
+    PREVIEWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .by_key
+        .get(key)
+        .cloned()
 }
 
 fn jpeg_preview_response(bytes: Bytes) -> Response {
@@ -206,7 +243,7 @@ fn jpeg_preview_response(bytes: Bytes) -> Response {
 }
 
 #[cfg(test)]
-pub(crate) async fn reserve_preview_workers_for_test() -> tokio::sync::OwnedSemaphorePermit {
+pub(crate) async fn reserve_preview_workers_for_test() -> OwnedSemaphorePermit {
     PREVIEW_WORK
         .clone()
         .acquire_many_owned(PREVIEW_DECODERS)
@@ -215,7 +252,7 @@ pub(crate) async fn reserve_preview_workers_for_test() -> tokio::sync::OwnedSema
 }
 
 async fn run_preview_worker(
-    permit: tokio::sync::OwnedSemaphorePermit,
+    permit: OwnedSemaphorePermit,
     work: impl FnOnce() -> image::ImageResult<Bytes> + Send + 'static,
 ) -> Result<Bytes, AppError> {
     tokio::task::spawn_blocking(move || {
@@ -299,14 +336,10 @@ pub async fn preview(
                 encode_jpeg_preview(BufReader::new(file), limits)
             })
             .await?;
-            let mut cache = PREVIEWS.lock().unwrap_or_else(|p| p.into_inner());
-            cache.push(CachedPreview {
-                key: key.clone(),
-                bytes: bytes.clone(),
-            });
-            while cache.iter().map(|c| c.bytes.len()).sum::<usize>() > 64 * 1024 * 1024 {
-                cache.remove(0);
-            }
+            PREVIEWS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key, bytes.clone(), PREVIEW_CACHE_BYTES);
             bytes
         };
         jpeg_preview_response(bytes)
@@ -318,6 +351,22 @@ pub async fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_cache_keeps_one_entry_per_key_and_evicts_in_arrival_order() {
+        let mut cache = PreviewCache::default();
+        cache.insert("first".into(), Bytes::from_static(b"123"), 6);
+        cache.insert("second".into(), Bytes::from_static(b"456"), 6);
+        cache.insert("first".into(), Bytes::from_static(b"duplicate"), 6);
+        assert_eq!(cache.by_key["first"].as_ref(), b"123");
+        assert_eq!(cache.bytes, 6);
+
+        cache.insert("third".into(), Bytes::from_static(b"789"), 6);
+        assert!(!cache.by_key.contains_key("first"));
+        assert_eq!(cache.by_key["second"].as_ref(), b"456");
+        assert_eq!(cache.by_key["third"].as_ref(), b"789");
+        assert_eq!(cache.bytes, 6);
+    }
 
     #[tokio::test]
     async fn cancelled_preview_waiter_keeps_the_running_decoder_admitted() {

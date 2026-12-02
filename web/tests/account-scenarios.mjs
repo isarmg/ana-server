@@ -116,6 +116,22 @@ export async function checkAccountProfile(page, state, adminUrl) {
   assert.equal(detailQueries.length, detailRequestsBeforeSave, "validated save responses must not fetch and recreate the editable details form");
   assert.ok(await originalForm.evaluate(element => element.isConnected), "rapid consecutive saves must preserve the original editable form and its second draft");
 
+  // A successful save supersedes an older read of the same profile.
+  const holdDetails = Promise.withResolvers();
+  state.detailHold = holdDetails;
+  const canceledRead = page.waitForEvent("requestfailed", request => request.method() === "GET" &&
+    new URL(request.url()).pathname === `/api/v1/admin/users/${userId}`);
+  await globalRefresh.click();
+  await expect.poll(() => detailQueries.length).toBe(detailRequestsBeforeSave + 1);
+  await editForm.getByLabel("配额（GiB，0 表示不限）").fill("0.125");
+  await editForm.getByRole("button", { name: "保存设置" }).click();
+  await canceledRead;
+  state.detailHold = null;
+  holdDetails.resolve();
+  await expect(editForm).toHaveAttribute("aria-busy", "false");
+  await expect(editForm.getByLabel("配额（GiB，0 表示不限）")).toHaveValue("0.125");
+  assert.equal(users[0].quota_bytes, 134217728);
+
   const profileForm = page.getByRole("region", { name: "账号设置", exact: true }).getByRole("form");
   const profileName = profileForm.getByLabel("账号名称");
   const profilePath = profileForm.getByLabel("存储路径");

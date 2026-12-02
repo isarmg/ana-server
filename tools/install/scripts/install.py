@@ -14,7 +14,7 @@ sys.dont_write_bytecode=True
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import package
 from host_tools import (
-    ServiceIdentityError, atomic, controlled_chain, coordinator_lock,
+    ServiceIdentityError, atomic, atomic_writer, controlled_chain, coordinator_lock,
     credential_input, directory, process, require_root, safe_path,
     sealed_setup, service_identity,
 )
@@ -416,11 +416,28 @@ def freeze_configuration_permissions(root, service_gid):
             os.fchown(descriptor,os.geteuid(),service_gid)
             os.fchmod(descriptor,mode)
 
+def payload_entries(source, manifest):
+    raw = package.verify_checksum(source)
+    if package.loads(raw) != manifest:
+        raise ValueError('package authority differs from the verified manifest')
+    checksum = (hashlib.sha256(raw).hexdigest() + '\n').encode('ascii')
+    files = list(manifest['files'])
+    for name, value in ((package.MANIFEST, raw), (package.CHECKSUM, checksum)):
+        files.append({'path': name, 'mode': '0644', 'size': len(value),
+                      'sha256': hashlib.sha256(value).hexdigest()})
+    return files
+
+def matches_payload(path, entry, *, published=False):
+    expected = (int(entry['mode'], 8), os.geteuid()) if published else None
+    return package.fingerprint(path, expected) == (entry['size'], entry['sha256'])
+
+def copy_payload(source, target, entry):
+    with atomic_writer(target, int(entry['mode'], 8)) as stream:
+        if package.fingerprint(source, write=stream.write) != (entry['size'], entry['sha256']):
+            raise ValueError('verified source payload changed')
+
 def materialize_payload(source, destination, manifest):
-    expected={entry['path']:entry for entry in manifest['files']}
-    for name in (package.MANIFEST,package.CHECKSUM):
-        value=package.bytes_regular(source/name)
-        expected[name]={'path':name,'mode':'0644','size':len(value),'sha256':hashlib.sha256(value).hexdigest()}
+    expected={entry['path']:entry for entry in payload_entries(source, manifest)}
     parents={str(Path(name).parent) for name in expected}
     for selected in list(parents):
         parents.update(str(parent) for parent in Path(selected).parents)
@@ -432,22 +449,17 @@ def materialize_payload(source, destination, manifest):
             information=(destination/relative).lstat()
             if information.st_uid!=os.geteuid() or information.st_mode&0o7022 or not (stat.S_ISDIR(information.st_mode) or stat.S_ISREG(information.st_mode)):
                 raise ValueError('staged resource changed or is unsafe')
-    for entry in manifest['files']:
-        target=destination/entry['path']
+    for name, entry in expected.items():
+        origin = source / name
+        target = destination / name
         directory(target.parent,0o755)
-        value=package.bytes_regular(source/entry['path'],package.MAX_FILE_BYTES)
-        if hashlib.sha256(value).hexdigest()!=entry['sha256']:
-            raise ValueError('verified source payload changed')
         if target.exists():
-            existing=package.bytes_regular(target,package.MAX_FILE_BYTES,(int(entry['mode'],8),os.geteuid()))
-            if existing!=value: raise ValueError('staged file changed; preserve it for inspection')
-        else:atomic(target,value,int(entry['mode'],8))
-    for name in (package.MANIFEST,package.CHECKSUM):
-        value=package.bytes_regular(source/name)
-        if (destination/name).exists():
-            if package.bytes_regular(destination/name,expected=(0o644,os.geteuid()))!=value:
-                raise ValueError('staged SHA256 authority changed')
-        else:atomic(destination/name,value,0o644)
+            if not matches_payload(origin, entry):
+                raise ValueError('verified source payload changed')
+            if not matches_payload(target, entry, published=True):
+                raise ValueError('staged file changed; preserve it for inspection')
+        else:
+            copy_payload(origin, target, entry)
 
 PERMISSION_PROBE = r'''
 import ctypes,errno,json,os,pathlib,stat,sys,uuid
@@ -759,17 +771,13 @@ def install(args):
         if journal['phase'] in ('permissions-verified','startup-restored'):
             # A cleanup retry does not initialize, change configuration permissions,
             # or inspect a database whose service may already have been started.
-            expected={entry['path']:entry for entry in manifest['files']}
-            for name in (package.MANIFEST,package.CHECKSUM):
-                value=package.bytes_regular(args.package/name)
-                expected[name]={'mode':'0644','sha256':hashlib.sha256(value).hexdigest()}
+            expected={entry['path']:entry for entry in payload_entries(args.package, manifest)}
             if set(journal['published_files'])!=set(expected):
                 raise ValueError('verified installation payload record is incomplete')
             for name,entry in expected.items():
                 destination=root/name;information=destination.lstat()
                 current={'device':information.st_dev,'inode':information.st_ino,'sha256':entry['sha256']}
-                value=package.bytes_regular(destination,package.MAX_FILE_BYTES,(int(entry['mode'],8),os.geteuid()))
-                if journal['published_files'][name]!=current or hashlib.sha256(value).hexdigest()!=entry['sha256']:
+                if journal['published_files'][name]!=current or not matches_payload(destination, entry, published=True):
                     raise ValueError('verified installation file identity or bytes changed')
             for name,record in journal['unit_files'].items():
                 if not record['written']:raise ValueError('verified installation contains an unfinished unit')
@@ -906,22 +914,17 @@ def install(args):
         freeze_configuration_permissions(root,identity[1])
         # No final program/resource is published until generated state passed check.
         if journal['phase']=='initialized': phase('publish-intent')
-        payload=[*manifest['files']]
-        for name in (package.MANIFEST,package.CHECKSUM):
-            value=package.bytes_regular(stage/name)
-            payload.append({'path':name,'mode':'0644','size':len(value),'sha256':hashlib.sha256(value).hexdigest()})
-        for entry in payload:
+        for entry in payload_entries(stage, manifest):
             destination=root/entry['path']
             parents=[];parent=destination.parent
             while parent!=root and not parent.exists():
                 parents.append(parent);parent=parent.parent
             for parent in reversed(parents):managed_directory(parent,journal,journal_path,0o755)
             if destination.exists() or destination.is_symlink():
-                value=package.bytes_regular(destination,package.MAX_FILE_BYTES,(int(entry['mode'],8),os.geteuid()))
-                if hashlib.sha256(value).hexdigest()!=entry['sha256']:
+                if not matches_payload(destination, entry, published=True):
                     raise ValueError('unknown published file must be preserved')
             else:
-                atomic(destination,package.bytes_regular(stage/entry['path'],package.MAX_FILE_BYTES),int(entry['mode'],8))
+                copy_payload(stage/entry['path'],destination,entry)
             information=destination.lstat()
             previous=journal['published_files'].get(entry['path'])
             current={'device':information.st_dev,'inode':information.st_ino,'sha256':entry['sha256']}

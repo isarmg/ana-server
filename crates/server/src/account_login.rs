@@ -6,6 +6,7 @@ use axum::{
     http::{HeaderName, StatusCode, header},
 };
 use sha2::{Digest, Sha256};
+use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 use crate::{audit, auth::AuthContext, error::AppError, routes::AppState};
@@ -89,51 +90,16 @@ pub(crate) async fn login(
         return Err(AppError::unauthorized());
     }
     let bearer_token = bearer_token()?;
-    let token_hash = Sha256::digest(bearer_token.as_bytes()).to_vec();
-    let existing: Option<(Uuid, String)> =
-        sqlx::query_as("SELECT id,status FROM devices WHERE account_id=? AND id=?")
-            .bind(account_id)
-            .bind(device_id)
-            .fetch_optional(&mut *transaction)
-            .await?;
-    let device_id = if let Some((id, status)) = existing {
-        if status == "revoked" {
-            return Err(AppError::conflict("this device has been revoked"));
-        }
-        sqlx::query(
-            "UPDATE devices SET name=?,platform=?,token_hash=?,status='active',last_seen_at=datetime('now') WHERE id=?",
-        )
-        .bind(device_name)
-        .bind(platform)
-        .bind(token_hash)
-        .bind(id)
-        .execute(&mut *transaction)
-        .await?;
-        id
-    } else {
-        let active_devices: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM devices WHERE account_id=? AND status='active'",
-        )
-        .bind(account_id)
-        .fetch_one(&mut *transaction)
-        .await?;
-        if active_devices >= MAX_ACTIVE_DEVICES {
-            return Err(AppError::conflict("active device limit reached"));
-        }
-        let id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO devices(id,account_id,name,platform,token_hash,status,created_at,last_seen_at) \
-             VALUES(?,?,?,?,?,'active',datetime('now'),datetime('now'))",
-        )
-        .bind(id)
-        .bind(account_id)
-        .bind(device_name)
-        .bind(platform)
-        .bind(token_hash)
-        .execute(&mut *transaction)
-        .await?;
-        id
-    };
+    let token_hash: [u8; 32] = Sha256::digest(bearer_token.as_bytes()).into();
+    let device_id = sign_in_device(
+        &mut transaction,
+        account_id,
+        device_id,
+        device_name,
+        platform,
+        &token_hash,
+    )
+    .await?;
     audit::record_event(
         &mut transaction,
         account_id,
@@ -151,6 +117,62 @@ pub(crate) async fn login(
             bearer_token,
         }),
     ))
+}
+
+async fn sign_in_device(
+    connection: &mut SqliteConnection,
+    account_id: Uuid,
+    device_id: Option<Uuid>,
+    name: &str,
+    platform: &str,
+    token_hash: &[u8; 32],
+) -> Result<Uuid, AppError> {
+    if let Some(id) = device_id {
+        let updated = sqlx::query(
+            "UPDATE devices SET name=?,platform=?,token_hash=?,last_seen_at=datetime('now') \
+             WHERE id=? AND account_id=? AND status='active'",
+        )
+        .bind(name)
+        .bind(platform)
+        .bind(token_hash.as_slice())
+        .bind(id)
+        .bind(account_id)
+        .execute(&mut *connection)
+        .await?;
+        if updated.rows_affected() != 0 {
+            return Ok(id);
+        }
+        let revoked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND account_id=? AND status='revoked')",
+        )
+        .bind(id)
+        .bind(account_id)
+        .fetch_one(&mut *connection)
+        .await?;
+        if revoked {
+            return Err(AppError::conflict("this device has been revoked"));
+        }
+    }
+
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO devices(id,account_id,name,platform,token_hash,status,created_at,last_seen_at) \
+         SELECT ?1,?2,?3,?4,?5,'active',datetime('now'),datetime('now') \
+         WHERE NOT EXISTS(SELECT 1 FROM devices WHERE account_id=?2 AND status='active' \
+                          LIMIT 1 OFFSET ?6)",
+    )
+    .bind(id)
+    .bind(account_id)
+    .bind(name)
+    .bind(platform)
+    .bind(token_hash.as_slice())
+    .bind(MAX_ACTIVE_DEVICES - 1)
+    .execute(connection)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(AppError::conflict("active device limit reached"));
+    }
+    Ok(id)
 }
 
 pub(crate) async fn logout(

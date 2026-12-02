@@ -207,8 +207,7 @@ def locked_run(args,root,tool_lock_fd=None):
     for parent in xssc.parents:
         info=parent.lstat()
         if info.st_uid!=0 or info.st_mode&0o022:raise ValueError('XSSC parent directory is not root controlled')
-    xssc_bytes=package.bytes_regular(xssc,package.MAX_FILE_BYTES,(0o755,0))
-    xssc_digest=hashlib.sha256(xssc_bytes).hexdigest()
+    _, xssc_digest = package.fingerprint(xssc, (0o755, 0))
     support=package.loads(sealed_setup(xssc,xssc_digest,['support','--json'],None,timeout=args.timeout))
     if support.get('release_upgrade_protocol')!='fixed-root-payload-v1' or support.get('compiled_target')!='x86_64-unknown-linux-gnu':
         raise ValueError('installed XSSC does not implement the sole fixed-root upgrade protocol')

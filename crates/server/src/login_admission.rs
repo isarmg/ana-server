@@ -124,10 +124,15 @@ impl Bucket {
             .min(f64::from(policy.burst))
     }
 
-    fn refill(&mut self, policy: BucketPolicy, now: Instant) {
+    fn take_token(&mut self, policy: BucketPolicy, now: Instant) -> Result<(), Duration> {
         self.tokens = self.tokens_at(policy, now);
         self.last_refill = now;
         self.last_seen = now;
+        if self.tokens < 1.0 {
+            return Err(self.delay_until_tokens(policy, 1.0, now));
+        }
+        self.tokens -= 1.0;
+        Ok(())
     }
 
     fn delay_until_tokens(self, policy: BucketPolicy, wanted: f64, now: Instant) -> Duration {
@@ -159,27 +164,25 @@ where
     }
 
     fn check_at(&mut self, key: K, now: Instant) -> Result<(), Duration> {
-        self.prune_expired(now);
-        if !self.entries.contains_key(&key) {
-            self.make_room(now)?;
-            self.entries
-                .insert(key.clone(), Bucket::new(self.policy, now));
+        if let Some(entry) = self.entries.get_mut(&key) {
+            if now.saturating_duration_since(entry.last_seen) >= self.entry_ttl {
+                *entry = Bucket::new(self.policy, now);
+            }
+            return entry.take_token(self.policy, now);
         }
-        let entry = self.entries.get_mut(&key).expect("bucket was inserted");
-        entry.refill(self.policy, now);
-        if entry.tokens < 1.0 {
-            return Err(entry.delay_until_tokens(self.policy, 1.0, now));
-        }
-        entry.tokens -= 1.0;
-        Ok(())
-    }
-
-    fn prune_expired(&mut self, now: Instant) {
+        self.make_room(now)?;
         self.entries
-            .retain(|_, entry| now.saturating_duration_since(entry.last_seen) < self.entry_ttl);
+            .entry(key)
+            .or_insert_with(|| Bucket::new(self.policy, now))
+            .take_token(self.policy, now)
     }
 
     fn make_room(&mut self, now: Instant) -> Result<(), Duration> {
+        if self.entries.len() < self.capacity {
+            return Ok(());
+        }
+        self.entries
+            .retain(|_, entry| now.saturating_duration_since(entry.last_seen) < self.entry_ttl);
         if self.entries.len() < self.capacity {
             return Ok(());
         }
@@ -278,5 +281,20 @@ mod tests {
             .check_at("after-expiry", now + ttl + Duration::from_secs(3))
             .unwrap();
         assert_eq!(buckets.entries.len(), 1);
+    }
+
+    #[test]
+    fn a_returning_account_gets_a_fresh_bucket_after_expiry() {
+        let policy = BucketPolicy::new(1, Duration::from_secs(60));
+        let ttl = Duration::from_secs(10);
+        let mut buckets = BoundedBuckets::new(policy, 2, ttl);
+        let now = Instant::now();
+        buckets.check_at("account", now).unwrap();
+        assert_eq!(
+            buckets.check_at("account", now),
+            Err(policy.refill_interval)
+        );
+        buckets.check_at("account", now + ttl).unwrap();
+        assert!(buckets.check_at("account", now + ttl).is_err());
     }
 }

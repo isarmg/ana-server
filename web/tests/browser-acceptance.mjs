@@ -5,10 +5,11 @@ import { checkAdminOrigin } from "./admin-origin.mjs";
 import { checkLogs, logAccounts } from "./logs-scenarios.mjs";
 import { checkOverview, checkPagination, multiDeviceAccounts, paginationAccounts } from "./overview-scenarios.mjs";
 import { previewAdmin } from "./preview.mjs";
-import { checkLogQuery, checkProfileDraft } from "./state-models.mjs";
+import { checkLogQuery, checkProfileDraft, checkRejectedResponse } from "./state-models.mjs";
 
 checkProfileDraft();
 checkLogQuery();
+await checkRejectedResponse();
 const account = () => [backupUser()];
 const scenarios = [
   [checkOverview, multiDeviceAccounts, "account overview, device scope, accessibility and settings navigation"],

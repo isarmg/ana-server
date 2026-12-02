@@ -103,6 +103,26 @@ export async function checkLogs(page, state, adminUrl) {
   await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(5);
   await assertLogControlsLayout(page);
   await expect(page.getByRole("table")).not.toContainText(instanceId);
+
+  // Another device becomes first while the account refresh is still pending.
+  account.instances.unshift(secondInstance);
+  account.device_count = 2;
+  const detailsBeforeRefresh = state.detailQueries.length;
+  const logsBeforeRefresh = state.logScopes.length;
+  const hold = Promise.withResolvers();
+  state.detailHold = hold;
+  await globalRefresh.click();
+  await expect.poll(() => state.detailQueries.length).toBe(detailsBeforeRefresh + 1);
+  state.detailHold = null;
+  hold.resolve();
+  await expect(page.getByText("设备：备用设备", { exact: true })).toBeVisible();
+  await expect(scopedLogs).toBeVisible();
+  await expect(scopedLogs.locator("tbody tr")).toHaveCount(0);
+  assert.deepEqual(state.logScopes.slice(logsBeforeRefresh), [secondInstance.id],
+    "refresh requests logs only for the newly resolved device");
+  account.instances.shift();
+  account.device_count = 1;
+
   await page.getByRole("button", {name:"全部设备", exact:true}).click();
   await expect(page.getByText("设备：全部设备", {exact:true})).toBeVisible();
   await page.goto(new URL(`#details/${createdUserId}`, adminUrl).href);

@@ -8,6 +8,8 @@ use crate::{error::AppError, platform::server_http::ContractQuery, routes::AppSt
 
 use super::MAX_JSON_INTEGER;
 
+const PAGE_SIZE: usize = 50;
+
 #[derive(Debug, Serialize)]
 pub(crate) struct AdminLog {
     sequence: i64,
@@ -59,8 +61,17 @@ enum LogDirection {
     Newer,
 }
 
-fn log_cursor(date: &str, instance_id: Option<Uuid>, direction: &str, sequence: i64) -> String {
+fn log_cursor(
+    date: &str,
+    instance_id: Option<Uuid>,
+    direction: LogDirection,
+    sequence: i64,
+) -> String {
     let scope = instance_id.map_or_else(|| "all".to_owned(), |id| id.to_string());
+    let direction = match direction {
+        LogDirection::Older => "older",
+        LogDirection::Newer => "newer",
+    };
     format!("{date}:{scope}:{direction}:{sequence}")
 }
 
@@ -155,12 +166,28 @@ pub(crate) async fn logs(
     } else {
         format!("{} 00:00:00", end + chrono::Days::new(1))
     };
-    let (sequence_predicate, order, anchor) = match cursor {
-        None => ("", "DESC", None),
-        Some((LogDirection::Older, sequence)) => ("AND sequence < ?4", "DESC", Some(sequence)),
-        Some((LogDirection::Newer, sequence)) => ("AND sequence > ?4", "ASC", Some(sequence)),
+    let (direction, anchor) = cursor
+        .map_or((LogDirection::Older, None), |(direction, sequence)| {
+            (direction, Some(sequence))
+        });
+    let (order, page_bound, opposite_bound) = match direction {
+        LogDirection::Older => ("DESC", "<", ">="),
+        LogDirection::Newer => ("ASC", ">", "<="),
+    };
+    // The closest row to the anchor starts the page. Rows on the opposite
+    // side are therefore at or beyond the anchor, even if it no longer exists.
+    let (sequence_predicate, opposite_page) = if anchor.is_some() {
+        (
+            format!("AND sequence {page_bound} ?4"),
+            format!(
+                "EXISTS(SELECT 1 FROM audit_events WHERE {LOG_SCOPE} AND sequence {opposite_bound} ?4)"
+            ),
+        )
+    } else {
+        (String::new(), "0".to_owned())
     };
     // Only internal literals are interpolated. All request values are bound.
+    let row_limit = PAGE_SIZE + 1;
     let sql = format!(
         r#"
         SELECT sequence, action,
@@ -174,10 +201,11 @@ pub(crate) async fn logs(
                          substr(hex(entity_id), 21, 12))
                  ELSE CAST(entity_id AS TEXT)
                END AS entity_id,
-               strftime('%Y-%m-%dT%H:%M:%SZ', occurred_at) AS occurred_at
+               strftime('%Y-%m-%dT%H:%M:%SZ', occurred_at) AS occurred_at,
+               {opposite_page} AS has_opposite_page
         FROM audit_events
         WHERE {LOG_SCOPE}
-        {sequence_predicate} ORDER BY sequence {order} LIMIT 50
+        {sequence_predicate} ORDER BY sequence {order} LIMIT {row_limit}
         "#
     );
     let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -188,8 +216,15 @@ pub(crate) async fn logs(
         statement = statement.bind(anchor);
     }
     let rows = statement.fetch_all(&state.pool).await?;
+    let has_more = rows.len() > PAGE_SIZE;
+    let has_opposite = rows
+        .first()
+        .map(|row| row.try_get("has_opposite_page"))
+        .transpose()?
+        .unwrap_or(false);
     let mut logs = rows
         .into_iter()
+        .take(PAGE_SIZE)
         .map(|row| {
             let sequence = row.try_get("sequence")?;
             if !(1..=MAX_JSON_INTEGER).contains(&sequence) {
@@ -206,31 +241,29 @@ pub(crate) async fn logs(
             })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
-    if matches!(cursor, Some((LogDirection::Newer, _))) {
-        logs.reverse();
-    }
-    let (previous_cursor, next_cursor) = if let (Some(first), Some(last)) =
-        (logs.first(), logs.last())
-    {
-        let sql = format!(
-            "SELECT EXISTS(SELECT 1 FROM audit_events WHERE {LOG_SCOPE} AND sequence > ?4), \
-                    EXISTS(SELECT 1 FROM audit_events WHERE {LOG_SCOPE} AND sequence < ?5)"
-        );
-        let (has_newer, has_older): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(&start_utc)
-            .bind(&end_utc)
-            .bind(query.instance_id)
-            .bind(first.sequence)
-            .bind(last.sequence)
-            .fetch_one(&state.pool)
-            .await?;
-        (
-            has_newer.then(|| log_cursor(&range_scope, query.instance_id, "newer", first.sequence)),
-            has_older.then(|| log_cursor(&range_scope, query.instance_id, "older", last.sequence)),
-        )
-    } else {
-        (None, None)
+    let (has_older, has_newer) = match direction {
+        LogDirection::Older => (has_more, has_opposite),
+        LogDirection::Newer => {
+            logs.reverse();
+            (has_opposite, has_more)
+        }
     };
+    let previous_cursor = logs.first().filter(|_| has_newer).map(|first| {
+        log_cursor(
+            &range_scope,
+            query.instance_id,
+            LogDirection::Newer,
+            first.sequence,
+        )
+    });
+    let next_cursor = logs.last().filter(|_| has_older).map(|last| {
+        log_cursor(
+            &range_scope,
+            query.instance_id,
+            LogDirection::Older,
+            last.sequence,
+        )
+    });
     Ok(Json(AdminLogs {
         end_date: (date != end_date).then_some(end_date),
         date,

@@ -1,6 +1,5 @@
 """Inode authority and explicit retention for closed tool-owned materials."""
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -74,13 +73,13 @@ def inventory(work):
             directory = stat.S_ISDIR(info.st_mode)
             if info.st_uid != 0 or info.st_mode & 0o7022 or not (directory or stat.S_ISREG(info.st_mode)) or (not directory and info.st_nlink != 1):
                 raise ValueError('material inventory ownership or type differs')
-            data = b'' if directory else package.bytes_regular(path, package.MAX_FILE_BYTES)
-            total += len(data)
+            size, checksum = (0, None) if directory else package.fingerprint(path)
+            total += size
             if total > package.MAX_TOTAL_BYTES or len(objects) >= MAX_OBJECTS:
                 raise ValueError('material inventory exceeds its bound')
             objects.append({'path': str(path.relative_to(work)), **identity(info),
                             'directory': directory, 'mode': stat.S_IMODE(info.st_mode),
-                            'size': len(data), 'sha256': None if directory else hashlib.sha256(data).hexdigest()})
+                            'size': size, 'sha256': checksum})
     return sorted(objects, key=lambda item: item['path'])
 
 

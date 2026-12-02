@@ -103,6 +103,61 @@ class HostFilesystemTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
 
 
+class PayloadTests(unittest.TestCase):
+    def test_verified_payload_can_be_staged_and_retried_without_replacing_files(self):
+        install = load_script("install", INSTALLER_SCRIPTS / "install.py")
+        payload = install.package
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            stage = root / "stage"
+            stage.mkdir()
+            identity = root / "identity.json"
+            identity.write_text(json.dumps({
+                "product": payload.PRODUCT, "target": payload.TARGET, "version": "1.2.3",
+                "source_revision": "a" * 40, "state_contract_sha256": "b" * 64,
+            }))
+            schema = root / "schema.json"
+            schema.write_text(json.dumps({
+                "application": payload.PRODUCT, "application_version": "current",
+                "schema_revision": 1, "schema_sha256": "c" * 64,
+            }))
+            binary = f"bin/{payload.PRODUCT}"
+            for name, content in (
+                (binary, b"p" * (3 * 1024 * 1024)),
+                ("libexec/setup", b"setup"),
+                (payload.SERVICES[0]["path"], b"unit"),
+            ):
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+
+            payload.finalize(source, identity, schema)
+            manifest = payload.verify(source)
+            install.materialize_payload(source, stage, manifest)
+            self.assertEqual(payload.verify(stage), manifest)
+            inode = (stage / binary).stat().st_ino
+            install.materialize_payload(source, stage, manifest)
+            self.assertEqual((stage / binary).stat().st_ino, inode)
+
+            with (source / binary).open("r+b") as stream:
+                stream.write(b"X")
+            entry = next(entry for entry in manifest["files"] if entry["path"] == binary)
+            with self.assertRaisesRegex(ValueError, "source payload changed"):
+                install.copy_payload(source / binary, stage / binary, entry)
+            self.assertEqual(payload.verify(stage), manifest)
+            self.assertEqual((stage / binary).stat().st_ino, inode)
+            self.assertEqual(list((stage / binary).parent.iterdir()), [stage / binary])
+
+            changed = {**manifest, "identity": {**manifest["identity"], "version": "1.2.4"}}
+            raw = json.dumps(changed).encode()
+            (source / payload.MANIFEST).write_bytes(raw)
+            (source / payload.CHECKSUM).write_text(hashlib.sha256(raw).hexdigest() + "\n")
+            with self.assertRaisesRegex(ValueError, "authority differs"):
+                install.materialize_payload(source, stage, manifest)
+            self.assertEqual(payload.verify(stage), manifest)
+
+
 class ReleaseSourceTests(unittest.TestCase):
     def create_source(self,parent:Path)->tuple[Path,str]:
         source=parent/"original";source.mkdir()
@@ -400,7 +455,6 @@ class InstalledLifecycleTests(unittest.TestCase):
         target = {**manifest, "identity": {"product": product, "version": version}}
         support = {"release_upgrade_protocol": "fixed-root-payload-v1", "compiled_target": "x86_64-unknown-linux-gnu",
                    "products": [{"product": product, "release_upgrade": True, "durable_recovery": True}]}
-        real_bytes = upgrade.package.bytes_regular
         xssc_bytes = b"fixture XSSC executable"
         xssc_hash = hashlib.sha256(xssc_bytes).hexdigest()
 
@@ -429,11 +483,10 @@ class InstalledLifecycleTests(unittest.TestCase):
                           "data_dir": str(root / "state"), "state_paths": [str(root / "state"), str(root / "config")],
                           "bind": "127.0.0.1:8080"}
 
-                def read(path, *args):
-                    if path is xssc:
-                        self.assertEqual(args, (upgrade.package.MAX_FILE_BYTES, (0o755, 0)))
-                        return xssc_bytes
-                    return real_bytes(path, *args)
+                def fingerprint(path, expected):
+                    self.assertIs(path, xssc)
+                    self.assertEqual(expected, (0o755, 0))
+                    return len(xssc_bytes), xssc_hash
 
                 def download(_url, destination, _maximum):
                     content = json.dumps(release).encode() if destination.name == "release-api.json" else archive_bytes
@@ -477,7 +530,7 @@ class InstalledLifecycleTests(unittest.TestCase):
                         raise RuntimeError("fixture complete failure")
 
                 with (patch.object(upgrade.package, "verify", side_effect=[source, target]),
-                      patch.object(upgrade.package, "bytes_regular", side_effect=read),
+                      patch.object(upgrade.package, "fingerprint", side_effect=fingerprint),
                       patch.object(upgrade.material_store, "begin", return_value=(material, work)),
                       patch.object(upgrade.material_store, "complete", side_effect=complete),
                       patch.object(upgrade, "download", side_effect=download),
