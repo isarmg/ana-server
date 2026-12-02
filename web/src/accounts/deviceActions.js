@@ -1,12 +1,10 @@
 import { useState } from "react";
 import { useApp } from "../app/runtime.jsx";
 import { validateEmpty } from "../shared/responses.js";
-import { useMutation } from "../shared/ui.jsx";
 
-export function useDeviceAction() {
+export function useDeviceAction({ error, clearError, run }) {
   const { api, refresh } = useApp();
   const [operation, setOperation] = useState(null);
-  const { busy, error, clearError, run } = useMutation();
 
   function selectDevice(device) {
     clearError();
@@ -26,5 +24,5 @@ export function useDeviceAction() {
     );
   }
 
-  return { operation, busy, error, selectDevice, confirmDevice };
+  return { operation, error, selectDevice, confirmDevice };
 }

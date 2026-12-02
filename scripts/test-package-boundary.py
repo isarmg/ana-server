@@ -30,9 +30,80 @@ def load_script(name, path):
 
 
 module = load_script("packager", SCRIPT)
-candidate = load_script("candidate", ROOT / "tools/install/scripts/package-installed-candidate.py")
+INSTALLER_SCRIPTS = ROOT / "tools/install/scripts"
+candidate = load_script("candidate", INSTALLER_SCRIPTS / "package-installed-candidate.py")
+host_tools = load_script("host_tools", INSTALLER_SCRIPTS / "host_tools.py")
 
-class PackageBoundaryTests(unittest.TestCase):
+
+class HostProcessTests(unittest.TestCase):
+    def test_reads_both_output_pipes_while_sending_input(self):
+        payload = b"credential-input" * 16_384
+        command = [sys.executable, "-c", """
+import hashlib
+import signal
+import sys
+
+signal.alarm(10)
+sys.stdout.buffer.write(b"o" * 262144)
+sys.stdout.buffer.flush()
+sys.stderr.buffer.write(b"e" * 262144)
+sys.stderr.buffer.flush()
+sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())
+"""]
+        output = host_tools.process(command, input=payload, timeout=5)
+        self.assertEqual(output, b"o" * 262_144 + hashlib.sha256(payload).hexdigest().encode())
+
+    def test_timeout_also_applies_while_waiting_to_send_input(self):
+        command = [sys.executable, "-c", "import signal; signal.alarm(5); signal.pause()"]
+        with self.assertRaisesRegex(TimeoutError, "time bound"):
+            host_tools.process(command, input=b"x" * 262_144, timeout=0.25)
+
+    def test_each_output_pipe_has_a_byte_limit(self):
+        for stream in ("stdout", "stderr"):
+            with self.subTest(stream=stream):
+                command = [sys.executable, "-c",
+                           f"import sys; sys.{stream}.buffer.write(b'x' * {host_tools.MAX_OUTPUT + 1})"]
+                with self.assertRaisesRegex(ValueError, "^maintenance output exceeds its byte bound$"):
+                    host_tools.process(command, timeout=5)
+
+    def test_failure_reports_no_subprocess_output(self):
+        command = [sys.executable, "-c", "import sys; sys.exit('private credential')"]
+        with self.assertRaisesRegex(ValueError, "^maintenance subprocess failed$"):
+            host_tools.process(command)
+
+    def test_sealed_setup_executes_the_verified_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "setup"
+            content = b'#!/bin/sh\nread -r value\nprintf "%s:%s" "$1" "$value"\n'
+            executable.write_bytes(content)
+            executable.chmod(0o755)
+            digest = hashlib.sha256(content).hexdigest()
+            self.assertEqual(
+                host_tools.sealed_setup(executable, digest, ["setup"], None, input=b"ready\n"),
+                b"setup:ready",
+            )
+            executable.write_bytes(content + b"# replaced\n")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                host_tools.sealed_setup(executable, digest, [], None)
+
+
+class HostFilesystemTests(unittest.TestCase):
+    def test_failed_atomic_publish_preserves_current_value_and_cleans_staging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "journal.json"
+            host_tools.atomic(destination, b"previous")
+            with patch.object(host_tools.os, "replace", side_effect=OSError("publish failed")):
+                with self.assertRaisesRegex(OSError, "publish failed"):
+                    host_tools.atomic(destination, b"update")
+            self.assertEqual(list(root.iterdir()), [destination])
+            self.assertEqual(destination.read_bytes(), b"previous")
+            host_tools.atomic(destination, b"update")
+            self.assertEqual(destination.read_bytes(), b"update")
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
+
+
+class ReleaseSourceTests(unittest.TestCase):
     def create_source(self,parent:Path)->tuple[Path,str]:
         source=parent/"original";source.mkdir()
         subprocess.run(["git","init","--quiet",str(source)],check=True)
@@ -285,6 +356,8 @@ class PackageBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exact product source revision"):
             frontend.Packages(web, ROOT, "invalid").archive(owner)
 
+
+class InstalledLifecycleTests(unittest.TestCase):
     def test_ana_upgrade_uses_publication_repository_and_product_archive_name(self):
         upgrade = load_script("upgrade", ROOT / "tools/install/scripts/upgrade.py")
         product, version = "ana-server", "1.0.2"

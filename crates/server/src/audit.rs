@@ -12,7 +12,7 @@ pub async fn record_in_transaction(
     record_event(
         transaction,
         auth.account_id,
-        (&auth.actor_kind, Some(auth.actor_id)),
+        auth.audit_actor(),
         action,
         (entity_kind, entity_id),
     )

@@ -25,13 +25,11 @@ pub(crate) fn validate_username(username: &str) -> Result<(), AppError> {
 pub(crate) async fn hash_password(state: &AppState, password: String) -> Result<String, AppError> {
     admin_auth::validate_password(&password)
         .map_err(|error| AppError::bad_request(error.to_string()))?;
-    let permit = state.login_admission.acquire_password_work()?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        admin_auth::hash_password(&password).map_err(|_| credential_worker_failed())
-    })
-    .await
-    .map_err(|_| credential_worker_failed())?
+    let work = state.login_admission.acquire_password_work()?;
+    work.run(move || admin_auth::hash_password(&password))
+        .await
+        .map_err(|_| credential_worker_failed())?
+        .map_err(|_| credential_worker_failed())
 }
 
 pub(crate) async fn login(
@@ -51,7 +49,7 @@ pub(crate) async fn login(
     if !valid_device_text(device_name, 64) || !valid_device_text(platform, 32) {
         return Err(AppError::bad_request("invalid device_name or platform"));
     }
-    let permit = state.login_admission.acquire_password_work()?;
+    let work = state.login_admission.acquire_password_work()?;
     let account: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT a.id,c.password_hash FROM accounts a JOIN account_credentials c ON c.account_id=a.id \
          WHERE a.username=?",
@@ -62,18 +60,20 @@ pub(crate) async fn login(
     state
         .login_admission
         .check_password_attempt(account.as_ref().map(|(id, _)| *id))?;
-    let encoded = account
-        .as_ref()
-        .map_or_else(|| DUMMY_PASSWORD_HASH.to_owned(), |(_, hash)| hash.clone());
-    let verified = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        admin_auth::verify_password(&password, &encoded)
-    })
-    .await
-    .map_err(|_| credential_worker_failed())?;
-    let (account_id, password_hash) = account
-        .filter(|_| verified)
-        .ok_or_else(AppError::unauthorized)?;
+    let verified_account = work
+        .run(move || {
+            let encoded = account
+                .as_ref()
+                .map_or(DUMMY_PASSWORD_HASH, |(_, hash)| hash.as_str());
+            if admin_auth::verify_password(&password, encoded) {
+                account
+            } else {
+                None
+            }
+        })
+        .await
+        .map_err(|_| credential_worker_failed())?;
+    let (account_id, password_hash) = verified_account.ok_or_else(AppError::unauthorized)?;
 
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let credentials_unchanged: bool = sqlx::query_scalar(
@@ -157,15 +157,7 @@ pub(crate) async fn logout(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Result<StatusCode, AppError> {
-    if auth.actor_kind != "device" {
-        return Err(AppError::unauthorized());
-    }
-    sqlx::query("UPDATE devices SET token_hash=NULL WHERE id=? AND account_id=? AND token_hash=?")
-        .bind(auth.device_id)
-        .bind(auth.account_id)
-        .bind(auth.credential_hash)
-        .execute(&state.pool)
-        .await?;
+    auth.logout_device(&state.pool).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

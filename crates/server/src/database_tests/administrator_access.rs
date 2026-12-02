@@ -14,23 +14,29 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
         .await
         .unwrap();
     let app = test_router(state.clone()).await;
-    let key = json_body(
-        send(
-            &app,
-            json_request(
-                Method::POST,
-                "/v1/api-keys",
-                json!({"name":"Before rotation"}),
-                Some(original_token),
-                None,
-            ),
-            StatusCode::CREATED,
+    let create_key = async |token: &str, name: &str| {
+        json_body(
+            send(
+                &app,
+                json_request(
+                    Method::POST,
+                    "/v1/api-keys",
+                    json!({"name": name}),
+                    Some(token),
+                    None,
+                ),
+                StatusCode::CREATED,
+            )
+            .await,
         )
-        .await,
-    )
-    .await;
+        .await
+    };
+    let key = create_key(original_token, "Before rotation").await;
     let key_token = key["token"].as_str().unwrap();
     get_json(&app, "/v1/devices", key_token).await;
+    let delegated = create_key(key_token, "Created using an API key").await;
+    let delegated_token = delegated["token"].as_str().unwrap();
+    get_json(&app, "/v1/devices", delegated_token).await;
 
     admin::set_user_password(
         axum::extract::State(state.clone()),
@@ -41,7 +47,7 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
     )
     .await
     .expect("reset account password");
-    for token in [original_token, key_token] {
+    for token in [original_token, key_token, delegated_token] {
         send(
             &app,
             authorized_request(Method::GET, "/v1/devices", token, Body::empty()),
@@ -49,13 +55,14 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
         )
         .await;
     }
-    let revoked_at: Option<String> =
-        sqlx::query_scalar("SELECT revoked_at FROM api_keys WHERE account_id = ?")
-            .bind(account_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(revoked_at.is_some());
+    let revoked_keys: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM api_keys WHERE account_id = ? AND revoked_at IS NOT NULL",
+    )
+    .bind(account_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(revoked_keys, 2);
 
     let login = json_body(
         send(
@@ -74,6 +81,7 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
     .await;
     let new_token = login["bearer_token"].as_str().unwrap();
     get_json(&app, "/v1/devices", new_token).await;
+    let current_key = create_key(new_token, "Before device revocation").await;
     let paired_login = json_body(
         send(
             &app,
@@ -105,20 +113,20 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
     .await;
 
     for stale in [
-        AuthContext {
+        AuthContext::test_credential(
             account_id,
             device_id,
-            actor_kind: "device".to_owned(),
-            actor_id: device_id,
-            credential_hash: sha2::Sha256::digest(original_token.as_bytes()).to_vec(),
-        },
-        AuthContext {
+            crate::auth::Credential::Device,
+            original_token,
+        ),
+        AuthContext::test_credential(
             account_id,
             device_id,
-            actor_kind: "api_key".to_owned(),
-            actor_id: Uuid::from_str(key["api_key_id"].as_str().unwrap()).unwrap(),
-            credential_hash: sha2::Sha256::digest(key_token.as_bytes()).to_vec(),
-        },
+            crate::auth::Credential::ApiKey(
+                Uuid::from_str(key["api_key_id"].as_str().unwrap()).unwrap(),
+            ),
+            key_token,
+        ),
     ] {
         let request = serde_json::from_value(json!({"name":"Stale in-flight key"})).unwrap();
         let error = api_access::create_api_key(
@@ -137,12 +145,14 @@ async fn resetting_a_password_or_revoking_a_device_invalidates_its_api_keys() {
     )
     .await
     .expect("revoke paired instance");
-    send(
-        &app,
-        authorized_request(Method::GET, "/v1/devices", new_token, Body::empty()),
-        StatusCode::UNAUTHORIZED,
-    )
-    .await;
+    for token in [new_token, current_key["token"].as_str().unwrap()] {
+        send(
+            &app,
+            authorized_request(Method::GET, "/v1/devices", token, Body::empty()),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+    }
     get_json(&app, "/v1/devices", paired_token).await;
     send(&app, json_request(Method::POST, "/v1/auth/login",
         json!({"username":"commit.account.key.revocation@example.test","password":PASSWORD,"device_name":"Phone","platform":"test","device_id":device_id}), None, None,

@@ -5,28 +5,7 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let app = test_router(state).await;
-    let administrator_response = send(
-        &app,
-        json_request(
-            Method::POST,
-            "/api/v1/auth/login",
-            json!({"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD}),
-            None,
-            None,
-        ),
-        StatusCode::OK,
-    )
-    .await;
-    let cookie = administrator_response.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let administrator_response = json_body(administrator_response).await;
-    let csrf = administrator_response["csrf_token"].as_str().unwrap();
-    let browser = Some((cookie.as_str(), csrf));
+    let administrator = sign_in_administrator(&app).await;
     let login = |username: &str, password: &str, device_id: Value| {
         json_request(
             Method::POST,
@@ -41,12 +20,10 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     for username in ["alpha@example.test", "beta@example.test"] {
         let response = send(
             &app,
-            json_request(
+            administrator.request(
                 Method::POST,
                 "/api/v1/admin/users",
                 json!({"username": username, "password": PASSWORD, "display_name": username}),
-                None,
-                browser,
             ),
             StatusCode::CREATED,
         )
@@ -177,12 +154,10 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     let details = json_body(
         send(
             &app,
-            json_request(
+            administrator.request(
                 Method::GET,
                 format!("/api/v1/admin/users/{alpha_id}"),
                 Value::Null,
-                None,
-                browser,
             ),
             StatusCode::OK,
         )
@@ -216,12 +191,10 @@ async fn password_login_keeps_libraries_separate_and_rotates_device_credentials(
     .await;
     send(
         &app,
-        json_request(
+        administrator.request(
             Method::PUT,
             format!("/api/v1/admin/users/{alpha_id}/password"),
             json!({"password":"replacement-password"}),
-            None,
-            browser,
         ),
         StatusCode::NO_CONTENT,
     )

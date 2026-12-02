@@ -8,10 +8,6 @@ export function useApp() {
   return useContext(AppContext);
 }
 
-function navigate(hash) {
-  window.location.hash = hash;
-}
-
 export function RuntimeProvider({ locale: firstLocale, theme: firstTheme, children }) {
   const [locale, setLocale] = useState(firstLocale);
   const [theme, setTheme] = useState(firstTheme);
@@ -47,7 +43,7 @@ export function RuntimeProvider({ locale: firstLocale, theme: firstTheme, childr
   }, [auth.phase]);
 
   const value = useMemo(() => ({
-    t, locale, theme, switchLanguage, switchTheme, revision, refresh, navigate, notify, notices, dismiss,
+    t, locale, theme, switchLanguage, switchTheme, revision, refresh, notify, notices, dismiss,
     auth, authBusy, api, login, logout, restore, updateAccount,
   }), [t, locale, theme, switchLanguage, switchTheme, revision, refresh, notify, notices, dismiss,
     auth, authBusy, api, login, logout, restore, updateAccount]);

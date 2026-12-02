@@ -214,13 +214,7 @@ async fn asset_reclamation_preserves_the_shared_path_of_a_pending_upload() {
 
     let status = library::assets::delete_asset_permanently(
         axum::extract::State(state.clone()),
-        axum::extract::Extension(AuthContext {
-            account_id,
-            device_id,
-            actor_kind: "device".into(),
-            actor_id: device_id,
-            credential_hash: vec![],
-        }),
+        axum::extract::Extension(AuthContext::test_device(account_id, device_id)),
         crate::platform::server_http::ContractPath(committed.asset_id),
         crate::platform::server_http::ContractJson(ana_protocol::EmptyRequest {}),
     )
@@ -267,13 +261,7 @@ async fn instance_deletion_preserves_pending_blob_reclamation() {
     std::fs::create_dir(&object_path).unwrap();
     let status = library::assets::delete_asset_permanently(
         axum::extract::State(state.clone()),
-        axum::extract::Extension(AuthContext {
-            account_id,
-            device_id,
-            actor_kind: "device".into(),
-            actor_id: device_id,
-            credential_hash: vec![],
-        }),
+        axum::extract::Extension(AuthContext::test_device(account_id, device_id)),
         crate::platform::server_http::ContractPath(committed.asset_id),
         crate::platform::server_http::ContractJson(ana_protocol::EmptyRequest {}),
     )

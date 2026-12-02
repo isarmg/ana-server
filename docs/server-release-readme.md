@@ -4,7 +4,7 @@
 
 1. 核对归档 SHA-256、包内 `share/package.json`、`share/package.sha256` 和完整载荷清单。
 2. 解包后运行 `./install.sh --help` 查看参数。首次安装使用独立的 ROOT，默认目录为 `/opt/isarmg/ana-server`。
-3. 使用 `./install.sh --username admin@example.com` 创建初始管理员，将示例替换为实际小写邮箱。密码按提示输入，不在命令行传递。按[配置指南](configuration.md)选择反向代理 HTTPS 或 WireGuard 内的 HTTP，运行 `systemctl start ana-server.service`，再访问对应地址的 `/admin` 页面。
+3. 使用 `./install.sh --username admin@example.com` 创建初始管理员，将示例替换为实际小写邮箱。密码按提示输入，不在命令行传递。按[配置指南](https://github.com/isarmg/ana-server/blob/main/docs/configuration.md)选择反向代理 HTTPS 或 WireGuard 内的 HTTP，运行 `systemctl start ana-server.service`，再访问对应地址的 `/admin` 页面。
 4. 在管理页面创建备份账号，然后在手机端登录并验证首次上传。
 
 数据库与媒体默认存放在 ROOT/state。日志与运行文件分别存放在 ROOT/logs 和 ROOT/run。新数据库使用 `ana-server/v1`、结构修订 2。若是全新部署，使用独立的 ROOT。

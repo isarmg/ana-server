@@ -62,6 +62,7 @@ pub(super) async fn sync_album(
             "album contains too many assets in one request",
         ));
     }
+    let members = serde_json::to_string(&request.source_asset_ids)?;
     let mut transaction = state.pool.begin().await?;
     let album_id: Uuid = sqlx::query_scalar(
         r#"
@@ -82,27 +83,38 @@ pub(super) async fn sync_album(
     .bind(&request.name)
     .fetch_one(&mut *transaction)
     .await?;
+    let membership = |statement| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"
+            WITH requested AS (
+                SELECT a.id AS asset_id
+                FROM json_each(?1) AS member
+                CROSS JOIN assets a
+                WHERE a.account_id = ?2 AND a.device_id = ?3 AND a.source_asset_id = member.value
+            )
+            {statement}
+            "#
+        )))
+        .bind(&members)
+        .bind(auth.account_id)
+        .bind(auth.device_id)
+        .bind(album_id)
+    };
     if request.replace_members {
-        sqlx::query("DELETE FROM album_assets WHERE album_id = ?")
-            .bind(album_id)
-            .execute(&mut *transaction)
-            .await?;
+        membership(
+            "DELETE FROM album_assets WHERE album_id = ?4 AND asset_id NOT IN (SELECT asset_id FROM requested)",
+        )
+        .execute(&mut *transaction)
+        .await?;
     }
     if !request.source_asset_ids.is_empty() {
-        sqlx::query(
+        membership(
             r#"
             INSERT INTO album_assets(album_id, asset_id, added_at)
-            SELECT ?, a.id, datetime('now')
-            FROM json_each(?) AS member
-            CROSS JOIN assets a
-            WHERE a.account_id = ? AND a.device_id = ? AND a.source_asset_id = member.value
+            SELECT ?4, asset_id, datetime('now') FROM requested WHERE TRUE
             ON CONFLICT(album_id, asset_id) DO NOTHING
             "#,
         )
-        .bind(album_id)
-        .bind(serde_json::to_string(&request.source_asset_ids)?)
-        .bind(auth.account_id)
-        .bind(auth.device_id)
         .execute(&mut *transaction)
         .await?;
     }

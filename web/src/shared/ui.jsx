@@ -1,67 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef } from "react";
 import { safeRequestId } from "./api.js";
 import { useApp } from "../app/runtime.jsx";
-
-export function useResource(path, validate, refreshKey) {
-  const { api } = useApp();
-  const [result, setResult] = useState(null);
-  const active = useRef(null);
-
-  useEffect(() => {
-    if (!path) return;
-    const controller = new AbortController();
-    active.current = controller;
-    const retainData = error => setResult(previous => ({
-      path, data: previous?.path === path ? previous.data : null, error,
-    }));
-    retainData(null);
-    api(path, { signal: controller.signal }).then(value => {
-      if (!controller.signal.aborted) {
-        setResult({ path, data: validate(value, path), error: null });
-      }
-    }).catch(error => {
-      if (!controller.signal.aborted) retainData(error);
-    });
-    return () => {
-      controller.abort();
-      if (active.current === controller) active.current = null;
-    };
-  }, [api, path, refreshKey, validate]);
-
-  const setData = useCallback(data => {
-    active.current?.abort();
-    setResult({ path, data, error: null });
-  }, [path]);
-  const current = path && result?.path === path ? result : null;
-  const error = current?.error ?? null;
-  const lastData = current?.data ?? null;
-  return { data: error ? null : lastData, error, lastData, setData };
-}
-
-export function useMutation() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-  const active = useRef(null);
-  useEffect(() => () => active.current?.abort(), []);
-
-  const run = async (action, onSuccess) => {
-    if (active.current) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setBusy(true);
-    setError(null);
-    try {
-      const response = await action(controller.signal);
-      if (!controller.signal.aborted) onSuccess?.(response);
-    } catch (failure) {
-      if (!controller.signal.aborted) setError(failure);
-    } finally {
-      active.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  };
-  return { busy, error, clearError: () => setError(null), run };
-}
 
 export function Failure({ error, message, onRetry }) {
   const { t } = useApp();

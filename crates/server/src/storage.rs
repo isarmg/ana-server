@@ -145,33 +145,26 @@ impl LocalStorage {
         let max_part_bytes = u64::try_from(max_part_bytes).unwrap_or(u64::MAX);
         let mut body = body.into_data_stream();
         let write_result = async {
-            let mut total = 0_u64;
-            let mut hasher = blake3::Hasher::new();
+            let mut remaining_budget = max_part_bytes;
+            let mut proof = ContentProof::new(spec.size);
             while let Some(chunk) = body.try_next().await.map_err(|error| {
                 tracing::warn!(?error, "failed to read upload part body");
                 AppError::bad_request("failed to read part body")
             })? {
-                let chunk_size = u64::try_from(chunk.len())
-                    .map_err(|_| AppError::bad_request("part is too large"))?;
-                total = total
-                    .checked_add(chunk_size)
-                    .ok_or_else(|| AppError::bad_request("part is too large"))?;
-                if total > max_part_bytes {
-                    return Err(AppError::new(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "part exceeds server limit",
-                    ));
-                }
-                if total > spec.size {
+                remaining_budget = remaining_budget
+                    .checked_sub(chunk.len() as u64)
+                    .ok_or_else(|| {
+                        AppError::new(StatusCode::PAYLOAD_TOO_LARGE, "part exceeds server limit")
+                    })?;
+                if !proof.update(&chunk) {
                     return Err(AppError::bad_request("part size does not match manifest"));
                 }
                 write_upload_chunk(&mut file, &chunk).await?;
-                hasher.update(&chunk);
             }
-            if total != spec.size {
+            if proof.remaining != 0 {
                 return Err(AppError::bad_request("part size does not match manifest"));
             }
-            if hasher.finalize().to_hex().as_str() != spec.blake3 {
+            if !proof.matches(&spec.blake3) {
                 return Err(AppError::bad_request("part hash does not match manifest"));
             }
             file.sync_all().await.map_err(AppError::from_upload_write)?;
@@ -272,21 +265,18 @@ impl LocalStorage {
             return Ok(ObjectState::Mismatch);
         }
         let mut file = fs::File::from_std(file);
-        let mut remaining = expected_size;
-        let mut hasher = blake3::Hasher::new();
+        let mut proof = ContentProof::new(expected_size);
         let mut buffer = vec![0_u8; 1024 * 1024];
         loop {
             let read = file.read(&mut buffer).await?;
             if read == 0 {
                 break;
             }
-            let Some(unread) = remaining.checked_sub(read as u64) else {
+            if !proof.update(&buffer[..read]) {
                 return Ok(ObjectState::Mismatch);
-            };
-            remaining = unread;
-            hasher.update(&buffer[..read]);
+            }
         }
-        if remaining == 0 && hasher.finalize().to_hex().as_str() == expected_blake3 {
+        if proof.matches(expected_blake3) {
             Ok(ObjectState::Matches)
         } else {
             Ok(ObjectState::Mismatch)
@@ -317,8 +307,9 @@ impl LocalStorage {
             TemporaryPart::create(self.files.clone(), staged.as_path().to_path_buf())
                 .map_err(AppError::from_upload_write)?;
         let result = async {
-            let mut total = 0_u64;
-            let mut content_hasher = blake3::Hasher::new();
+            let mut content = ContentProof::new(expected_size);
+            let invalid_content =
+                || AppError::conflict("assembled content does not match upload manifest");
             let mut buffer = vec![0_u8; 1024 * 1024];
             for part in parts {
                 let part_path = self.part_path(upload_id, part.index);
@@ -342,34 +333,27 @@ impl LocalStorage {
                     return Err(invalid_part());
                 }
                 let mut input = fs::File::from_std(input);
-                let mut remaining = part.size;
-                let mut part_hasher = blake3::Hasher::new();
+                let mut proof = ContentProof::new(part.size);
                 loop {
                     let read = input.read(&mut buffer).await?;
                     if read == 0 {
                         break;
                     }
-                    remaining = remaining
-                        .checked_sub(read as u64)
-                        .ok_or_else(&invalid_part)?;
                     let bytes = &buffer[..read];
-                    part_hasher.update(bytes);
-                    content_hasher.update(bytes);
+                    if !proof.update(bytes) {
+                        return Err(invalid_part());
+                    }
+                    if !content.update(bytes) {
+                        return Err(invalid_content());
+                    }
                     write_upload_chunk(&mut output, bytes).await?;
                 }
-                if remaining != 0 || part_hasher.finalize().to_hex().as_str() != part.blake3 {
+                if !proof.matches(&part.blake3) {
                     return Err(invalid_part());
                 }
-                total = total
-                    .checked_add(part.size)
-                    .ok_or_else(|| AppError::conflict("assembled content size overflow"))?;
             }
-            if total != expected_size
-                || content_hasher.finalize().to_hex().as_str() != expected_blake3
-            {
-                return Err(AppError::conflict(
-                    "assembled content does not match upload manifest",
-                ));
+            if !content.matches(expected_blake3) {
+                return Err(invalid_content());
             }
             output
                 .sync_all()
@@ -604,6 +588,33 @@ fn is_upload_temporary_name(name: &str) -> bool {
     index.len() == 8
         && index.bytes().all(|byte| byte.is_ascii_digit())
         && Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
+}
+
+struct ContentProof {
+    remaining: u64,
+    digest: blake3::Hasher,
+}
+
+impl ContentProof {
+    fn new(size: u64) -> Self {
+        Self {
+            remaining: size,
+            digest: blake3::Hasher::new(),
+        }
+    }
+
+    fn update(&mut self, chunk: &[u8]) -> bool {
+        let Some(remaining) = self.remaining.checked_sub(chunk.len() as u64) else {
+            return false;
+        };
+        self.remaining = remaining;
+        self.digest.update(chunk);
+        true
+    }
+
+    fn matches(&self, expected_blake3: &str) -> bool {
+        self.remaining == 0 && self.digest.finalize().to_hex().as_str() == expected_blake3
+    }
 }
 
 async fn write_upload_chunk(

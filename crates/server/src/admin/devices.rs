@@ -1,6 +1,6 @@
 use axum::{extract::State, http::StatusCode};
 use serde::Serialize;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 
 use crate::{audit, error::AppError, platform::server_http::ContractPath, routes::AppState};
@@ -21,14 +21,7 @@ pub(crate) async fn revoke_instance(
     ContractPath(id): ContractPath<Uuid>,
 ) -> Result<StatusCode, AppError> {
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let row: Option<(Uuid, String)> =
-        sqlx::query_as("SELECT account_id,status FROM devices WHERE id=?")
-            .bind(id)
-            .fetch_optional(&mut *transaction)
-            .await?;
-    let Some((account_id, status)) = row else {
-        return Err(AppError::not_found("device not found"));
-    };
+    let (account_id, status) = load_device_status(&mut transaction, id).await?;
     if status == "revoked" {
         return Ok(StatusCode::NO_CONTENT);
     }
@@ -55,14 +48,7 @@ pub(crate) async fn remove_instance(
     ContractPath(id): ContractPath<Uuid>,
 ) -> Result<StatusCode, AppError> {
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let row: Option<(Uuid, String)> =
-        sqlx::query_as("SELECT account_id,status FROM devices WHERE id=?")
-            .bind(id)
-            .fetch_optional(&mut *transaction)
-            .await?;
-    let Some((account_id, status)) = row else {
-        return Err(AppError::not_found("device not found"));
-    };
+    let (account_id, status) = load_device_status(&mut transaction, id).await?;
     if status != "revoked" {
         return Err(AppError::conflict("revoke the device before deleting it"));
     }
@@ -94,6 +80,17 @@ pub(crate) async fn remove_instance(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn load_device_status(
+    connection: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<(Uuid, String), AppError> {
+    sqlx::query_as("SELECT account_id,status FROM devices WHERE id=?")
+        .bind(id)
+        .fetch_optional(connection)
+        .await?
+        .ok_or_else(|| AppError::not_found("device not found"))
+}
+
 pub(super) const INSTANCE_ONLINE: &str = "(d.status='active' AND d.token_hash IS NOT NULL AND d.last_seen_at IS NOT NULL AND d.last_seen_at>=datetime('now','-10 minutes'))";
 const INSTANCE_TIE_BREAK: &str = "(d.status='active') DESC,d.last_seen_at DESC,d.id";
 
@@ -111,7 +108,7 @@ fn row_to_instance(row: sqlx::sqlite::SqliteRow) -> Result<AdminInstance, AppErr
 }
 
 pub(super) async fn load_account_instances(
-    pool: &SqlitePool,
+    connection: &mut SqliteConnection,
     account_id: Uuid,
 ) -> Result<Vec<AdminInstance>, AppError> {
     let sql = format!(
@@ -122,7 +119,7 @@ pub(super) async fn load_account_instances(
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(account_id)
-        .fetch_all(pool)
+        .fetch_all(connection)
         .await?
         .into_iter()
         .map(row_to_instance)

@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { validateUser } from "../accounts/models.js";
+import { navigate, routes } from "../app/navigation.js";
 import { useApp } from "../app/runtime.jsx";
-import { Failure, Pagination, useResource } from "../shared/ui.jsx";
+import { Failure, Pagination } from "../shared/ui.jsx";
 import { DateRange } from "./DateRange.jsx";
-import { logPath, pageRange, validateLogPage } from "./logPage.js";
+import { useLogView } from "./useLogView.js";
 
 const actions = {
   "account.create": ["创建账号", "Create account"],
@@ -32,42 +31,8 @@ export function Logs({ userId = null, deviceId = null }) {
 }
 
 function LogScope({ userId, deviceId }) {
-  const { t, revision, navigate } = useApp();
-  const scoped = userId !== null;
-  const userPath = userId ? `/api/v1/admin/users/${encodeURIComponent(userId)}` : null;
-  const checkUser = useCallback(value => validateUser(value, userId), [userId]);
-  const { data: user, error: userError } = useResource(userPath, checkUser, revision);
-  const instance = deviceId !== null
-    ? user?.instances.find(device => device.id === deviceId)
-    : user?.instances[0];
-
-  const [serverRange, setServerRange] = useState(null);
-  const [appliedRange, setAppliedRange] = useState(null);
-  const [selection, setSelection] = useState(null);
-  const [attempt, setAttempt] = useState(0);
-  const current = selection?.revision === revision ? selection : null;
-  const cursor = current?.cursor ?? null;
-  const path = scoped && !instance ? null : logPath(appliedRange ?? current?.range, cursor, instance?.id);
-  const { data: page, error } = useResource(path, validateLogPage, `${revision}/${attempt}`);
-
-  useEffect(() => {
-    if (page) setServerRange(pageRange(page));
-  }, [page]);
-
-  function refreshLogs() {
-    setSelection(null);
-    setAttempt(value => value + 1);
-  }
-
-  function applyRange(range) {
-    setAppliedRange(range);
-    refreshLogs();
-  }
-
-  function move(nextCursor) {
-    if (nextCursor === null) refreshLogs();
-    else if (page) setSelection({ revision, cursor: nextCursor, range: pageRange(page) });
-  }
+  const { t } = useApp();
+  const { scoped, instance, userError, page, error, visibleRange, cursor, reload, applyRange, move } = useLogView(userId, deviceId);
 
   return (
     <section className="xcss-content-stack" aria-label={t("备份日志", "Backup logs")}>
@@ -75,11 +40,11 @@ function LogScope({ userId, deviceId }) {
         <p>{t("设备：", "Device: ")}{instance?.name ?? (scoped
           ? t("未选择设备", "No device selected")
           : t("全部设备", "All devices"))}</p>
-        <DateRange id="media-log-date" value={appliedRange ?? serverRange}
+        <DateRange id="media-log-date" value={visibleRange}
           label={t("日志日期范围（UTC）", "Log date range (UTC)")}
           submitLabel={t("刷新日志", "Refresh logs")} onApply={applyRange}>
           {scoped && (
-            <button className="xcss-button" type="button" onClick={() => navigate("logs")}>
+            <button className="xcss-button" type="button" onClick={() => navigate(routes.logs())}>
               {t("全部设备", "All devices")}
             </button>
           )}
@@ -88,7 +53,7 @@ function LogScope({ userId, deviceId }) {
       {userError && <Failure error={userError} />}
       {error && (
         <Failure error={error} message={t("日志暂不可用，请重试。", "Logs are temporarily unavailable. Please retry.")}
-          onRetry={refreshLogs} />
+          onRetry={reload} />
       )}
       {page && !error && (
         <div className="xcss-table-scroll">

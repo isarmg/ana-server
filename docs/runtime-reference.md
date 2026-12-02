@@ -6,7 +6,7 @@
 
 浏览器认证合同只有三条：`POST /api/v1/auth/login`、`GET /api/v1/auth/session`、
 `POST /api/v1/auth/logout`。登录 body 精确为 `{username,password}`；登录和 session 成功体精确为
-`{authenticated:true,user_id,username,role:"admin",csrf_token}`。备份账号与管理后台属于独立身份域。手机客户端使用备份账号，浏览器管理端使用管理员账号。两个身份域均使用小写邮件地址作为 `username`，不接受大小写或空白别名；详见[凭据规则](account-settings.md)。
+`{authenticated:true,user_id,username,role:"admin",csrf_token}`。备份账号与管理后台属于独立身份域。手机客户端使用备份账号，浏览器管理端使用管理员账号。两个身份域均使用小写邮件地址作为 `username`，不接受大小写或空白别名；详见[凭据规则](usage.md#账号与凭据)。
 用户管理等业务位于 `/api/v1/admin/*`，移动端仍只使用 `/v1/*`。邮箱精确匹配、严格
 当前 Argon2id、登录准入、Session/CSRF 生命周期、Cookie 和安全审计均由服务端平台的
 Admin Core、SQLite Store、Axum Adapter 拥有。空闲 30 分钟、绝对 12 小时、每管理员 32 个/全局 1024 个
@@ -83,4 +83,4 @@ blob rooted unlink/删行及 committed/orphan staging 清理。协调不周期�
 真实的新版本（包括 A→B→A 或只更新 metadata）必须使用新的准备 generation UUID；相同内容的新 operation 不与未完成旧 operation 合并。
 本契约不改变资源 manifest JSON 或数据库 Schema。
 
-设备撤销使用 `POST /api/v1/admin/instances/{id}/revoke`，同时撤销设备令牌和相关 API 密钥。永久删除使用 `DELETE /api/v1/admin/instances/{id}`，仅接受已撤销且没有备份记录或待回收文件的设备。详见 [Web 生命周期合同](admin-web.md#实例取消与永久删除)。
+设备撤销使用 `POST /api/v1/admin/instances/{id}/revoke`，同时撤销设备令牌和相关 API 密钥。永久删除使用 `DELETE /api/v1/admin/instances/{id}`，仅接受已撤销且没有备份记录或待回收文件的设备。详见 [Web 生命周期合同](usage.md#连接手机)。

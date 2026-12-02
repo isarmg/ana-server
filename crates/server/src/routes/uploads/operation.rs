@@ -12,7 +12,6 @@ use sqlx::{QueryBuilder, Row, Sqlite};
 use uuid::Uuid;
 
 use crate::{
-    audit,
     auth::AuthContext,
     database,
     error::AppError,
@@ -21,8 +20,8 @@ use crate::{
     storage::ObjectState,
     upload_commit,
     upload_records::{
-        SUPERSEDED_REASON, ensure_quota, is_superseded, load_blob_candidate, missing_parts,
-        publish_asset_metadata, upsert_resource,
+        AccountPolicy, Publication, SUPERSEDED_REASON, UploadOperation, ensure_quota,
+        is_superseded, load_blob_candidate, missing_parts,
     },
 };
 
@@ -49,13 +48,12 @@ pub(super) async fn create_upload(
         transaction.commit().await?;
         return verified_upload_replay(&state, operation_id, &auth, &manifest, response).await;
     }
-    let policy = account_policy_for_update(&mut transaction, auth.account_id).await?;
+    let policy = AccountPolicy::load(&mut transaction, auth.account_id).await?;
     let existing_blob =
         load_blob_candidate(&mut *transaction, auth.account_id, &request.content_blake3).await?;
-    if let Some(blob) = existing_blob {
+    let reusable_blob = if let Some(blob) = existing_blob {
         transaction.rollback().await?;
-        let size_matches = u64::try_from(blob.stored_size).ok() == Some(request.content_size);
-        let file_matches = size_matches
+        let file_matches = blob.matches(&request)
             && state
                 .storage
                 .inspect_object(
@@ -71,7 +69,7 @@ pub(super) async fn create_upload(
                 "deduplicated blob is missing or does not match its full hash",
             ));
         }
-        let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+        transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
         // Hashing releases the write lock. A concurrent retry may have created
         // this operation while the object was being verified.
         if let Some(response) =
@@ -88,53 +86,42 @@ pub(super) async fn create_upload(
                 "deduplicated blob changed during verification",
             ));
         }
-        let asset_id = reserve_asset(&mut transaction, &auth, &request).await?;
-        let resource_id = upsert_resource(&mut transaction, asset_id, blob.id, &request).await?;
-        // Deduplication is a completed backup too. Record it in the same ordered
-        // receipt ledger as uploaded resources so an older in-flight upload
-        // cannot overwrite this version when it eventually completes.
-        let receipt_id = operation_id;
-        sqlx::query(
-            r#"INSERT INTO uploads(
-                 id,account_id,device_id,asset_id,source_resource_id,content_blake3,request,
-                 state,commit_state,commit_final_key,commit_account_path,commit_expected_size,
-                 commit_expected_blake3,commit_blob_id,commit_resource_id,commit_deduplicated,
-                 created_at,updated_at,completed_at)
-               VALUES(?,?,?,?,?,?,?,'complete','committed',?,?,?,?,?,?,1,
-                      datetime('now'),datetime('now'),datetime('now'))"#,
-        )
-        .bind(receipt_id)
-        .bind(auth.account_id)
-        .bind(auth.device_id)
-        .bind(asset_id)
-        .bind(&request.source_resource_id)
-        .bind(&request.content_blake3)
-        .bind(&manifest)
-        .bind(&blob.storage_path)
-        .bind(&policy.storage_path)
-        .bind(blob.stored_size)
-        .bind(&request.content_blake3)
-        .bind(blob.id)
-        .bind(resource_id)
-        .execute(&mut *transaction)
-        .await?;
-        publish_asset_metadata(&mut transaction, receipt_id, asset_id, &request).await?;
-        audit::record_change(
-            &mut transaction,
+        Some(blob)
+    } else {
+        None
+    };
+
+    let asset_id = reserve_asset(&mut transaction, &auth, &request).await?;
+    if reusable_blob.is_none() {
+        ensure_quota(
+            &mut *transaction,
             auth.account_id,
-            "asset",
-            asset_id,
-            "upsert",
+            policy.quota_bytes,
+            requested_bytes,
+            true,
         )
         .await?;
-        audit::record_in_transaction(
-            &mut transaction,
-            &auth,
-            "resource.deduplicate",
-            Some("resource"),
-            Some(resource_id),
-        )
+    }
+    let operation = UploadOperation {
+        id: operation_id,
+        account_id: auth.account_id,
+        asset_id,
+        request: &request,
+    };
+    operation
+        .insert(&mut transaction, auth.device_id, &manifest)
         .await?;
+    if let Some(blob) = reusable_blob {
+        // The deduplicated receipt participates in the same operation order as
+        // streamed uploads. Its initial state is never committed to SQLite.
+        let resource_id = operation
+            .publish(
+                &mut transaction,
+                &policy.storage_path,
+                &blob,
+                Publication::ReusedBlob(&auth),
+            )
+            .await?;
         transaction.commit().await?;
         return Ok(Json(CreateUploadResponse {
             disposition: UploadDisposition::Complete,
@@ -143,37 +130,6 @@ pub(super) async fn create_upload(
             missing_parts: Vec::new(),
         }));
     }
-
-    let asset_id = reserve_asset(&mut transaction, &auth, &request).await?;
-
-    ensure_quota(
-        &mut *transaction,
-        auth.account_id,
-        policy.quota_bytes,
-        requested_bytes,
-        true,
-    )
-    .await?;
-
-    let upload_id: Uuid = sqlx::query_scalar(
-        r#"
-        INSERT INTO uploads(
-            id, account_id, device_id, asset_id, source_resource_id, content_blake3, request,
-            created_at, updated_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-        RETURNING id
-        "#,
-    )
-    .bind(operation_id)
-    .bind(auth.account_id)
-    .bind(auth.device_id)
-    .bind(asset_id)
-    .bind(&request.source_resource_id)
-    .bind(&request.content_blake3)
-    .bind(manifest)
-    .fetch_one(&mut *transaction)
-    .await?;
     const PART_BIND_PARAMETERS: u32 = 4;
     const PARTS_PER_INSERT: usize =
         (database::connection_limits().max_bind_parameters / PART_BIND_PARAMETERS) as usize;
@@ -182,7 +138,7 @@ pub(super) async fn create_upload(
             "INSERT INTO upload_parts(upload_id, part_index, expected_size, expected_blake3) ",
         );
         insert.push_values(batch, |mut row, part| {
-            row.push_bind(upload_id)
+            row.push_bind(operation_id)
                 .push_bind(i64::from(part.index))
                 .push_bind(part.size as i64)
                 .push_bind(&part.blake3);
@@ -196,7 +152,7 @@ pub(super) async fn create_upload(
     transaction.commit().await?;
     Ok(Json(CreateUploadResponse {
         disposition: UploadDisposition::Upload,
-        upload_id: Some(upload_id),
+        upload_id: Some(operation_id),
         resource_id: None,
         missing_parts: request.parts.iter().map(|part| part.index).collect(),
     }))
@@ -368,26 +324,6 @@ fn normalize_upload_request(
 
 fn is_blake3(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-struct AccountPolicy {
-    storage_path: String,
-    quota_bytes: i64,
-}
-
-async fn account_policy_for_update(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    account_id: Uuid,
-) -> Result<AccountPolicy, AppError> {
-    let row = sqlx::query("SELECT storage_path, quota_bytes FROM accounts WHERE id = ?")
-        .bind(account_id)
-        .fetch_optional(&mut **transaction)
-        .await?
-        .ok_or_else(AppError::unauthorized)?;
-    Ok(AccountPolicy {
-        storage_path: row.get("storage_path"),
-        quota_bytes: row.get("quota_bytes"),
-    })
 }
 
 #[cfg(test)]

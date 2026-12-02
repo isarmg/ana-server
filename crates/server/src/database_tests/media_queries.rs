@@ -262,22 +262,25 @@ async fn pending_uploads_are_hidden_and_identical_resources_on_distinct_assets_d
     .execute(&pool)
     .await
     .unwrap();
-    let album = json_body(
-        send(
-            &app,
-            json_request(
-                Method::POST,
-                "/v1/albums",
-                json!({"source_album_id":"camera","name":"Camera",
-                    "source_asset_ids":["first","second","second","missing"],"replace_members":true}),
-                Some(token),
-                None,
-            ),
-            StatusCode::OK,
+    let sync_camera = async |ids: &[&str], replace: bool| {
+        json_body(
+            send(
+                &app,
+                json_request(
+                    Method::POST,
+                    "/v1/albums",
+                    json!({"source_album_id":"camera","name":"Camera",
+                        "source_asset_ids":ids,"replace_members":replace}),
+                    Some(token),
+                    None,
+                ),
+                StatusCode::OK,
+            )
+            .await,
         )
-        .await,
-    )
-    .await;
+        .await
+    };
+    let album = sync_camera(&["first", "second", "second", "missing"], true).await;
     assert_eq!(album["source_album_id"], "camera");
     assert_eq!(album["asset_count"], 0);
 
@@ -317,6 +320,25 @@ async fn pending_uploads_are_hidden_and_identical_resources_on_distinct_assets_d
         );
     }
     assert_ne!(completed_assets[0], completed_assets[1]);
+    let camera = Uuid::parse_str(album["album_id"].as_str().unwrap()).unwrap();
+    sqlx::query("UPDATE album_assets SET added_at = '2000-01-01 00:00:00' WHERE album_id = ?")
+        .bind(camera)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sync_camera(&["second", "missing"], true).await["asset_count"],
+        1
+    );
+    let kept: (Uuid, String) =
+        sqlx::query_as("SELECT asset_id, added_at FROM album_assets WHERE album_id = ?")
+            .bind(camera)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kept.0.to_string(), completed_assets[1]);
+    assert_eq!(kept.1, "2000-01-01 00:00:00");
+    assert_eq!(sync_camera(&["first"], false).await["asset_count"], 2);
     let snapshot = get_json(&app, "/v1/library/snapshot", token).await;
     let items = snapshot["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);

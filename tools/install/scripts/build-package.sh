@@ -29,7 +29,7 @@ import unit_templates
 unit_templates.write(tool,stage,sys.argv[3])
 PY
 for entry in install.sh upgrade.sh maintenance.sh; do install -m 0755 "$tool_root/$entry" "$stage/$entry"; done
-for entry in package.py material_store.py writer_control.py unit_validation.py install.py upgrade.py maintenance.py; do install -m 0644 "$tool_root/scripts/$entry" "$stage/libexec/$entry"; done
+for entry in package.py host_tools.py material_store.py writer_control.py unit_validation.py install.py upgrade.py maintenance.py; do install -m 0644 "$tool_root/scripts/$entry" "$stage/libexec/$entry"; done
 python3 - "$tool_root" "$stage" "$ANA_SERVER_IDENTITY_FILE" "$source_root" <<'PYFINAL'
 import os,pathlib,sys
 sys.path.insert(0,str(pathlib.Path(sys.argv[1])/'scripts'))

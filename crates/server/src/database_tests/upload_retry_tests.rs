@@ -290,14 +290,17 @@ async fn published_upload_retries_after_real_metadata_transaction_failure() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let (account, device) = seed_account(&pool, "blobs/sql-failure", "sql-failure").await;
-    // Fail both early and late in the actual SQLite metadata transaction. The
-    // late failure also proves that resource and change-feed writes roll back.
+    // Fail at each publication step. A failure in the audit insert must also
+    // roll back the preceding asset and change-feed writes.
     for (index, trigger) in [
         "CREATE TRIGGER reject_commit BEFORE INSERT ON resources BEGIN SELECT RAISE(ABORT, 'test metadata unavailable'); END",
         "CREATE TRIGGER reject_commit BEFORE UPDATE OF commit_state ON uploads WHEN NEW.commit_state = 'committed' BEGIN SELECT RAISE(ABORT, 'test metadata unavailable'); END",
+        "CREATE TRIGGER reject_commit BEFORE INSERT ON audit_events WHEN NEW.action = 'upload.commit' BEGIN SELECT RAISE(ABORT, 'test audit unavailable'); END",
     ].into_iter().enumerate() {
         let content = format!("published-but-not-indexed-{index}");
         let upload = seed_received_upload(&state, account, device, content.as_bytes(), &format!("sql-{index}")).await;
+        let tables = ["resources", "blobs", "account_changes", "audit_events"];
+        let before = table_counts(&pool, &tables).await;
         sqlx::query(sqlx::AssertSqlSafe(trigger)).execute(&pool).await.unwrap();
         let error = upload_commit::complete(&state, upload, account).await.unwrap_err();
         assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -308,6 +311,7 @@ async fn published_upload_retries_after_real_metadata_transaction_failure() {
         let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM resources r JOIN uploads u ON r.asset_id=u.asset_id WHERE u.id=?1), (SELECT COUNT(*) FROM blobs b JOIN uploads u ON b.id=u.commit_blob_id WHERE u.id=?1)")
             .bind(upload).fetch_one(&pool).await.unwrap();
         assert_eq!(counts, (0, 0));
+        assert_eq!(table_counts(&pool, &tables).await, before);
         sqlx::query("DROP TRIGGER reject_commit").execute(&pool).await.unwrap();
         let committed = upload_commit::complete(&state, upload, account).await.unwrap();
         assert_eq!(upload_commit::complete(&state, upload, account).await.unwrap(), committed);
@@ -710,6 +714,32 @@ async fn create_operation_resumes_parts_after_restart_and_replays_committed_and_
     // A deduplicated first response can also be lost. Concurrent retries must
     // share one durable operation rather than appending duplicate receipts.
     let dedup = Uuid::new_v4();
+    sqlx::query(
+        "CREATE TRIGGER reject_dedup BEFORE INSERT ON audit_events WHEN NEW.action = 'resource.deduplicate' BEGIN SELECT RAISE(ABORT, 'test audit unavailable'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let tables = [
+        "uploads",
+        "upload_parts",
+        "resources",
+        "blobs",
+        "account_changes",
+        "audit_events",
+    ];
+    let before = table_counts(&pool, &tables).await;
+    send(
+        &app,
+        operation_request(dedup, manifest.clone(), token),
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await;
+    assert_eq!(table_counts(&pool, &tables).await, before);
+    sqlx::query("DROP TRIGGER reject_dedup")
+        .execute(&pool)
+        .await
+        .unwrap();
     let (one, two) = tokio::join!(
         send(
             &app,
@@ -735,6 +765,51 @@ async fn create_operation_resumes_parts_after_restart_and_replays_committed_and_
             .await
             .unwrap();
     assert_eq!(audit_count, 1);
+    #[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+    struct PublishedProof {
+        asset_id: Uuid,
+        commit_blob_id: Uuid,
+        commit_resource_id: Uuid,
+        commit_account_path: String,
+        commit_final_key: String,
+        commit_expected_size: i64,
+        commit_expected_blake3: String,
+    }
+    let proof = async |id| {
+        sqlx::query_as::<_, PublishedProof>(
+            "SELECT asset_id, commit_blob_id, commit_resource_id, commit_account_path, \
+                    commit_final_key, commit_expected_size, commit_expected_blake3 \
+             FROM uploads WHERE id=? AND state='complete' AND commit_state='committed' AND completed_at IS NOT NULL",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(proof(operation).await, proof(dedup).await);
+    let part_and_origin = async |id| {
+        sqlx::query_as::<_, (bool, i64)>(
+            "SELECT commit_deduplicated, (SELECT COUNT(*) FROM upload_parts WHERE upload_id=?1) FROM uploads WHERE id=?1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(part_and_origin(operation).await, (false, 2));
+    assert_eq!(part_and_origin(dedup).await, (true, 0));
+    let audit: Vec<(String, String, Option<Uuid>)> =
+        sqlx::query_as("SELECT action, actor_kind, actor_id FROM audit_events ORDER BY sequence")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        audit,
+        [
+            ("upload.commit".into(), "system".into(), None),
+            ("resource.deduplicate".into(), "device".into(), Some(device)),
+        ]
+    );
     drop(app);
     close_test_state(state, pool).await;
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;

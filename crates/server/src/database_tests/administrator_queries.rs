@@ -5,37 +5,13 @@ async fn administrator_logs_page_every_event_on_the_selected_utc_day() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let app = test_router(state).await;
-    let login = send(
-        &app,
-        json_request(
-            Method::POST,
-            "/api/v1/auth/login",
-            json!({"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD}),
-            None,
-            None,
-        ),
-        StatusCode::OK,
-    )
-    .await;
-    let cookie = login.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let csrf = json_body(login).await["csrf_token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let administrator = sign_in_administrator(&app).await;
     send(
         &app,
-        json_request(
+        administrator.request(
             Method::POST,
             "/api/v1/admin/users",
             json!({"username":"log.fixture@example.test","password":PASSWORD,"display_name":"Log fixture"}),
-            None,
-            Some((&cookie, &csrf)),
         ),
         StatusCode::CREATED,
     )
@@ -88,8 +64,7 @@ async fn administrator_logs_page_every_event_on_the_selected_utc_day() {
             .await
             .unwrap();
     }
-    let get_logs =
-        |uri: String| json_request(Method::GET, uri, json!({}), None, Some((&cookie, &csrf)));
+    let get_logs = |uri: String| administrator.request(Method::GET, uri, json!({}));
     let default =
         json_body(send(&app, get_logs("/api/v1/admin/logs".into()), StatusCode::OK).await).await;
     assert_eq!(default["date"], today);
@@ -390,29 +365,9 @@ async fn administrator_overview_counts_all_devices_for_each_account() {
     }
 
     let app = test_router(state.clone()).await;
-    let login = send(
-        &app,
-        json_request(
-            Method::POST,
-            "/api/v1/auth/login",
-            json!({"username":ADMIN_USERNAME,"password":ADMIN_PASSWORD}),
-            None,
-            None,
-        ),
-        StatusCode::OK,
-    )
-    .await;
-    let cookie = login.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let login_body = json_body(login).await;
-    let csrf = login_body["csrf_token"].as_str().unwrap();
+    let administrator = sign_in_administrator(&app).await;
     let get = async |uri: &str| {
-        let request = json_request(Method::GET, uri, json!({}), None, Some((&cookie, csrf)));
+        let request = administrator.request(Method::GET, uri, json!({}));
         let response = send(&app, request, StatusCode::OK).await;
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         json_body(response).await
@@ -521,30 +476,8 @@ async fn administrator_account_pages_keep_global_statistics_and_direct_details()
     let pending = b"reserved outside the first page";
     seed_received_upload(&state, last_account, last_device, pending, "page-pending").await;
     let app = test_router(state).await;
-    let login = send(
-        &app,
-        json_request(
-            Method::POST,
-            "/api/v1/auth/login",
-            json!({"username":ADMIN_USERNAME,"password":ADMIN_PASSWORD}),
-            None,
-            None,
-        ),
-        StatusCode::OK,
-    )
-    .await;
-    let cookie = login.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let csrf = json_body(login).await["csrf_token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let get = |uri: String| json_request(Method::GET, uri, json!({}), None, Some((&cookie, &csrf)));
+    let administrator = sign_in_administrator(&app).await;
+    let get = |uri: String| administrator.request(Method::GET, uri, json!({}));
     let first =
         json_body(send(&app, get("/api/v1/admin/overview".into()), StatusCode::OK).await).await;
     assert!(first["previous_cursor"].is_null());
@@ -676,18 +609,17 @@ async fn administrator_account_pages_keep_global_statistics_and_direct_details()
     let created = json_body(
         send(
             &app,
-            json_request(
+            administrator.request(
                 Method::POST,
                 "/api/v1/admin/users",
-                json!({"username":"new.same@example.test","password":PASSWORD,"display_name":"same"}),
-                None,
-                Some((&cookie, &csrf)),
+                json!({"username":"new.same@example.test","password":PASSWORD,"display_name":"  same  "}),
             ),
             StatusCode::CREATED,
         )
         .await,
     )
     .await;
+    assert_eq!(created["display_name"], "same");
     let created_account = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     let created_detail = json_body(
         send(

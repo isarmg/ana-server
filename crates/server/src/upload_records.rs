@@ -1,9 +1,10 @@
 use ana_protocol::CreateUploadRequest;
 use axum::http::StatusCode;
+use serde_json::Value;
 use sqlx::{Sqlite, SqliteExecutor, Transaction};
 use uuid::Uuid;
 
-use crate::error::AppError;
+use crate::{audit, auth::AuthContext, error::AppError};
 
 pub(crate) const SUPERSEDED_REASON: &str = "superseded by newer committed resource";
 
@@ -13,6 +14,141 @@ pub(crate) struct BlobCandidate {
     pub(crate) storage_path: String,
     pub(crate) stored_size: i64,
     pub(crate) content_blake3: String,
+}
+
+impl BlobCandidate {
+    pub(crate) fn matches(&self, request: &CreateUploadRequest) -> bool {
+        u64::try_from(self.stored_size).ok() == Some(request.content_size)
+            && self.content_blake3 == request.content_blake3
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct AccountPolicy {
+    pub(crate) storage_path: String,
+    pub(crate) quota_bytes: i64,
+}
+
+impl AccountPolicy {
+    pub(crate) async fn load(
+        transaction: &mut Transaction<'_, Sqlite>,
+        account_id: Uuid,
+    ) -> Result<Self, AppError> {
+        sqlx::query_as("SELECT storage_path, quota_bytes FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_optional(&mut **transaction)
+            .await?
+            .ok_or_else(AppError::unauthorized)
+    }
+}
+
+pub(crate) struct UploadOperation<'a> {
+    pub(crate) id: Uuid,
+    pub(crate) account_id: Uuid,
+    pub(crate) asset_id: Uuid,
+    pub(crate) request: &'a CreateUploadRequest,
+}
+
+pub(crate) enum Publication<'a> {
+    Finalizing { deduplicated: bool },
+    ReusedBlob(&'a AuthContext),
+}
+
+impl UploadOperation<'_> {
+    pub(crate) async fn insert(
+        &self,
+        transaction: &mut Transaction<'_, Sqlite>,
+        device_id: Uuid,
+        manifest: &Value,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            r#"
+            INSERT INTO uploads(
+                id, account_id, device_id, asset_id, source_resource_id, content_blake3, request,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+            "#,
+        )
+        .bind(self.id)
+        .bind(self.account_id)
+        .bind(device_id)
+        .bind(self.asset_id)
+        .bind(&self.request.source_resource_id)
+        .bind(&self.request.content_blake3)
+        .bind(manifest)
+        .execute(&mut **transaction)
+        .await?;
+        Ok(())
+    }
+
+    /// Publish an already verified blob and its receipt in the caller's write transaction.
+    pub(crate) async fn publish(
+        &self,
+        transaction: &mut Transaction<'_, Sqlite>,
+        account_path: &str,
+        blob: &BlobCandidate,
+        publication: Publication<'_>,
+    ) -> Result<Uuid, AppError> {
+        let (phase, deduplicated, actor, action) = match publication {
+            Publication::Finalizing { deduplicated } => (
+                "finalizing",
+                deduplicated,
+                ("system", None),
+                "upload.commit",
+            ),
+            Publication::ReusedBlob(auth) => (
+                "receiving",
+                true,
+                auth.audit_actor(),
+                "resource.deduplicate",
+            ),
+        };
+        let resource_id =
+            upsert_resource(transaction, self.asset_id, blob.id, self.request).await?;
+        let updated = sqlx::query(
+            r#"
+            UPDATE uploads
+            SET state = 'complete', commit_state = 'committed',
+                commit_account_path = ?, commit_expected_size = ?, commit_expected_blake3 = ?,
+                commit_blob_id = ?, commit_resource_id = ?, commit_final_key = ?,
+                commit_deduplicated = ?, commit_error = NULL,
+                completed_at = datetime('now'), updated_at = datetime('now')
+            WHERE id = ? AND commit_state = ?
+            "#,
+        )
+        .bind(account_path)
+        .bind(blob.stored_size)
+        .bind(&blob.content_blake3)
+        .bind(blob.id)
+        .bind(resource_id)
+        .bind(&blob.storage_path)
+        .bind(deduplicated)
+        .bind(self.id)
+        .bind(phase)
+        .execute(&mut **transaction)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(AppError::conflict("upload commit changed concurrently"));
+        }
+        publish_asset_metadata(transaction, self.id, self.asset_id, self.request).await?;
+        audit::record_change(
+            transaction,
+            self.account_id,
+            "asset",
+            self.asset_id,
+            "upsert",
+        )
+        .await?;
+        audit::record_event(
+            transaction,
+            self.account_id,
+            actor,
+            action,
+            (Some("resource"), Some(resource_id)),
+        )
+        .await?;
+        Ok(resource_id)
+    }
 }
 
 pub(crate) async fn load_blob_candidate<'e>(
@@ -101,7 +237,7 @@ pub(crate) fn quota_exceeded() -> AppError {
     )
 }
 
-pub(crate) async fn publish_asset_metadata(
+async fn publish_asset_metadata(
     transaction: &mut Transaction<'_, Sqlite>,
     upload_id: Uuid,
     asset_id: Uuid,
@@ -130,7 +266,7 @@ pub(crate) async fn publish_asset_metadata(
     Ok(())
 }
 
-pub(crate) async fn upsert_resource(
+async fn upsert_resource(
     transaction: &mut Transaction<'_, Sqlite>,
     asset_id: Uuid,
     blob_id: Uuid,

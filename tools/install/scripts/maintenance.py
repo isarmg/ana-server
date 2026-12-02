@@ -11,7 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import package
 import writer_control
 import material_store
-from install import ServiceIdentityError, controlled_chain, coordinator_lock, credential_input, directory, require_root, sealed_setup, service_identity
+from host_tools import ServiceIdentityError, controlled_chain, coordinator_lock, credential_input, directory, require_root, sealed_setup, service_identity
 
 def stopped_writers(manifest):
     return writer_control.require_stopped([writer['name'] for writer in manifest['services']])

@@ -250,6 +250,43 @@ async fn json_body(response: Response<Body>) -> Value {
     serde_json::from_slice(&body).expect("decode JSON response")
 }
 
+struct AdministratorSession {
+    cookie: String,
+    csrf: String,
+}
+
+impl AdministratorSession {
+    fn request(&self, method: Method, uri: impl AsRef<str>, body: Value) -> Request<Body> {
+        json_request(method, uri, body, None, Some((&self.cookie, &self.csrf)))
+    }
+}
+
+async fn sign_in_administrator(app: &Router) -> AdministratorSession {
+    let response = send(
+        app,
+        json_request(
+            Method::POST,
+            "/api/v1/auth/login",
+            json!({"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD}),
+            None,
+            None,
+        ),
+        StatusCode::OK,
+    )
+    .await;
+    let (cookie, _) = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .expect("read administrator cookie")
+        .split_once(';')
+        .expect("administrator cookie includes attributes");
+    let cookie = cookie.to_owned();
+    let csrf = json_body(response).await["csrf_token"]
+        .as_str()
+        .expect("administrator session includes a CSRF token")
+        .to_owned();
+    AdministratorSession { cookie, csrf }
+}
+
 async fn get_json(app: &Router, uri: impl AsRef<str>, bearer: &str) -> Value {
     let response = send(
         app,

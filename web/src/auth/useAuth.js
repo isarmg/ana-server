@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { replaceRoute, routes } from "../app/navigation.js";
 import { ApiError, request, safeRequestId } from "../shared/api.js";
 import { record, string, verified, validateEmpty } from "../shared/responses.js";
 import { validUsername } from "./credentials.js";
@@ -32,12 +33,10 @@ export function useAuth() {
   const [auth, setAuth] = useState(LOADING);
   const [authBusy, setAuthBusy] = useState(false);
   const current = useRef(LOADING);
-  const epoch = useRef(0);
   const operation = useRef(null);
   const logoutCsrf = useRef(null);
 
   const publish = useCallback(value => {
-    epoch.current += 1;
     current.current = value;
     setAuth(value);
   }, []);
@@ -58,9 +57,9 @@ export function useAuth() {
   }, []);
 
   const api = useCallback(async (path, options) => {
-    const from = epoch.current;
-    const session = current.current.session;
-    const isCurrent = () => from === epoch.current && !options?.signal?.aborted;
+    const from = current.current;
+    const session = from.session;
+    const isCurrent = () => from === current.current && !options?.signal?.aborted;
     try {
       return await request(path, options, session?.csrf_token);
     } catch (error) {
@@ -104,9 +103,7 @@ export function useAuth() {
     const session = validateSession(await request(AUTH_PATHS.login, { method: "POST", body, signal }));
     if (!signal.aborted) {
       logoutCsrf.current = null;
-      const landing = new URL(window.location.href);
-      landing.hash = "accounts";
-      window.history.replaceState(null, "", landing);
+      replaceRoute(routes.accounts);
       publish({ phase: "authenticated", session });
     }
   }), [busy, publish]);

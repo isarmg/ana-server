@@ -11,14 +11,10 @@ import stat
 import time
 import uuid
 import package
+from host_tools import atomic, process
 
 CONTROL_NAME='90-ana-server-startup-control.conf'
 _CGROUP_ROOT=Path('/sys/fs/cgroup')
-
-
-def _calls():
-    from install import atomic,process
-    return atomic,process
 
 
 def _directory(path):
@@ -37,7 +33,6 @@ def _identity(info):
 
 
 def _state(service,timeout):
-    _,process=_calls()
     names=['LoadState','UnitFileState','ActiveState','SubState','MainPID','ControlPID','Job','ControlGroup','NeedDaemonReload','DropInPaths','ConditionResult']
     output=process(['/usr/bin/systemctl','show',service,*['--property='+name for name in names]],timeout=timeout)
     if len(output)>64*1024:raise ValueError('writer observation exceeds its bound')
@@ -83,7 +78,6 @@ def _read(record):
 
 
 def _save(record,data):
-    atomic,_=_calls()
     atomic(record,(json.dumps(data,sort_keys=True)+'\n').encode())
 
 
@@ -146,7 +140,6 @@ def require_stopped(services,before=None,timeout=120):
 
 
 def _manager_guard(service,path,permit,present,timeout):
-    _,process=_calls()
     prefix=['/usr/bin/busctl','--system','--json=short','--auto-start=no','--allow-interactive-authorization=no']
     def call(arguments):
         value=package.loads(process(prefix+arguments,timeout=timeout))
@@ -197,7 +190,6 @@ def control_writers(services,record,timeout=120,fresh=False,unit_directory=Path(
     before={service:_state(service,timeout) for service in services}
     data={'version':1,'operation_id':operation,'record_parent':_identity(parent),'permit':str(permit),'phase':'control-intent','services':services,'before':before,'writers':[]}
     _save(record,data)
-    _,process=_calls()
     try:
         for service in services:
             before=data['before'][service]
@@ -249,7 +241,6 @@ def resume_control(record,services,timeout=120):
     # Do not infer authority over any unknown directory/file after mkdir/create
     # but before its seal. Complete sealed controls can safely be reloaded.
     _verify_files(record,data)
-    _,process=_calls()
     process(['/usr/bin/systemctl','daemon-reload'],timeout=timeout)
     data=verify_control(record,timeout,allow_fresh=True)
     for writer in [data['writers'][0],*reversed(data['writers'][1:])]:
@@ -266,7 +257,6 @@ def resume_control(record,services,timeout=120):
 
 def restore_startup(record,timeout=120):
     data=_verify_files(record,_read(record))
-    _,process=_calls()
     if data['phase'] in ('restore-startup-intent','startup-restored'):
         process(['/usr/bin/systemctl','daemon-reload'],timeout=timeout)
     data=verify_control(record,timeout)

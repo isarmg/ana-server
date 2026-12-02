@@ -1,28 +1,16 @@
-import { useCallback, useState } from "react";
 import { ResetBackupPassword } from "./BackupCredentials.jsx";
 import { useDeviceAction } from "./deviceActions.js";
-import { deviceStatus, timestamp, validateUser } from "./models.js";
-import { trimWhitespace, validDisplayName } from "./displayName.js";
+import { deviceStatus, timestamp } from "./models.js";
+import { ProfileForm } from "./ProfileForm.jsx";
+import { useAccount } from "./requests.js";
+import { routes } from "../app/navigation.js";
 import { useApp } from "../app/runtime.jsx";
-import { Dialog, Failure, useMutation, useResource } from "../shared/ui.jsx";
-
-const GIB = 1_073_741_824;
-
-function quotaBytes(value) {
-  const text = value.trim();
-  const gib = Number(text);
-  const bytes = Math.round(gib * GIB);
-  if (!text || !Number.isFinite(gib) || gib < 0 || (gib > 0 && bytes === 0) || !Number.isSafeInteger(bytes)) {
-    return null;
-  }
-  return bytes;
-}
+import { useMutations } from "../shared/requests.js";
+import { Dialog, Failure } from "../shared/ui.jsx";
 
 export function UserDetails({ userId }) {
-  const { t, revision, refresh } = useApp();
-  const path = userId ? `/api/v1/admin/users/${encodeURIComponent(userId)}` : null;
-  const validate = useCallback(response => validateUser(response, userId), [userId]);
-  const { lastData, error, setData } = useResource(path, validate, revision);
+  const { t, refresh } = useApp();
+  const { path, lastData, error, setData } = useAccount(userId);
 
   return (
     <>
@@ -39,14 +27,15 @@ export function UserDetails({ userId }) {
 
 function DetailsContent({ user, path, setData, hidden }) {
   const { t, locale } = useApp();
-  const profile = useMutation();
-  const credentials = useMutation();
-  const devices = useDeviceAction();
-  const busy = profile.busy || devices.busy || credentials.busy;
+  const mutations = useMutations();
+  const { busy } = mutations;
+  const profile = mutations.action("profile");
+  const credentials = mutations.action("credentials");
+  const devices = useDeviceAction(mutations.action("device"));
 
   return (
     <div className="xcss-content-stack" hidden={hidden}>
-      <ResetBackupPassword user={user} mutation={credentials} blocked={profile.busy || devices.busy} />
+      <ResetBackupPassword user={user} mutation={credentials} blocked={busy} />
       <section className="xcss-content-panel" aria-label={t("备份账号信息", "Backup account information")}>
         <h2>{user.display_name}</h2>
         <dl className="media-detail-list">
@@ -68,7 +57,7 @@ function DetailsContent({ user, path, setData, hidden }) {
             <div className="xcss-actions">
               <a
                 className="xcss-button"
-                href={`#logs/${encodeURIComponent(user.id)}/${encodeURIComponent(device.id)}`}
+                href={`#${routes.logs(user.id, device.id)}`}
                 aria-label={`${t("设备日志", "Device logs")}: ${device.name}`}
               >
                 {t("设备日志", "Device logs")}
@@ -92,134 +81,6 @@ function DetailsContent({ user, path, setData, hidden }) {
         />
       )}
     </div>
-  );
-}
-
-function ProfileForm({ user, path, setData, mutation, busy }) {
-  const { t, api, notify, refresh } = useApp();
-  const [draft, setDraft] = useState({});
-  const [quotaDisplay, setQuotaDisplay] = useState(null);
-  const basis = {
-    username: user.username,
-    display_name: user.display_name,
-    storage_path: user.storage_path,
-    quota_bytes: user.quota_bytes,
-  };
-  const currentText = {
-    display_name: basis.display_name,
-    storage_path: basis.storage_path,
-    quota_bytes: quotaDisplay?.bytes === basis.quota_bytes
-      ? quotaDisplay.text : String(basis.quota_bytes / GIB),
-  };
-  const labels = {
-    display_name: t("账号名称", "Account name"),
-    storage_path: t("存储路径", "Storage path"),
-    quota_bytes: t("配额（GiB，0 表示不限）", "Quota (GiB; 0 means unlimited)"),
-  };
-  const name = draft.display_name?.value ?? currentText.display_name;
-  const storage = draft.storage_path?.value ?? currentText.storage_path;
-  const quota = draft.quota_bytes?.value ?? currentText.quota_bytes;
-  const bytes = draft.quota_bytes ? quotaBytes(quota) : basis.quota_bytes;
-  const conflicts = Object.entries(draft)
-    .filter(([key, edit]) => basis[key] !== edit.basis &&
-      basis[key] !== (key === "quota_bytes" ? quotaBytes(edit.value) : trimWhitespace(edit.value)))
-    .map(([key]) => key);
-  const valid = validDisplayName(name) && bytes !== null;
-
-  function edit(field, value) {
-    mutation.clearError();
-    setDraft(previous => {
-      const next = { ...previous };
-      if (value === currentText[field]) delete next[field];
-      else next[field] = { value, basis: previous[field]?.basis ?? basis[field] };
-      return next;
-    });
-  }
-
-  function useCurrentValues() {
-    mutation.clearError();
-    setDraft(previous => Object.fromEntries(
-      Object.entries(previous).filter(([key]) => !conflicts.includes(key)),
-    ));
-  }
-
-  function submit(event) {
-    event.preventDefault();
-    if (busy || !valid || conflicts.length) return;
-
-    const body = { username: basis.username, display_name: name, storage_path: storage, quota_bytes: bytes, basis };
-    mutation.run(
-      async signal => {
-        try {
-          return validateUser(await api(path, { method: "PUT", body, signal }), user.id);
-        } catch (error) {
-          if (error.code === "admin.profile_changed") refresh();
-          throw error;
-        }
-      },
-      reply => {
-        setQuotaDisplay(reply.quota_bytes === bytes ? { text: quota, bytes } : null);
-        setDraft({});
-        setData(reply);
-        notify(t("账号设置已保存", "Account settings saved"));
-      },
-    );
-  }
-
-  return (
-    <section className="xcss-content-panel" aria-label={t("账号设置", "Account settings")}>
-      <h2>{t("账号设置", "Account settings")}</h2>
-      <form
-        aria-label={t("编辑备份账号 ", "Edit backup account ") + user.display_name}
-        aria-busy={busy}
-        onSubmit={submit}
-      >
-        {conflicts.length ? (
-          <div className="xcss-error" role="alert">
-            <p>{t("以下字段已在服务器上更改，请先采用服务器当前值，再重新编辑。", "These fields changed on the server. Use the current values before editing them again.")}</p>
-            <p>{conflicts.map(key => labels[key]).join(t("、", ", "))}</p>
-            <button className="xcss-button" type="button" disabled={busy} onClick={useCurrentValues}>
-              {t("使用服务器当前值", "Use current values")}
-            </button>
-          </div>
-        ) : (
-          <Failure error={mutation.error} message={mutation.error?.code === "admin.profile_changed"
-            ? t("账号设置已在服务器上更改。请核对刷新后的设置，再重新保存。", "Account settings changed on the server. Review the refreshed values before saving again.")
-            : mutation.error?.code === "admin.storage_in_use"
-              ? t("此账号已有备份数据或尚未完成的上传，不能更改存储路径。恢复原路径后可保存其他设置。",
-                "This account has backup data or an unfinished upload. Restore the original storage path to save other settings.")
-              : t("未能保存备份账号，请检查名称、路径和配额后重试。",
-                "Unable to save the backup account. Check the name, path, and quota, then retry.")} />
-        )}
-        <label className="xcss-form-field">
-          <span>{labels.display_name}</span>
-          <input className="xcss-input" name="display_name" value={name} required readOnly={busy} onChange={event => edit("display_name", event.target.value)} />
-        </label>
-        <label className="xcss-form-field">
-          <span>{labels.storage_path}</span>
-          <input className="xcss-input" name="storage_path" value={storage} required readOnly={busy} onChange={event => edit("storage_path", event.target.value)} />
-        </label>
-        <label className="xcss-form-field">
-          <span>{labels.quota_bytes}</span>
-          <input
-            className="xcss-input"
-            name="quota_gib"
-            type="number"
-            min="0"
-            step="any"
-            value={quota}
-            required
-            readOnly={busy}
-            onChange={event => edit("quota_bytes", event.target.value)}
-          />
-        </label>
-        <div className="xcss-actions">
-          <button className="xcss-button" type="submit" disabled={busy || !valid || conflicts.length > 0}>
-            {mutation.busy ? t("正在保存…", "Saving…") : t("保存设置", "Save settings")}
-          </button>
-        </div>
-      </form>
-    </section>
   );
 }
 

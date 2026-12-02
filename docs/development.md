@@ -1,9 +1,20 @@
-# 开发与发行验证
+# 构建、测试与发行
 
-构建目标为 Linux x86_64 GNU。Rust 和 Node.js 版本分别固定在 `rust-toolchain.toml` 和 `.node-version`。服务端和离线安装器直接编译各自维护的模块。
+目标为 Linux x86_64 GNU。工具版本固定在 `rust-toolchain.toml` 与 `.node-version`。
 
-在仓库根目录执行 `npm ci --prefix web --ignore-scripts --no-audit` 和 `npm run build --prefix web`，然后执行 `cargo fmt --all -- --check`、`cargo test --workspace --locked` 和 `cargo clippy --workspace --all-targets --locked -- -D warnings`。根工作区、安装工具及 Web 各自提交锁文件，构建从 crates.io 和 npm 下载所需版本。开发监听与浏览器验收命令见 [管理后台维护说明](admin-web.md)。
+~~~sh
+npm ci --prefix web --ignore-scripts --no-audit
+npm run build --prefix web
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo test --manifest-path tools/install/Cargo.toml --locked
+~~~
 
-`crates/server/src/config_definition.rs`、`installation_definition.rs`、当前 DDL 及构建入口生成与源码身份绑定的配置、凭据、资源和数据契约。仓库内的独立 setup 辅助程序实施初始化、校验及维护；产品源码中不保留运行入口不可达的安装实现。
+`crates/server` 管理配置、认证、存储和持久状态，`crates/protocol` 定义与移动端同步的线上类型。`web` 提供管理界面，`tools/install` 提供离线安装与维护。`schema` 和产品定义生成带源码标识的数据库、配置和安装材料。版本、依赖和持久身份分别由 Cargo、锁文件、schema 定义管理。
 
-GitHub 的标签构建使用同一提交中的 `tools/install` 生成一份归档，由 systemd 安装验收后按 SHA-256 发布这份归档。本地打包入口为 `scripts/package-server-release.py`。构建核对干净工作树、带注释标签、Cargo 版本和 Web 清单。SBOM 记录实际依赖图、最终文件、独立程序及第三方资源，打包器校验包内清单和载荷。
+业务入口和测试分别位于 `crates/server/src` 与 `crates/server/src/database_tests`。本地平台和安装器支撑的来源与许可随代码维护。 [服务端导入记录](../crates/server/src/platform/ORIGIN.md) · [安装器导入记录](../tools/install/ORIGIN.md)
+
+改动管理后台时运行 [浏览器验收](admin-web.md#开发与验收)。改动安装、配置或数据布局时验证实际目标环境中的服务账号、TLS、就绪和 systemd 生命周期。
+
+本地正式打包入口为 `scripts/package-server-release.py`。发布从干净提交的带注释标签构建，使用同一源码快照与各自的 Cargo/npm 锁。经过安装验收与摘要校验的归档随 `SHA256SUMS` 发布。归档包括服务程序、内嵌管理后台、许可证和依赖清单。

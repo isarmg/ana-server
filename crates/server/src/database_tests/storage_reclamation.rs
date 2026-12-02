@@ -24,13 +24,7 @@ async fn trashed_unfinished_upload_asset_can_be_deleted() {
         .execute(&pool)
         .await
         .unwrap();
-    let auth = AuthContext {
-        account_id,
-        device_id,
-        actor_kind: "device".into(),
-        actor_id: device_id,
-        credential_hash: vec![],
-    };
+    let auth = AuthContext::test_device(account_id, device_id);
     let response = library::assets::delete_asset_permanently(
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth),
@@ -100,13 +94,7 @@ async fn deleting_completed_asset_reclaims_orphan_upload_parts() {
         .execute(&pool)
         .await
         .unwrap();
-    let auth = AuthContext {
-        account_id,
-        device_id,
-        actor_kind: "device".into(),
-        actor_id: device_id,
-        credential_hash: vec![],
-    };
+    let auth = AuthContext::test_device(account_id, device_id);
     library::assets::delete_asset_permanently(
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth),
@@ -192,13 +180,7 @@ async fn asset_deletion_preserves_a_published_upload_until_recovery_finishes() {
         .execute(&pool)
         .await
         .unwrap();
-    let auth = AuthContext {
-        account_id,
-        device_id,
-        actor_kind: "device".into(),
-        actor_id: device_id,
-        credential_hash: vec![],
-    };
+    let auth = AuthContext::test_device(account_id, device_id);
     let blocked = library::assets::delete_asset_permanently(
         axum::extract::State(state.clone()),
         axum::extract::Extension(auth.clone()),

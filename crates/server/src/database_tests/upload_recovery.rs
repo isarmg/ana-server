@@ -76,105 +76,103 @@ async fn corrupt_deduplicated_blob_does_not_create_or_rewrite_asset_metadata() {
     close_test_state(state, pool).await;
 }
 
-#[tokio::test]
-async fn upload_commit_recovers_every_durable_crash_boundary_after_restart() {
-    let workspace = TestWorkspace::new();
-    let (mut state, mut pool) = test_state(&workspace.database(), &workspace.data()).await;
-    let (account_id, device_id) = seed_account(&pool, "blobs/recovery", "recovery").await;
+#[derive(sqlx::FromRow)]
+struct UploadAtBoundary {
+    commit_state: String,
+    staged_key: Option<String>,
+    final_key: String,
+    blobs: i64,
+    visible_resources: i64,
+    linked_resources: i64,
+    received_parts: i64,
+}
 
-    for (index, failpoint) in [
-        CommitFailpoint::CommitStarted,
-        CommitFailpoint::StageFsync,
-        CommitFailpoint::Finalizing,
-        CommitFailpoint::Published,
-        CommitFailpoint::MetadataCommitted,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let content = format!("restart-safe-upload-{index}-{}", "x".repeat(128 * 1024));
-        let upload_id = seed_received_upload(
-            &state,
-            account_id,
-            device_id,
-            content.as_bytes(),
-            &format!("restart-{index}"),
-        )
-        .await;
-        let part_file = workspace
-            .data()
-            .join(format!("uploads/{upload_id}/00000000.part"));
-        let error =
-            upload_commit::complete_with_failpoint(&state, upload_id, account_id, failpoint)
-                .await
-                .expect_err("failpoint simulates process death");
-        assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(part_file.is_file());
-        let resources_before: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM resources r JOIN uploads u ON u.asset_id = r.asset_id WHERE u.id = ?",
-        )
-        .bind(upload_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count pre-recovery resources");
-        let blobs_before: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM blobs b JOIN uploads u ON u.account_id = b.account_id AND u.commit_blob_id = b.id WHERE u.id = ?",
-        )
-        .bind(upload_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count pre-recovery blobs");
-        let expected_metadata = i64::from(failpoint == CommitFailpoint::MetadataCommitted);
-        assert_eq!(
-            resources_before, expected_metadata,
-            "resource must appear exactly with the proven metadata transaction"
-        );
-        assert_eq!(
-            blobs_before, expected_metadata,
-            "quota-bearing blob must appear exactly with the proven metadata transaction"
-        );
-        close_test_state(state, pool).await;
-        (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
-        let commit_state: String =
-            sqlx::query_scalar("SELECT commit_state FROM uploads WHERE id = ?")
-                .bind(upload_id)
-                .fetch_one(&pool)
-                .await
-                .expect("read recovered commit state");
-        assert_eq!(commit_state, "committed");
-        let counts: (i64, i64) = sqlx::query_as(
+impl UploadAtBoundary {
+    async fn load(pool: &SqlitePool, upload_id: Uuid) -> Self {
+        sqlx::query_as(
             r#"
-            SELECT
-                (SELECT COUNT(*) FROM blobs b JOIN uploads u ON u.commit_blob_id = b.id WHERE u.id = ?1),
-                (SELECT COUNT(*) FROM resources r JOIN uploads u ON u.commit_resource_id = r.id WHERE u.id = ?1)
+            SELECT u.commit_state, u.commit_staged_key AS staged_key, u.commit_final_key AS final_key,
+                (SELECT COUNT(*) FROM blobs b WHERE b.account_id = u.account_id AND b.id = u.commit_blob_id) AS blobs,
+                (SELECT COUNT(*) FROM resources r WHERE r.asset_id = u.asset_id) AS visible_resources,
+                (SELECT COUNT(*) FROM resources r WHERE r.id = u.commit_resource_id) AS linked_resources,
+                (SELECT COUNT(*) FROM upload_parts p WHERE p.upload_id = u.id AND p.received_at IS NOT NULL) AS received_parts
+            FROM uploads u WHERE u.id = ?
             "#,
         )
         .bind(upload_id)
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
-        .expect("count recovered metadata");
-        assert_eq!(counts, (1, 1));
-        let (staged_key, final_key): (Option<String>, String) =
-            sqlx::query_as("SELECT commit_staged_key, commit_final_key FROM uploads WHERE id = ?")
-                .bind(upload_id)
-                .fetch_one(&pool)
-                .await
-                .expect("read recovered object keys");
-        if let Some(staged_key) = staged_key {
-            assert!(!workspace.data().join(staged_key).exists());
-        }
-        assert!(workspace.data().join(final_key).is_file());
-        assert!(!part_file.exists(), "restart reclaims committed bytes");
-        let receipt_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM upload_parts WHERE upload_id = ? AND received_at IS NOT NULL",
-        )
-        .bind(upload_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(receipt_count, 1, "restart keeps the part receipt");
+        .expect("read upload receipt and referenced rows")
     }
-    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
+async fn upload_commit_recovers_every_durable_crash_boundary_after_restart() {
+    use CommitFailpoint::{CommitStarted, Finalizing, MetadataCommitted, Published, StageFsync};
+
+    for (boundary, phase, stage_exists, final_exists) in [
+        (CommitStarted, "commit_started", false, false),
+        (StageFsync, "commit_started", true, false),
+        (Finalizing, "finalizing", true, false),
+        (Published, "finalizing", true, true),
+        (MetadataCommitted, "committed", true, true),
+    ] {
+        let workspace = TestWorkspace::new();
+        let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+        let (account_id, device_id) = seed_account(&pool, "blobs/recovery", "recovery").await;
+        let content = vec![91_u8; 128 * 1024 + 17];
+        let upload_id =
+            seed_received_upload(&state, account_id, device_id, &content, "restart").await;
+        let part_file = workspace
+            .data()
+            .join(format!("uploads/{upload_id}/00000000.part"));
+        let error = upload_commit::complete_with_failpoint(&state, upload_id, account_id, boundary)
+            .await
+            .expect_err("failpoint simulates process death");
+        assert_eq!(
+            error.status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{boundary:?}"
+        );
+        assert!(part_file.is_file(), "{boundary:?}");
+        let before = UploadAtBoundary::load(&pool, upload_id).await;
+        assert_eq!(before.commit_state, phase, "{boundary:?}");
+        let stage = workspace
+            .data()
+            .join(before.staged_key.expect("receipt allocates a stage"));
+        let final_object = workspace.data().join(before.final_key);
+        assert_eq!(stage.is_file(), stage_exists, "{boundary:?}");
+        assert_eq!(final_object.is_file(), final_exists, "{boundary:?}");
+        let expected_metadata = i64::from(boundary == MetadataCommitted);
+        assert_eq!(before.visible_resources, expected_metadata, "{boundary:?}");
+        assert_eq!(before.blobs, expected_metadata, "{boundary:?}");
+
+        close_test_state(state, pool).await;
+        let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+        let recovered = UploadAtBoundary::load(&pool, upload_id).await;
+        assert_eq!(recovered.commit_state, "committed", "{boundary:?}");
+        assert_eq!(
+            (recovered.blobs, recovered.linked_resources),
+            (1, 1),
+            "{boundary:?}"
+        );
+        assert_eq!(recovered.staged_key, None, "{boundary:?}");
+        assert!(!stage.exists(), "{boundary:?}");
+        assert_eq!(
+            std::fs::read(final_object).unwrap(),
+            content,
+            "{boundary:?}"
+        );
+        assert!(
+            !part_file.exists(),
+            "restart reclaims committed bytes at {boundary:?}"
+        );
+        assert_eq!(
+            recovered.received_parts, 1,
+            "restart keeps receipt at {boundary:?}"
+        );
+        close_test_state(state, pool).await;
+    }
 }
 
 #[tokio::test]
@@ -229,86 +227,88 @@ async fn committed_upload_replay_succeeds_while_stage_cleanup_is_blocked() {
 }
 
 #[tokio::test]
-async fn upload_commit_serializes_retries_and_deduplicates_concurrent_uploads() {
+async fn completion_rejects_a_simultaneous_retry_then_replays_the_receipt() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let (account_id, device_id) = seed_account(&pool, "blobs/concurrent", "concurrent").await;
-    let content = vec![91_u8; 256 * 1024 + 17];
     let upload_id =
-        seed_received_upload(&state, account_id, device_id, &content, "same-upload").await;
-    let first_state = state.clone();
-    let second_state = state.clone();
-    let (first, second) = tokio::join!(
-        upload_commit::complete(&first_state, upload_id, account_id),
-        upload_commit::complete(&second_state, upload_id, account_id),
-    );
-    let first = match first {
-        Ok(value) => value,
-        Err(error) => {
-            assert_eq!(error.status, StatusCode::TOO_MANY_REQUESTS);
-            upload_commit::complete(&state, upload_id, account_id)
-                .await
-                .unwrap()
+        seed_received_upload(&state, account_id, device_id, b"retry me", "same-upload").await;
+    let guard = state.storage.lock_upload_commit(upload_id).await.unwrap();
+    let worker_state = state.clone();
+    let first =
+        tokio::spawn(
+            async move { upload_commit::complete(&worker_state, upload_id, account_id).await },
+        );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while state.completion_admission.try_acquire(device_id).is_ok() {
+            tokio::task::yield_now().await;
         }
-    };
-    let second = match second {
-        Ok(value) => value,
-        Err(error) => {
-            assert_eq!(error.status, StatusCode::TOO_MANY_REQUESTS);
-            upload_commit::complete(&state, upload_id, account_id)
-                .await
-                .unwrap()
-        }
-    };
-    assert_eq!(first.resource_id, second.resource_id);
+    })
+    .await
+    .expect("first request holds the completion permit while waiting for its commit lock");
+    let concurrent = upload_commit::complete(&state, upload_id, account_id)
+        .await
+        .expect_err("same device already has active completion work");
+    assert_eq!(concurrent.status, StatusCode::TOO_MANY_REQUESTS);
+    drop(guard);
+    let outcome = first.await.unwrap().unwrap();
+    let retry = upload_commit::complete(&state, upload_id, account_id)
+        .await
+        .unwrap();
+    assert_eq!(outcome, retry);
+    close_test_state(state, pool).await;
+}
 
-    let upload_two =
-        seed_received_upload(&state, account_id, device_id, &content, "same-content-two").await;
-    let upload_three = seed_received_upload(
-        &state,
-        account_id,
-        device_id,
-        &content,
-        "same-content-three",
+#[tokio::test]
+async fn different_devices_can_publish_equal_staged_uploads_concurrently() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account_id, first_device) = seed_account(&pool, "blobs/dedup-race", "dedup-race").await;
+    let second_device = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO devices(id, account_id, name, platform, created_at) VALUES(?, ?, 'Second device', 'test', datetime('now'))",
     )
-    .await;
-    let state_two = state.clone();
-    let state_three = state.clone();
-    let (two, three) = tokio::join!(
-        upload_commit::complete(&state_two, upload_two, account_id),
-        upload_commit::complete(&state_three, upload_three, account_id),
+    .bind(second_device)
+    .bind(account_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let content = vec![91_u8; 256 * 1024 + 17];
+    let mut uploads = Vec::new();
+    for (device, source) in [(first_device, "first"), (second_device, "second")] {
+        let id = seed_received_upload(&state, account_id, device, &content, source).await;
+        upload_commit::complete_with_failpoint(&state, id, account_id, CommitFailpoint::StageFsync)
+            .await
+            .expect_err("leave each upload with a durable stage before publishing either");
+        let staged = UploadAtBoundary::load(&pool, id).await;
+        assert_eq!(staged.commit_state, "commit_started");
+        assert!(workspace.data().join(staged.staged_key.unwrap()).is_file());
+        assert!(!workspace.data().join(staged.final_key).exists());
+        uploads.push(id);
+    }
+    let (one, two) = tokio::join!(
+        upload_commit::complete(&state, uploads[0], account_id),
+        upload_commit::complete(&state, uploads[1], account_id),
     );
-    if let Err(error) = two {
-        assert_eq!(error.status, StatusCode::TOO_MANY_REQUESTS);
-        upload_commit::complete(&state, upload_two, account_id)
-            .await
-            .unwrap();
-    }
-    if let Err(error) = three {
-        assert_eq!(error.status, StatusCode::TOO_MANY_REQUESTS);
-        upload_commit::complete(&state, upload_three, account_id)
-            .await
-            .unwrap();
-    }
-    let blob_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM blobs WHERE account_id = ? AND content_blake3 = ?",
+    let (one, two) = (one.unwrap(), two.unwrap());
+    assert_ne!(one.resource_id, two.resource_id);
+    assert_ne!(one.deduplicated, two.deduplicated);
+    let later = seed_received_upload(&state, account_id, first_device, &content, "third").await;
+    let existing = upload_commit::complete(&state, later, account_id)
+        .await
+        .unwrap();
+    assert!(existing.deduplicated);
+    assert_ne!(existing.resource_id, one.resource_id);
+    assert_ne!(existing.resource_id, two.resource_id);
+    let (blobs, resources): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM blobs WHERE account_id = ?1), \
+                (SELECT COUNT(*) FROM resources r JOIN assets a ON a.id = r.asset_id WHERE a.account_id = ?1)",
     )
     .bind(account_id)
-    .bind(blake3::hash(&content).to_hex().to_string())
     .fetch_one(&pool)
     .await
-    .expect("count deduplicated blobs");
-    let resource_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM resources WHERE asset_id IN (SELECT asset_id FROM uploads WHERE id IN (?1, ?2, ?3))",
-    )
-    .bind(upload_id)
-    .bind(upload_two)
-    .bind(upload_three)
-    .fetch_one(&pool)
-    .await
-    .expect("count independently committed resources");
-    assert_eq!(blob_count, 1);
-    assert_eq!(resource_count, 3);
+    .unwrap();
+    assert_eq!((blobs, resources), (1, 3));
     close_test_state(state, pool).await;
 }
 

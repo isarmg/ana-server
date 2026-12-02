@@ -8,6 +8,7 @@ import stat
 import time
 import uuid
 import package
+from host_tools import atomic
 
 KINDS = {'download': 'downloads', 'maintenance': 'operations', 'installation': 'install'}
 MAX_OBJECTS = package.MAX_FILES + 256
@@ -47,7 +48,6 @@ def control_directory(path):
 
 
 def save(path, record):
-    from install import atomic
     encoded = (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode()
     if len(encoded) > 16 * 1024 * 1024:
         raise ValueError('material authority exceeds its bound')

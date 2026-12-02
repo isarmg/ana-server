@@ -19,7 +19,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import package
 import material_store
 from unit_validation import loaded_paths, match_bytes
-from install import ServiceIdentityError, atomic, controlled_chain, coordinator_lock, directory, process, require_root, sealed_setup, service_identity
+from host_tools import ServiceIdentityError, atomic, controlled_chain, coordinator_lock, directory, process, require_root, sealed_setup, service_identity
 
 class SecureRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, response, code, message, headers, url):

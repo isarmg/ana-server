@@ -1,12 +1,15 @@
+import { navigate, routes } from "../app/navigation.js";
 import { useApp } from "../app/runtime.jsx";
-import { Failure, useMutation } from "../shared/ui.jsx";
+import { useMutations } from "../shared/requests.js";
 import { validateEmpty } from "../shared/responses.js";
+import { Failure } from "../shared/ui.jsx";
 import { displayNamePattern } from "./displayName.js";
 import { validateUser } from "./models.js";
+import { accountPath, accountsPath } from "./requests.js";
 import { passwordPattern, usernamePattern } from "../auth/credentials.js";
 
 export function CreateBackupAccount() {
-  const mutation = useMutation();
+  const mutation = useMutations().action("create");
   return <CredentialsForm mutation={mutation} />;
 }
 
@@ -15,7 +18,7 @@ export function ResetBackupPassword({ user, mutation, blocked }) {
 }
 
 function CredentialsForm({ user, mutation, blocked = false }) {
-  const { t, api, refresh, navigate, notify } = useApp();
+  const { t, api, refresh, notify } = useApp();
   const creating = !user;
   const busy = blocked || mutation.busy;
 
@@ -25,29 +28,20 @@ function CredentialsForm({ user, mutation, blocked = false }) {
 
     const form = event.currentTarget;
     const fields = new FormData(form);
-    const username = fields.get("username");
-    const password = fields.get("password");
-    if (creating) {
-      const body = { username, password, display_name: fields.get("display_name") };
-      mutation.run(
-        async signal => validateUser(await api("/api/v1/admin/users", { method: "POST", body, signal })),
-        created => {
-          navigate(`details/${encodeURIComponent(created.id)}`);
-          refresh();
-          notify(t("账号已创建", "Account created"));
-        },
-      );
-    } else {
-      const path = `/api/v1/admin/users/${encodeURIComponent(user.id)}/password`;
-      mutation.run(
-        async signal => validateEmpty(await api(path, { method: "PUT", body: { username, password }, signal })),
-        () => {
-          form.reset();
-          refresh();
-          notify(t("密码已保存", "Password saved"));
-        },
-      );
-    }
+    const body = { username: fields.get("username"), password: fields.get("password") };
+    if (creating) body.display_name = fields.get("display_name");
+    const path = creating ? accountsPath : `${accountPath(user.id)}/password`;
+    const method = creating ? "POST" : "PUT";
+    const validate = creating ? validateUser : validateEmpty;
+    mutation.run(
+      async signal => validate(await api(path, { method, body, signal })),
+      created => {
+        if (creating) navigate(routes.details(created.id));
+        else form.reset();
+        refresh();
+        notify(creating ? t("账号已创建", "Account created") : t("密码已保存", "Password saved"));
+      },
+    );
   }
 
   return (

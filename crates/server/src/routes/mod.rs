@@ -12,7 +12,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::StatusCode,
     middleware,
-    routing::{get, post, put},
+    routing::{delete, get, post},
 };
 use sqlx::SqlitePool;
 
@@ -54,37 +54,9 @@ pub fn router(
             "/api-keys",
             get(api_access::list_api_keys).post(api_access::create_api_key),
         )
-        .route(
-            "/api-keys/{id}",
-            axum::routing::delete(api_access::revoke_api_key),
-        )
+        .route("/api-keys/{id}", delete(api_access::revoke_api_key))
         .route("/audit-events", get(api_access::audit_events))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
-
-    let admin_protected = Router::new()
-        .route("/api/v1/admin/overview", get(admin::overview))
-        .route("/api/v1/admin/logs", get(admin::logs))
-        .route("/api/v1/admin/users", post(admin::create_user))
-        .route(
-            "/api/v1/admin/users/{id}",
-            get(admin::get_user).put(admin::update_user),
-        )
-        .route(
-            "/api/v1/admin/users/{id}/password",
-            put(admin::set_user_password),
-        )
-        .route(
-            "/api/v1/admin/instances/{id}/revoke",
-            post(admin::revoke_instance),
-        )
-        .route(
-            "/api/v1/admin/instances/{id}",
-            axum::routing::delete(admin::remove_instance),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            admin::require_admin,
-        ));
 
     let mobile_api = Router::new()
         .route(
@@ -97,11 +69,8 @@ pub fn router(
 
     let sensitive = Router::new()
         .route("/metrics", get(metrics::prometheus))
-        .route("/admin", get(admin::web_page))
-        .route("/admin/", get(admin::web_page))
-        .route("/admin/assets/{*path}", get(admin::web_page))
         .nest(API_BASE_PATH, mobile_api)
-        .merge(admin_protected);
+        .merge(admin::router(&state));
 
     let platform = crate::platform::server_runtime::platform_router(
         runtime,

@@ -17,36 +17,29 @@ async fn profile_update_rejects_stale_basis_and_accepts_the_current_profile() {
     let storage_path = workspace.data().join("blobs/profile");
     assert!(!storage_path.exists());
     let app = test_router(state.clone()).await;
-    let login = send(
-        &app,
-        json_request(
-            Method::POST,
-            "/api/v1/auth/login",
-            json!({"username":ADMIN_USERNAME,"password":ADMIN_PASSWORD}),
-            None,
-            None,
-        ),
-        StatusCode::OK,
-    )
-    .await;
-    let cookie = login.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let session = json_body(login).await;
-    let csrf = session["csrf_token"].as_str().unwrap();
+    let administrator = sign_in_administrator(&app).await;
     let path = format!("/api/v1/admin/users/{account}");
-    let request =
-        |method, value| json_request(method, path.clone(), value, None, Some((&cookie, csrf)));
+    let request = |method, value| administrator.request(method, &path, value);
     let original =
         json_body(send(&app, request(Method::GET, json!({})), StatusCode::OK).await).await;
+    let mut malformed = profile_basis(&original);
+    malformed["basis"] = profile_basis(&original);
+    malformed["basis"]["unknown"] = json!(true);
+    let rejected = send(
+        &app,
+        request(Method::PUT, malformed),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(
+        json_body(rejected).await["details"]["reason"],
+        "UNKNOWN_FIELD"
+    );
     let mut remote_update = profile_basis(&original);
-    remote_update["display_name"] = json!("Edited elsewhere");
+    remote_update["display_name"] = json!("  Edited elsewhere  ");
     let current =
         json_body(send(&app, request(Method::PUT, remote_update), StatusCode::OK).await).await;
+    assert_eq!(current["display_name"], "Edited elsewhere");
 
     let mut stale_update = profile_basis(&original);
     stale_update["basis"] = profile_basis(&original);
@@ -76,7 +69,7 @@ async fn profile_update_rejects_stale_basis_and_accepts_the_current_profile() {
 
     let mut move_storage = profile_basis(&updated);
     move_storage["basis"] = profile_basis(&updated);
-    move_storage["storage_path"] = json!("blobs/profile-next");
+    move_storage["storage_path"] = json!("  blobs/profile-next  ");
     let moved =
         json_body(send(&app, request(Method::PUT, move_storage), StatusCode::OK).await).await;
     assert_eq!(moved["storage_path"], "blobs/profile-next");

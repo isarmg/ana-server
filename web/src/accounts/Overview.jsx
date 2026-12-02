@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { bytes, timestamp, validateOverview } from "./models.js";
+import { routes } from "../app/navigation.js";
 import { useApp } from "../app/runtime.jsx";
-import { Failure, Pagination, useResource } from "../shared/ui.jsx";
+import { useResource } from "../shared/requests.js";
+import { Failure, Pagination } from "../shared/ui.jsx";
 
 function Statistics({ overview, t }) {
   const quota = bytes(overview.quota_bytes) + (overview.unlimited_users > 0 ? t(" + 不限", " + Unlimited") : "");
@@ -40,7 +42,7 @@ export function Overview() {
   const [pageSelection, setPageSelection] = useState(null);
   const cursor = pageSelection && pageSelection.revision === revision ? pageSelection.cursor : null;
   const path = cursor === null ? "/api/v1/admin/overview" : `/api/v1/admin/overview?cursor=${encodeURIComponent(cursor)}`;
-  const { data, error } = useResource(path, validateOverview, revision);
+  const { data, error } = useResource(path, validateOverview);
   const columns = [
     t("账号", "Account"),
     t("在线设备 / 总数", "Online devices / total"),
@@ -69,7 +71,7 @@ export function Overview() {
                     return (
                       <tr key={user.id}>
                         <th scope="row">
-                          <a className="ana-account-link" href={`#details/${encodeURIComponent(user.id)}`}>{user.display_name}</a>
+                          <a className="ana-account-link" href={`#${routes.details(user.id)}`}>{user.display_name}</a>
                         </th>
                         <td>{user.online_device_count} / {user.device_count}</td>
                         <td>{timestamp(user.last_seen_at, locale, t)}</td>

@@ -52,31 +52,7 @@ pub async fn create_api_key(
     // device. Check the same credential again while holding SQLite's writer
     // lock so a stale in-flight request cannot mint a key that revives later.
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let still_authorized: bool = sqlx::query_scalar(
-        r#"
-        SELECT EXISTS(
-            SELECT 1 FROM devices d
-            WHERE d.id = ?1 AND d.account_id = ?2 AND d.status = 'active'
-              AND ((?3 = 'device' AND d.id = ?4 AND d.token_hash = ?5)
-                   OR (?3 = 'api_key' AND EXISTS (
-                       SELECT 1 FROM api_keys k
-                       WHERE k.id = ?4 AND k.device_id = d.id
-                         AND k.account_id = d.account_id
-                         AND k.token_hash = ?5 AND k.revoked_at IS NULL
-                   )))
-        )
-        "#,
-    )
-    .bind(auth.device_id)
-    .bind(auth.account_id)
-    .bind(&auth.actor_kind)
-    .bind(auth.actor_id)
-    .bind(&auth.credential_hash)
-    .fetch_one(&mut *transaction)
-    .await?;
-    if !still_authorized {
-        return Err(AppError::unauthorized());
-    }
+    auth.require_current(&mut transaction).await?;
     let row = sqlx::query(
         r#"
         INSERT INTO api_keys(id, account_id, device_id, name, prefix, token_hash, created_at)

@@ -5,13 +5,33 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinError,
+};
 use uuid::Uuid;
 pub(crate) const LOGIN_BODY_LIMIT_BYTES: usize = 4 * 1024;
 const ACCOUNT_BURST: u32 = 8;
 const ACCOUNT_REFILL_INTERVAL: Duration = Duration::from_secs(15);
 const ACCOUNT_ENTRY_CAPACITY: usize = 4096;
 const RATE_ENTRY_TTL: Duration = Duration::from_secs(15 * 60);
+const PASSWORD_WORK_LIMIT: usize = 4;
+
+pub(crate) struct PasswordWork(OwnedSemaphorePermit);
+
+impl PasswordWork {
+    pub(crate) async fn run<T: Send + 'static>(
+        self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, JoinError> {
+        tokio::task::spawn_blocking(move || {
+            let _permit = self.0;
+            work()
+        })
+        .await
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct LoginAdmission {
     password_rates: Arc<Mutex<BoundedBuckets<Option<Uuid>>>>,
@@ -30,7 +50,7 @@ impl LoginAdmission {
     fn new(policy: BucketPolicy, capacity: usize, ttl: Duration) -> Self {
         Self {
             password_rates: Arc::new(Mutex::new(BoundedBuckets::new(policy, capacity, ttl))),
-            password_work: Arc::new(Semaphore::new(4)),
+            password_work: Arc::new(Semaphore::new(PASSWORD_WORK_LIMIT)),
         }
     }
     pub(crate) fn check_password_attempt(&self, account_id: Option<Uuid>) -> Result<(), AppError> {
@@ -41,10 +61,17 @@ impl LoginAdmission {
             .map_err(rate_limited)
     }
 
-    pub(crate) fn acquire_password_work(&self) -> Result<OwnedSemaphorePermit, AppError> {
-        self.password_work.clone().try_acquire_owned().map_err(|_| {
-            AppError::too_many_requests_with_message(1, "password verification capacity is busy")
-        })
+    pub(crate) fn acquire_password_work(&self) -> Result<PasswordWork, AppError> {
+        self.password_work
+            .clone()
+            .try_acquire_owned()
+            .map(PasswordWork)
+            .map_err(|_| {
+                AppError::too_many_requests_with_message(
+                    1,
+                    "password verification capacity is busy",
+                )
+            })
     }
 }
 fn rate_limited(delay: Duration) -> AppError {
@@ -199,6 +226,35 @@ mod tests {
         admission.check_password_attempt(None).unwrap();
         assert!(admission.check_password_attempt(None).is_err());
     }
+
+    #[tokio::test]
+    async fn cancelled_request_does_not_release_running_password_work() {
+        let admission = LoginAdmission::default();
+        let _other_slots: Vec<_> = (1..PASSWORD_WORK_LIMIT)
+            .map(|_| admission.acquire_password_work().unwrap())
+            .collect();
+        let work = admission.acquire_password_work().unwrap();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let request = tokio::spawn(work.run(move || {
+            started_tx.send(()).unwrap();
+            finish_rx.blocking_recv().unwrap();
+        }));
+        started_rx.await.unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert!(matches!(
+            admission.acquire_password_work(),
+            Err(error) if error.status == axum::http::StatusCode::TOO_MANY_REQUESTS
+        ));
+        finish_tx.send(()).unwrap();
+        let _released =
+            tokio::time::timeout(Duration::from_secs(5), admission.password_work.acquire())
+                .await
+                .expect("completed worker releases its slot")
+                .unwrap();
+    }
+
     #[test]
     fn bounded_buckets_expire_and_only_evict_replenished_entries() {
         let policy = BucketPolicy::new(1, Duration::from_secs(1));
