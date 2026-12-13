@@ -96,6 +96,62 @@ mod platform {
             self.open_directory(path, false).map(drop)
         }
 
+        /// Resolve existing prefixes without creating the unassigned tail. Identity
+        /// comparisons are local to this check, never persisted across mounts.
+        pub(crate) fn existing_directory_chain(
+            &self,
+            path: &Path,
+        ) -> std::io::Result<Vec<(u64, u64)>> {
+            validate_relative(path)?;
+            let mut current = dup(&self.inner.root).map_err(std::io::Error::from)?;
+            let mut identities = Vec::new();
+            for component in path.components() {
+                current = match openat2(
+                    &current,
+                    component.as_os_str(),
+                    OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                    Mode::empty(),
+                    self.inner.resolve,
+                ) {
+                    Ok(directory) => directory,
+                    Err(Errno::NOENT) => break,
+                    Err(error) => return Err(error.into()),
+                };
+                let stat = fstat(&current).map_err(std::io::Error::from)?;
+                identities.push((stat.st_dev, stat.st_ino));
+            }
+            Ok(identities)
+        }
+
+        /// The account root may be its own mount. A nested mount underneath
+        /// it would break publication between staging and an object shard.
+        pub(crate) fn require_same_mount(
+            &self,
+            root: &Path,
+            child: &Path,
+            subdirectories: Option<fn(&[u8]) -> bool>,
+        ) -> std::io::Result<()> {
+            validate_relative(child)?;
+            let account = self.open_directory(root, false)?;
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+            let resolve = self.inner.resolve | ResolveFlags::NO_XDEV;
+            let directory = openat2(account, child, flags, Mode::empty(), resolve)?;
+            if let Some(include) = subdirectories {
+                // Inspect names even if d_type says "file": a blocked shard must
+                // fail the check rather than be filtered out as a non-directory.
+                let mut entries = Dir::new(directory)?;
+                while let Some(entry) = entries.read() {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    if include(name.to_bytes()) {
+                        openat2(entries.fd()?, name, flags, Mode::empty(), resolve)
+                            .map_err(|error| std::io::Error::other(format!("{name:?}: {error}")))?;
+                    }
+                }
+            }
+            Ok(())
+        }
+
         pub(crate) fn create_new(&self, path: &Path) -> std::io::Result<tokio::fs::File> {
             self.create_new_std(path).map(tokio::fs::File::from_std)
         }
@@ -473,6 +529,22 @@ mod platform {
         }
 
         pub(crate) fn require_directory(&self, _path: &Path) -> std::io::Result<()> {
+            Err(unsupported())
+        }
+
+        pub(crate) fn existing_directory_chain(
+            &self,
+            _path: &Path,
+        ) -> std::io::Result<Vec<(u64, u64)>> {
+            Err(unsupported())
+        }
+
+        pub(crate) fn require_same_mount(
+            &self,
+            _root: &Path,
+            _child: &Path,
+            _subdirectories: Option<fn(&[u8]) -> bool>,
+        ) -> std::io::Result<()> {
             Err(unsupported())
         }
 

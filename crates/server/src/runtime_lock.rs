@@ -15,8 +15,6 @@ use rustix::{
 
 pub(crate) struct RuntimeLock {
     #[cfg(target_os = "linux")]
-    _files: Vec<File>,
-    #[cfg(target_os = "linux")]
     locations: Vec<LockedLocation>,
 }
 
@@ -34,7 +32,6 @@ impl RuntimeLock {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        let mut files = Vec::with_capacity(locations.len());
         let mut locked_locations = Vec::with_capacity(locations.len());
         for location in locations {
             let relative_parent = location
@@ -99,7 +96,7 @@ impl RuntimeLock {
                 "runtime lock is not a single-link regular file"
             );
             match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => files.push(File::from(fd)),
+                Ok(()) => (),
                 Err(Errno::WOULDBLOCK) => {
                     anyhow::bail!("ana-server service or diagnostic command is already running")
                 }
@@ -108,6 +105,8 @@ impl RuntimeLock {
                 }
             }
             locked_locations.push(LockedLocation {
+                lock: File::from(fd),
+                lock_name: location.name,
                 parent: File::from(parent_fd),
                 original_parent: location.parent,
                 resource_name: location.resource_name,
@@ -117,7 +116,6 @@ impl RuntimeLock {
             });
         }
         let lock = Self {
-            _files: files,
             locations: locked_locations,
         };
         lock.verify_original_paths()?;
@@ -148,6 +146,7 @@ impl RuntimeLock {
                     && (original_parent.dev(), original_parent.ino()) == location.parent_identity,
                 "ana-server runtime resource parent changed after acquiring its lock"
             );
+            location.verify_lock(&original_parent)?;
             let original_path = location.original_parent.join(&location.resource_name);
             let anchored = statat(
                 &location.parent,
@@ -199,12 +198,62 @@ impl RuntimeLock {
 
 #[cfg(target_os = "linux")]
 struct LockedLocation {
+    lock: File,
+    lock_name: std::ffi::OsString,
     parent: File,
     original_parent: PathBuf,
     resource_name: std::ffi::OsString,
     kind: ResourceKind,
     parent_identity: (u64, u64),
     resource_identity: Option<(u64, u64)>,
+}
+
+#[cfg(target_os = "linux")]
+impl LockedLocation {
+    fn verify_lock(&self, parent: &std::fs::Metadata) -> anyhow::Result<()> {
+        let held = self.lock.metadata()?;
+        let named = statat(&self.parent, &self.lock_name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let uid = rustix::process::geteuid().as_raw();
+        ensure!(
+            held.is_file()
+                && held.nlink() == 1
+                && held.uid() == uid
+                && (held.dev(), held.ino()) == (named.st_dev, named.st_ino),
+            "runtime lock owner or named inode changed"
+        );
+        // Only the storage sibling lock may have fixed exFAT group bits. Never
+        // substitute a per-installation lock for this shared media identity.
+        // Linux EXFAT_SUPER_MAGIC, from the locked descriptor, not the path.
+        if matches!(self.kind, ResourceKind::Directory)
+            && rustix::fs::fstatfs(&self.lock)?.f_type == 0x2011_bab0
+        {
+            let gid = rustix::process::getegid().as_raw();
+            let storage =
+                std::fs::symlink_metadata(self.original_parent.join(&self.resource_name))?;
+            let directory = |entry: &std::fs::Metadata| {
+                entry.is_dir()
+                    && entry.dev() == held.dev()
+                    && entry.uid() == uid
+                    && entry.gid() == gid
+                    && matches!(entry.mode() & 0o7777, 0o700 | 0o770)
+            };
+            ensure!(
+                uid != 0
+                    && gid != 0
+                    && held.gid() == gid
+                    && directory(parent)
+                    && directory(&storage)
+                    && matches!(held.mode() & 0o7777, 0o600 | 0o660),
+                "exFAT media and parent require service UID/private GID, directories 0700 or 0770 and lock 0600 or 0660 on one device"
+            );
+        } else {
+            ensure!(
+                held.mode() & 0o7777 == 0o600,
+                "runtime lock must be private"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -354,6 +403,27 @@ mod tests {
         assert!(lock.verify_original_paths().is_err());
         drop(lock);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ordinary_runtime_locks_require_private_modes_and_stable_named_inodes() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let database = tmp.path().join("db");
+        let media = tmp.path().join("media");
+        std::fs::create_dir(&media).unwrap();
+        for name in [".db.ana-server.lock", ".media.ana-server.lock"] {
+            let path = tmp.path().join(name);
+            let lock = RuntimeLock::acquire(&database, &media).unwrap();
+            std::fs::rename(&path, tmp.path().join(format!("{name}.old"))).unwrap();
+            std::fs::write(&path, []).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(lock.verify_original_paths().is_err());
+            drop(lock);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).unwrap();
+            assert!(RuntimeLock::acquire(&database, &media).is_err());
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
     }
 
     #[test]

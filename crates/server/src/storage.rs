@@ -12,6 +12,8 @@ use uuid::Uuid;
 
 use crate::{error::AppError, rooted_fs::RootedFs};
 
+mod placement;
+
 #[derive(Debug, Clone)]
 pub struct LocalStorage {
     files: RootedFs,
@@ -262,11 +264,34 @@ impl LocalStorage {
             .await
     }
 
+    pub(crate) async fn inspect_durable_object(
+        &self,
+        configured_path: &str,
+        storage_path: &str,
+        expected_size: u64,
+        expected_blake3: &str,
+    ) -> Result<ObjectState, AppError> {
+        let key = scoped_blob_key(configured_path, storage_path)?;
+        self.inspect_file_with_sync(key.as_path(), expected_size, expected_blake3, true)
+            .await
+    }
+
     async fn inspect_file(
         &self,
         path: &Path,
         expected_size: u64,
         expected_blake3: &str,
+    ) -> Result<ObjectState, AppError> {
+        self.inspect_file_with_sync(path, expected_size, expected_blake3, false)
+            .await
+    }
+
+    async fn inspect_file_with_sync(
+        &self,
+        path: &Path,
+        expected_size: u64,
+        expected_blake3: &str,
+        durable: bool,
     ) -> Result<ObjectState, AppError> {
         let (file, size) = match self.files.open_read_std(path) {
             Ok(file) => file,
@@ -291,6 +316,13 @@ impl LocalStorage {
             }
         }
         if proof.matches(expected_blake3) {
+            if durable {
+                // Use the same descriptor whose full content we just verified.
+                file.sync_all().await.map_err(AppError::from_upload_write)?;
+                self.files
+                    .sync_parent(path)
+                    .map_err(AppError::from_upload_write)?;
+            }
             Ok(ObjectState::Matches)
         } else {
             Ok(ObjectState::Mismatch)
@@ -308,7 +340,7 @@ impl LocalStorage {
     ) -> Result<(), AppError> {
         let staged = commit_stage_key(configured_path, upload_id, staged_key)?;
         match self
-            .inspect_file(staged.as_path(), expected_size, expected_blake3)
+            .inspect_file_with_sync(staged.as_path(), expected_size, expected_blake3, true)
             .await?
         {
             ObjectState::Matches => return Ok(()),
@@ -317,9 +349,14 @@ impl LocalStorage {
             }
             ObjectState::Missing => {}
         }
-        let (mut temporary, mut output) =
-            TemporaryPart::create(self.files.clone(), staged.as_path().to_path_buf())
-                .map_err(AppError::from_upload_write)?;
+        // This scratch name belongs only to this persisted stage key and the
+        // caller holds the upload commit lock. A crash may leave it incomplete.
+        let assembling = staged.as_path().with_extension("assembling");
+        self.files
+            .remove_file(&assembling)
+            .map_err(AppError::from_upload_write)?;
+        let (mut temporary, mut output) = TemporaryPart::create(self.files.clone(), assembling)
+            .map_err(AppError::from_upload_write)?;
         let result = async {
             let mut content = ContentProof::new(expected_size);
             let invalid_content =
@@ -379,11 +416,24 @@ impl LocalStorage {
         drop(output);
         match result {
             Ok(()) => {
-                self.files
-                    .sync_parent(staged.as_path())
-                    .map_err(AppError::from_upload_write)?;
-                temporary.remove_on_drop = false;
-                Ok(())
+                if self
+                    .files
+                    .rename_no_replace(temporary.path(), staged.as_path())
+                    .map_err(AppError::from_upload_write)?
+                {
+                    temporary.remove_on_drop = false;
+                    Ok(())
+                } else if self
+                    .inspect_file_with_sync(staged.as_path(), expected_size, expected_blake3, true)
+                    .await?
+                    == ObjectState::Matches
+                {
+                    temporary.remove()
+                } else {
+                    Err(AppError::conflict(
+                        "staged blob conflicts with upload manifest",
+                    ))
+                }
             }
             Err(error) => {
                 temporary.remove_best_effort();
@@ -418,7 +468,7 @@ impl LocalStorage {
         let staged = commit_stage_key(configured_path, upload_id, staged_key)?;
         let final_blob = scoped_blob_key(configured_path, final_key)?;
         match self
-            .inspect_file(staged.as_path(), expected_size, expected_blake3)
+            .inspect_file_with_sync(staged.as_path(), expected_size, expected_blake3, true)
             .await?
         {
             ObjectState::Matches => {}
@@ -434,7 +484,12 @@ impl LocalStorage {
             .files
             .rename_no_replace(staged.as_path(), final_blob.as_path())?;
         if self
-            .inspect_file(final_blob.as_path(), expected_size, expected_blake3)
+            .inspect_file_with_sync(
+                final_blob.as_path(),
+                expected_size,
+                expected_blake3,
+                !renamed,
+            )
             .await?
             != ObjectState::Matches
         {
@@ -442,19 +497,7 @@ impl LocalStorage {
                 "final blob conflicts with upload manifest",
             ));
         }
-        if !renamed {
-            self.files.sync_parent(final_blob.as_path())?;
-        }
         Ok(())
-    }
-
-    pub(crate) fn sync_blob_parent(
-        &self,
-        configured_path: &str,
-        final_key: &str,
-    ) -> Result<(), AppError> {
-        let final_blob = scoped_blob_key(configured_path, final_key)?;
-        Ok(self.files.sync_parent(final_blob.as_path())?)
     }
 
     pub(crate) fn remove_commit_stage(
@@ -464,7 +507,11 @@ impl LocalStorage {
         staged_key: &str,
     ) -> Result<bool, AppError> {
         let staged = commit_stage_key(configured_path, upload_id, staged_key)?;
-        Ok(self.files.remove_file(staged.as_path())?)
+        let removed = self.files.remove_file(staged.as_path())?;
+        let scratch_removed = self
+            .files
+            .remove_file(&staged.as_path().with_extension("assembling"))?;
+        Ok(removed || scratch_removed)
     }
 
     pub(crate) fn upload_directories(
@@ -536,11 +583,14 @@ impl LocalStorage {
         let mut stages = Vec::new();
         for name in self
             .files
-            .list_matching_regular_files(&directory, is_commit_stage_name)?
+            .list_matching_regular_files(&directory, is_commit_stage_artifact)?
         {
             let upload_id = Uuid::parse_str(&name[7..43]).map_err(|_| invalid_storage_key())?;
-            stages.push((upload_id, path_to_key(&directory.join(name))?));
+            let staged = directory.join(name).with_extension("stage");
+            stages.push((upload_id, path_to_key(&staged)?));
         }
+        stages.sort_unstable();
+        stages.dedup();
         Ok(stages)
     }
 
@@ -563,30 +613,11 @@ impl LocalStorage {
         Ok(())
     }
 
-    pub async fn validate_account_path(&self, configured_path: &str) -> Result<(), AppError> {
-        let directory = StorageKey::parse(configured_path)?;
-        if directory.first_component() == Some("uploads") {
-            return Err(AppError::bad_request(
-                "storage_path uses a reserved server directory",
-            ));
-        }
-        let probe = directory.join(&format!(".ana-server-write-test-{}", Uuid::new_v4()));
-        self.probe_write(probe, b"ok").await
-    }
-
-    pub fn account_paths_overlap(&self, first: &str, second: &str) -> Result<bool, AppError> {
-        let first = StorageKey::parse(first)?;
-        let second = StorageKey::parse(second)?;
-        Ok(first.0 == second.0
-            || first.is_strict_descendant_of(&second)
-            || second.is_strict_descendant_of(&first))
-    }
-
     /// Validate the media filesystem before accepting requests, independently
     /// for upload parts and the default object tree.
     pub(crate) async fn verify_publication(&self, storage_root: &Path) -> anyhow::Result<()> {
         for directory in ["uploads", "blobs"] {
-            self.probe_publication(Path::new(directory))
+            self.probe_publication(Path::new(directory), Path::new(directory))
                 .await
                 .map_err(|error| {
                     anyhow::anyhow!(
@@ -598,10 +629,10 @@ impl LocalStorage {
         Ok(())
     }
 
-    async fn probe_publication(&self, directory: &Path) -> anyhow::Result<()> {
+    async fn probe_publication(&self, from: &Path, to: &Path) -> anyhow::Result<()> {
         let nonce = Uuid::new_v4();
-        let source = directory.join(format!(".ana-server-publication-{nonce}.tmp"));
-        let destination = directory.join(format!(".ana-server-publication-{nonce}.check"));
+        let source = from.join(format!(".ana-server-publication-{nonce}.tmp"));
+        let destination = to.join(format!(".ana-server-publication-{nonce}.check"));
         let (mut temporary, mut file) =
             TemporaryPart::create(self.files.clone(), source).context("create temporary file")?;
         let (mut existing, mut checked_file) =
@@ -636,6 +667,7 @@ impl LocalStorage {
             "temporary publication destination was unexpectedly recreated"
         );
         temporary.remove_on_drop = false;
+        existing.remove_on_drop = true;
         self.files
             .remove_file(existing.path())
             .context("remove published probe and sync directory")?;
@@ -862,6 +894,13 @@ fn commit_stage_key(
         ));
     }
     Ok(staged)
+}
+
+fn is_commit_stage_artifact(name: &str) -> bool {
+    is_commit_stage_name(name)
+        || name
+            .strip_suffix(".assembling")
+            .is_some_and(|stem| is_commit_stage_name(&format!("{stem}.stage")))
 }
 
 fn is_commit_stage_name(name: &str) -> bool {

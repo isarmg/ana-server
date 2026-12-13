@@ -189,6 +189,51 @@ def service_identity(product, *, create=True):
         raise ServiceIdentityError(message)
     return (entry.pw_uid,entry.pw_gid)
 
+def kernel_exfat(device):
+    # Match the actual device number, not a mount path, label or extension.
+    number=f'{os.major(device)}:{os.minor(device)}'.encode()
+    with open('/proc/self/mountinfo','rb') as mounts:
+        return any(line.split()[2]==number and line.partition(b' - ')[2].startswith(b'exfat ')
+                   for line in mounts)
+
+def verify_external_media(report,identity,*,require_lock=False):
+    """Require a pre-created exFAT root; never grant it staging authority."""
+    business=report['business_paths']
+    if len(business)!=1:return None
+    root=Path(business[0])
+    media=package.private_chain(root).lstat() if root.exists() else None
+    if media and media.st_dev!=root.parent.lstat().st_dev and kernel_exfat(media.st_dev):
+        raise ServiceIdentityError('Use a dedicated storage_dir below the exFAT mount point so its sibling lock is on the same device.')
+    if root.is_relative_to(Path(report['data_dir'])):return None
+    parent=package.private_chain(root.parent).lstat()
+    if not kernel_exfat(parent.st_dev):return None
+    lock=root.with_name(f'.{root.name}.ana-server.lock')
+    if {'path':str(lock),'kind':'file'} not in report['runtime_locks']:
+        raise ValueError('exFAT storage requires its declared sibling lock')
+    if media is None:
+        raise ServiceIdentityError('Pre-create a dedicated storage_dir on the exFAT media volume before installation.')
+    if media.st_dev!=parent.st_dev or any((item.st_uid,item.st_gid)!=identity
+            or stat.S_IMODE(item.st_mode) not in (0o700,0o770) for item in (parent,media)):
+        raise ServiceIdentityError('exFAT storage_dir and parent must share the service UID, private GID and directory mode 0700 or 0770.')
+    if require_lock or os.path.lexists(lock):
+        info=lock.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_dev!=media.st_dev
+                or (info.st_uid,info.st_gid)!=identity or stat.S_IMODE(info.st_mode) not in (0o600,0o660)):
+            raise ServiceIdentityError('The exFAT media lock requires service UID, private GID and mode 0600 or 0660.')
+    uid,gid=identity
+    account='isarmg-'+report['product']
+    message='exFAT media requires a private service account and primary group with no other members.'
+    try:
+        group=grp.getgrgid(gid)
+        if (group.gr_name!=account or set(group.gr_mem)-{account}
+                or any(entry.gr_gid==gid and (entry.gr_name!=account or set(entry.gr_mem)-{account})
+                       for entry in grp.getgrall())
+                or any(entry.pw_name!=account and (entry.pw_uid==uid or entry.pw_gid==gid)
+                       for entry in pwd.getpwall())):
+            raise ServiceIdentityError(message)
+    except (KeyError,OSError):raise ServiceIdentityError(message) from None
+    return root
+
 def controlled_chain(path):
     for parent in (Path(path),*Path(path).parents):
         if not parent.exists():continue

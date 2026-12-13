@@ -3,7 +3,7 @@ from contextlib import redirect_stdout
 import errno
 import hashlib
 import importlib.util
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -88,6 +88,62 @@ sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())
 
 
 class HostFilesystemTests(unittest.TestCase):
+    def test_exfat_detection_uses_the_device_and_kernel_filesystem_type(self):
+        mounts = (b"42 1 8:1 / /mnt/exfat rw - ext4 /dev/exfat rw\n"
+                  b"43 1 8:2 / /mnt/media rw - exfat /dev/sda2 rw\n")
+        for minor, expected in [(1, False), (2, True), (3, False)]:
+            with patch("builtins.open", return_value=BytesIO(mounts)):
+                self.assertEqual(host_tools.kernel_exfat(os.makedev(8, minor)), expected)
+
+    def test_only_declared_private_exfat_media_can_use_fixed_group_modes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            root = parent / "media"
+            lock = parent / ".media.ana-server.lock"
+            report = {"product": "ana-server", "data_dir": str(parent / "state"),
+                      "business_paths": [str(root)], "runtime_locks": [{"kind": "file", "path": str(lock)}]}
+            identity = (parent.stat().st_uid, parent.stat().st_gid)
+            group = SimpleNamespace(gr_name="isarmg-ana-server", gr_mem=[])
+            with (patch.object(host_tools, "kernel_exfat", return_value=True) as exfat,
+                  patch.object(host_tools.grp, "getgrgid", return_value=group),
+                  patch.object(host_tools.grp, "getgrall", return_value=[]) as groups,
+                  patch.object(host_tools.pwd, "getpwall", return_value=[]) as users):
+                with self.assertRaisesRegex(host_tools.ServiceIdentityError, "Pre-create"):
+                    host_tools.verify_external_media(report, identity)
+                self.assertFalse(root.exists())
+                root.mkdir()
+                root.chmod(0o770)
+                other_device = SimpleNamespace(st_dev=parent.stat().st_dev + 1)
+                with patch.object(host_tools.package, "private_chain", return_value=SimpleNamespace(lstat=lambda: other_device)):
+                    with self.assertRaisesRegex(host_tools.ServiceIdentityError, "below the exFAT mount point"):
+                        host_tools.verify_external_media(report, identity)
+                self.assertEqual(host_tools.verify_external_media(report, identity), root)
+                lock.touch()
+                lock.chmod(0o660)
+                self.assertEqual(host_tools.verify_external_media(report, identity, require_lock=True), root)
+                with self.assertRaisesRegex(ValueError, "declared sibling"):
+                    host_tools.verify_external_media({**report, "runtime_locks": []}, identity)
+                group.gr_mem.append("another-user")
+                with self.assertRaises(host_tools.ServiceIdentityError):
+                    host_tools.verify_external_media(report, identity)
+                group.gr_mem.clear()
+                groups.return_value = [SimpleNamespace(gr_name="alias", gr_gid=identity[1], gr_mem=[])]
+                with self.assertRaises(host_tools.ServiceIdentityError):
+                    host_tools.verify_external_media(report, identity)
+                groups.return_value = []
+                users.return_value = [SimpleNamespace(pw_name="other", pw_uid=identity[0]+1, pw_gid=identity[1])]
+                with self.assertRaises(host_tools.ServiceIdentityError):
+                    host_tools.verify_external_media(report, identity)
+                users.return_value = []
+                lock.chmod(0o664)
+                with self.assertRaisesRegex(host_tools.ServiceIdentityError, "0600 or 0660"):
+                    host_tools.verify_external_media(report, identity)
+                root.chmod(0o775)
+                with self.assertRaisesRegex(host_tools.ServiceIdentityError, "0700 or 0770"):
+                    host_tools.verify_external_media(report, identity)
+                exfat.return_value = False
+                self.assertIsNone(host_tools.verify_external_media(report, identity))
+
     def test_failed_atomic_publish_preserves_current_value_and_cleans_staging(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

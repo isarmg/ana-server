@@ -236,6 +236,7 @@ async fn prepare_storage_assignment(
     storage_path: &str,
     except_id: Option<Uuid>,
 ) -> Result<(), AppError> {
+    let mut assignments = storage.account_assignments()?;
     {
         let mut existing = sqlx::query_scalar::<_, String>(
             "SELECT storage_path FROM accounts WHERE ?1 IS NULL OR id<>?1",
@@ -243,13 +244,11 @@ async fn prepare_storage_assignment(
         .bind(except_id)
         .fetch(&mut *connection);
         while let Some(assigned) = existing.try_next().await? {
-            if storage.account_paths_overlap(storage_path, &assigned)? {
-                return Err(AppError::conflict(
-                    "storage_path overlaps another user's directory",
-                ));
-            }
+            assignments.reserve(&assigned)?;
         }
     }
+    // Reject overlap and active accounts without creating any new directories.
+    assignments.check(storage_path)?;
     if let Some(account_id) = except_id {
         let has_media_or_active_upload: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM blobs WHERE account_id = ?1) OR EXISTS(\
@@ -267,7 +266,7 @@ async fn prepare_storage_assignment(
             ));
         }
     }
-    storage.validate_account_path(storage_path).await
+    assignments.prepare(storage_path).await
 }
 
 #[cfg(test)]

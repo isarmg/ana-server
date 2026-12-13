@@ -16,7 +16,7 @@ import package
 from host_tools import (
     ServiceIdentityError, atomic, atomic_writer, controlled_chain, coordinator_lock,
     credential_input, directory, process, require_root, safe_path,
-    sealed_setup, service_identity,
+    sealed_setup, service_identity, verify_external_media,
 )
 from unit_validation import template_bytes, writable_bytes
 
@@ -848,6 +848,7 @@ def install(args):
         for destination in business:
             if destination not in writable or destination==root or data.is_relative_to(destination) or any(destination==path or path.is_relative_to(destination) or (destination.is_relative_to(path) and path!=data) for path in private_directories) or any(destination.is_relative_to(path) or path.is_relative_to(destination) for path in private_files) or any(destination.is_relative_to(root/name) or (root/name).is_relative_to(destination) for name in ('config','logs','run','bin','libexec','share','maintenance')):
                 raise ValueError('business data cannot broaden or relax private state/configuration')
+        fixed_media=verify_external_media(report,identity)
         retained_allowed={data}
         for destination in business:
             parent=destination.parent
@@ -871,7 +872,7 @@ def install(args):
                 # The sealed helper creates and validates these files.
                 continue
             if destination in business:
-                if not destination.exists(): managed_directory(destination,journal,journal_path,0o700,identity)
+                if destination!=fixed_media and not destination.exists(): managed_directory(destination,journal,journal_path,0o700,identity)
                 package.private_chain(destination)
                 if destination.lstat().st_mode&0o4002:
                     raise ValueError('business root has unsafe mode bits')
@@ -891,7 +892,7 @@ def install(args):
                 created=any(entry['path']==str(parent) for entry in journal['created_directories'])
                 if parent.exists() and not created:retain_private_directory(parent,journal,journal_path,identity)
                 else:managed_directory(parent,journal,journal_path,0o700,identity)
-            if not destination.exists():managed_directory(destination,journal,journal_path,0o700,identity)
+            if destination!=fixed_media and not destination.exists():managed_directory(destination,journal,journal_path,0o700,identity)
             package.private_chain(destination)
             if destination.lstat().st_mode&0o4002:
                 raise ValueError('business root has unsafe mode bits')

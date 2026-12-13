@@ -55,6 +55,7 @@ pub async fn serve(config: Config) -> Result<()> {
     let pool = database::connect_validated_location(&_runtime_lock.database_path()?).await?;
     let storage = LocalStorage::open_existing(config.storage_dir.clone())?;
     storage.verify_publication(&config.storage_dir).await?;
+    storage.verify_account_assignments(&pool).await?;
     let state = build_state(&config, pool, storage);
     reconcile_at_startup(&state, &_runtime_lock).await?;
     let health_pool = state.pool.clone();

@@ -271,7 +271,11 @@ async fn finalizing_rebuilds_when_neither_publication_name_survives() {
         .unwrap_err();
     let before = UploadAtBoundary::load(&pool, upload).await;
     assert_eq!(before.commit_state, "finalizing");
-    std::fs::remove_file(workspace.data().join(before.staged_key.unwrap())).unwrap();
+    let stage = workspace.data().join(before.staged_key.unwrap());
+    std::fs::remove_file(&stage).unwrap();
+    // A second interruption left only an incomplete private assembly.
+    let interrupted = stage.with_extension("assembling");
+    std::fs::write(&interrupted, b"partial").unwrap();
     let final_object = workspace.data().join(before.final_key);
     assert!(!final_object.exists());
     close_test_state(state, pool).await;
@@ -282,6 +286,85 @@ async fn finalizing_rebuilds_when_neither_publication_name_survives() {
         "committed"
     );
     assert_eq!(std::fs::read(final_object).unwrap(), content);
+    assert!(!interrupted.exists());
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
+async fn committed_recovery_keeps_parts_when_final_object_is_missing_or_corrupt() {
+    for corrupt in [false, true] {
+        let workspace = TestWorkspace::new();
+        let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+        let (account, device) = seed_account(&pool, "blobs/keep-media", "keep-media").await;
+        let content = b"preserve original";
+        let upload = seed_received_upload(&state, account, device, content, "keep-media").await;
+        upload_commit::complete_with_failpoint(
+            &state,
+            upload,
+            account,
+            CommitFailpoint::MetadataCommitted,
+        )
+        .await
+        .unwrap_err();
+        let before = UploadAtBoundary::load(&pool, upload).await;
+        let object = workspace.data().join(before.final_key);
+        let part = workspace
+            .data()
+            .join(format!("uploads/{upload}/00000000.part"));
+        if corrupt {
+            std::fs::write(&object, vec![b'x'; content.len()]).unwrap();
+        } else {
+            std::fs::remove_file(&object).unwrap();
+        }
+        let report = upload_commit::reconcile_all(&state).await.unwrap();
+        assert_eq!(report.errors, 1);
+        assert_eq!(std::fs::read(&part).unwrap(), content);
+        let retained = UploadAtBoundary::load(&pool, upload).await;
+        assert_eq!(retained.commit_state, "committed");
+        assert_eq!(retained.staged_key, before.staged_key);
+        std::fs::write(object, content).unwrap();
+        assert_eq!(
+            upload_commit::reconcile_all(&state).await.unwrap().errors,
+            0
+        );
+        assert!(!part.exists());
+        close_test_state(state, pool).await;
+    }
+}
+
+#[tokio::test]
+async fn transient_storage_obstacle_keeps_finalizing_upload_retriable() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, device) = seed_account(&pool, "blobs/retry-io", "retry-io").await;
+    let content = b"retry the complete object";
+    let upload = seed_received_upload(&state, account, device, content, "retry-io").await;
+    upload_commit::complete_with_failpoint(&state, upload, account, CommitFailpoint::Finalizing)
+        .await
+        .unwrap_err();
+    let before = UploadAtBoundary::load(&pool, upload).await;
+    let object = workspace.data().join(before.final_key);
+    let parent = object.parent().unwrap();
+    std::fs::create_dir_all(parent.parent().unwrap()).unwrap();
+    std::fs::write(parent, b"temporary obstruction").unwrap();
+    assert!(
+        upload_commit::complete(&state, upload, account)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        UploadAtBoundary::load(&pool, upload).await.commit_state,
+        "finalizing"
+    );
+    std::fs::remove_file(parent).unwrap();
+    assert_eq!(
+        upload_commit::reconcile_all(&state)
+            .await
+            .unwrap()
+            .recovered,
+        1
+    );
+    assert_eq!(std::fs::read(object).unwrap(), content);
     close_test_state(state, pool).await;
 }
 

@@ -114,3 +114,119 @@ async fn profile_update_rejects_stale_basis_and_accepts_the_current_profile() {
     assert_eq!(saved["display_name"], "Keep the original storage path");
     assert_eq!(saved["storage_path"], moved["storage_path"]);
 }
+
+#[tokio::test]
+async fn account_assignment_resolves_aliases_before_any_writes() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, _) = seed_account(&pool, "blobs/editor", "editor").await;
+    seed_account(&pool, "photos/Library", "owner").await;
+    std::fs::create_dir_all(workspace.data().join("photos/Library")).unwrap();
+    let app = test_router(state.clone()).await;
+    let administrator = sign_in_administrator(&app).await;
+    let path = format!("/api/v1/admin/users/{account}");
+    let original = json_body(
+        send(
+            &app,
+            administrator.request(Method::GET, &path, json!({})),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    let update = |target: &str| {
+        let mut request = profile_basis(&original);
+        request["storage_path"] = json!(target);
+        administrator.request(Method::PUT, &path, request)
+    };
+    let before = storage_snapshot(&workspace.data());
+    for target in [
+        "photos/library",
+        "photos/LIBRARY/child",
+        "photos",
+        "photos/Library/child",
+    ] {
+        send(&app, update(target), StatusCode::CONFLICT).await;
+    }
+    for target in ["Uploads/album", "UPLOADS./album"] {
+        send(&app, update(target), StatusCode::BAD_REQUEST).await;
+    }
+    assert_eq!(storage_snapshot(&workspace.data()), before);
+    let saved: String = sqlx::query_scalar("SELECT storage_path FROM accounts WHERE id=?")
+        .bind(account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(saved, "blobs/editor");
+
+    // A case-sensitive medium can prove that these existing roots are distinct.
+    let alternate = workspace.data().join("photos/library");
+    if !alternate.exists() {
+        std::fs::create_dir(&alternate).unwrap();
+        send(&app, update("photos/library"), StatusCode::OK).await;
+        state
+            .storage
+            .verify_account_assignments(&pool)
+            .await
+            .unwrap();
+        for root in ["photos/library", "photos/Library"] {
+            for child in ["staging", "objects/00"] {
+                assert_eq!(
+                    std::fs::read_dir(workspace.data().join(root).join(child))
+                        .unwrap()
+                        .count(),
+                    0
+                );
+            }
+        }
+    }
+    drop(app);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
+async fn startup_checks_all_account_roots_before_probing_any_account() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    seed_account(&pool, "albums/first", "first").await;
+    seed_account(&pool, "albums/first/nested", "nested").await;
+    std::fs::create_dir_all(workspace.data().join("albums/first/nested")).unwrap();
+    let before = storage_snapshot(&workspace.data());
+    let failure = state
+        .storage
+        .verify_account_assignments(&pool)
+        .await
+        .unwrap_err();
+    assert!(format!("{failure:#}").contains("overlaps"));
+    assert_eq!(storage_snapshot(&workspace.data()), before);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
+async fn missing_account_or_blocked_real_destination_stops_startup_without_relocating_data() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    seed_account(&pool, "custom/new", "missing").await;
+    let account = workspace.data().join("custom/new");
+    let failure = state
+        .storage
+        .verify_account_assignments(&pool)
+        .await
+        .unwrap_err();
+    assert!(format!("{failure:#}").contains("custom/new"));
+    assert!(!account.exists());
+
+    std::fs::create_dir_all(account.join("staging")).unwrap();
+    std::fs::create_dir_all(account.join("objects")).unwrap();
+    std::fs::write(account.join("objects/ab"), b"keep").unwrap();
+    let before = storage_snapshot(&workspace.data());
+    let failure = state
+        .storage
+        .verify_account_assignments(&pool)
+        .await
+        .unwrap_err();
+    assert!(format!("{failure:#}").contains("custom/new"));
+    assert!(failure.to_string().contains("ab"));
+    assert_eq!(storage_snapshot(&workspace.data()), before);
+    close_test_state(state, pool).await;
+}

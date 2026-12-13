@@ -47,8 +47,9 @@ pub async fn initialize(
         context.config_path.exists(),
         "installer configuration is missing"
     );
+    let media = crate::media::Media::declared(context, uid, gid)?;
     for path in &context.contract.resources.business_directories {
-        filesystem::business_directory(&context.path(path)?, uid, gid)?;
+        filesystem::business_directory(&context.path(path)?, uid, gid, media.as_ref())?;
     }
     crate::database::initialize(context, &username, &hash).await?;
     filesystem::assign(&context.database_path()?, uid, gid, false)?;

@@ -9,6 +9,7 @@ mod creation;
 mod credentials;
 mod database;
 mod filesystem;
+mod media;
 mod products;
 mod strict_json;
 mod support;

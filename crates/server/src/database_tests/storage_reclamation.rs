@@ -317,6 +317,8 @@ async fn orphan_cleanup_is_scoped_and_preserves_cross_account_references() {
     ));
     std::fs::create_dir_all(orphan.parent().expect("orphan parent")).expect("create orphan parent");
     std::fs::write(&orphan, b"orphan").expect("write orphan stage");
+    let incomplete = orphan.with_extension("assembling");
+    std::fs::write(&incomplete, b"orphan partial assembly").unwrap();
 
     let report = upload_commit::reconcile_all(&state)
         .await
@@ -338,6 +340,10 @@ async fn orphan_cleanup_is_scoped_and_preserves_cross_account_references() {
     assert!(
         !workspace.data().join(original_stage).exists(),
         "superseded local stage is an orphan and should be removed"
+    );
+    assert!(
+        !incomplete.exists(),
+        "orphan private assembly should be removed"
     );
     assert!(report.orphan_stages_removed >= 2);
     close_test_state(state, pool).await;

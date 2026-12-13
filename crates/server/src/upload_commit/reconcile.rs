@@ -31,16 +31,24 @@ pub(crate) async fn reclaim_disposable_upload_parts(
         return Ok(0);
     }
     let _guard = state.storage.lock_upload_commit(upload_id).await?;
-    let commit_state: Option<String> =
-        sqlx::query_scalar("SELECT commit_state FROM uploads WHERE id = ?")
-            .bind(upload_id)
-            .fetch_optional(&state.pool)
-            .await?;
-    if commit_state
-        .as_deref()
-        .is_some_and(|phase| !matches!(phase, COMMITTED | FAILED))
-    {
-        return Ok(0);
+    let receipt: Option<(String, bool)> = sqlx::query_as(
+        "SELECT commit_state, commit_staged_key IS NOT NULL FROM uploads WHERE id = ?",
+    )
+    .bind(upload_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some((phase, has_stage_reference)) = receipt {
+        match phase.as_str() {
+            COMMITTED if !has_stage_reference => {
+                let record = load_commit(&state.pool, upload_id, None).await?;
+                let ready = ready_commit(&record).map_err(AppError::conflict)?;
+                confirm_committed_media(state, &ready).await?;
+            }
+            FAILED => {}
+            // A pending stage reference means reconciliation has not yet
+            // approved cleanup, possibly because the final object is damaged.
+            _ => return Ok(0),
+        }
     }
     state.storage.remove_upload_parts(upload_id)
 }
@@ -90,6 +98,28 @@ async fn reconcile_upload_parts(state: &AppState) -> Result<(u64, u64), AppError
     Ok((removed, errors))
 }
 
+async fn confirm_committed_media(
+    state: &AppState,
+    ready: &super::ReadyCommit<'_>,
+) -> Result<(), AppError> {
+    use crate::storage::ObjectState;
+    let final_state = state
+        .storage
+        .inspect_durable_object(
+            ready.account_path,
+            ready.final_key,
+            ready.request.content_size,
+            &ready.request.content_blake3,
+        )
+        .await?;
+    if final_state != ObjectState::Matches {
+        return Err(AppError::conflict(
+            "committed blob missing or corrupt; recovery files retained",
+        ));
+    }
+    Ok(())
+}
+
 async fn reconcile_committed_stage(state: &AppState, upload_id: Uuid) -> Result<(), AppError> {
     let _guard = state.storage.lock_upload_commit(upload_id).await?;
     let record = match load_commit(&state.pool, upload_id, None).await {
@@ -100,6 +130,7 @@ async fn reconcile_committed_stage(state: &AppState, upload_id: Uuid) -> Result<
     };
     if let Some(staged_key) = record.staged_key.as_deref() {
         let ready = ready_commit(&record).map_err(AppError::conflict)?;
+        confirm_committed_media(state, &ready).await?;
         cleanup_committed_stage(state, upload_id, ready.account_path, staged_key).await?;
     }
     Ok(())

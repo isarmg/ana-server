@@ -1,4 +1,5 @@
 //! Descriptor-bound private writes and explicit inheritance of the tool lock.
+use crate::media::Media;
 use anyhow::{Context, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -136,26 +137,42 @@ struct HeldInstance {
 }
 pub struct InstanceLocks {
     held: Vec<HeldInstance>,
+    media: Option<Media>,
 }
 impl InstanceLocks {
     pub fn empty() -> Self {
-        Self { held: Vec::new() }
+        Self {
+            held: Vec::new(),
+            media: None,
+        }
     }
     pub fn verify(&self) -> anyhow::Result<()> {
         for held in &self.held {
-            verify_instance(&held.path, &held.file, held.uid, held.gid)?;
+            verify_instance(
+                &held.path,
+                &held.file,
+                held.uid,
+                held.gid,
+                self.media.as_ref(),
+            )?;
         }
         Ok(())
     }
 }
-fn verify_instance(path: &Path, file: &File, uid: u32, gid: u32) -> anyhow::Result<()> {
+fn verify_instance(
+    path: &Path,
+    file: &File,
+    uid: u32,
+    gid: u32,
+    media: Option<&Media>,
+) -> anyhow::Result<()> {
     crate::contracts::normalized(path)?;
     let info = file.metadata()?;
     let named = fs::symlink_metadata(path)?;
     ensure!(
         info.is_file()
             && info.nlink() == 1
-            && info.mode() & 0o7777 == 0o600
+            && (Media::fixed(media, path, &info)? || info.mode() & 0o7777 == 0o600)
             && info.uid() == uid
             && info.gid() == gid
             && info.dev() == named.dev()
@@ -172,6 +189,7 @@ pub fn instances(
     arguments: &[String],
     initialize: bool,
 ) -> anyhow::Result<InstanceLocks> {
+    let media = Media::declared(context, uid, gid)?;
     let paths = context
         .contract
         .resources
@@ -211,7 +229,7 @@ pub fn instances(
                     (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
                 )
                 .open(path)?;
-            verify_instance(path, &file, uid, gid)?;
+            verify_instance(path, &file, uid, gid, media.as_ref())?;
         } else {
             ensure!(initialize, "declared instance lock is missing");
         }
@@ -249,13 +267,16 @@ pub fn instances(
                 .mode(0o600)
                 .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
                 .open(&path)?;
-            crate::creation::record(&path, &file.metadata()?)?;
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
-            rustix::fs::fchown(
-                &file,
-                Some(rustix::process::Uid::from_raw(uid)),
-                Some(rustix::process::Gid::from_raw(gid)),
-            )?;
+            let info = file.metadata()?;
+            crate::creation::record(&path, &info)?;
+            if !Media::fixed(media.as_ref(), &path, &info)? {
+                file.set_permissions(fs::Permissions::from_mode(0o600))?;
+                rustix::fs::fchown(
+                    &file,
+                    Some(rustix::process::Uid::from_raw(uid)),
+                    Some(rustix::process::Gid::from_raw(gid)),
+                )?;
+            }
             file.sync_all()?;
             File::open(parent)?.sync_all()?;
             file
@@ -268,7 +289,7 @@ pub fn instances(
                 )
                 .open(&path)?
         };
-        verify_instance(&path, &file, uid, gid)?;
+        verify_instance(&path, &file, uid, gid, media.as_ref())?;
         rustix::fs::flock(
             file.as_fd(),
             rustix::fs::FlockOperation::NonBlockingLockExclusive,
@@ -280,18 +301,22 @@ pub fn instances(
             gid,
         });
     }
-    let locks = InstanceLocks { held: locks };
+    let locks = InstanceLocks { held: locks, media };
     locks.verify()?;
     Ok(locks)
 }
 
-pub fn business_directory(path: &Path, uid: u32, gid: u32) -> anyhow::Result<()> {
+pub fn business_directory(
+    path: &Path,
+    uid: u32,
+    gid: u32,
+    media: Option<&Media>,
+) -> anyhow::Result<()> {
     crate::contracts::normalized(path)?;
     if path.try_exists()? {
-        ensure!(
-            fs::symlink_metadata(path)?.is_dir(),
-            "business layout path is not a directory"
-        );
+        let info = fs::symlink_metadata(path)?;
+        ensure!(info.is_dir(), "business layout path is not a directory");
+        Media::fixed(media, path, &info)?;
         return Ok(());
     }
     ensure!(
@@ -299,8 +324,11 @@ pub fn business_directory(path: &Path, uid: u32, gid: u32) -> anyhow::Result<()>
         "business layout parent is missing"
     );
     fs::DirBuilder::new().mode(0o700).create(path)?;
-    crate::creation::record(path, &fs::symlink_metadata(path)?)?;
-    assign(path, uid, gid, true)?;
+    let info = fs::symlink_metadata(path)?;
+    crate::creation::record(path, &info)?;
+    if !Media::fixed(media, path, &info)? {
+        assign(path, uid, gid, true)?;
+    }
     File::open(path.parent().context("business parent missing")?)?.sync_all()?;
     Ok(())
 }

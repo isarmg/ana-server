@@ -1,6 +1,7 @@
 //! Authority for files created by one still unpublished installation.
 use crate::{
     contracts::ContextData,
+    media::Media,
     support::fs_safety::{AtomicFile, EntryName, PrivateDirectory},
 };
 use anyhow::{Context, ensure};
@@ -155,6 +156,7 @@ struct Active {
     journal: Journal,
     files: BTreeMap<PathBuf, bool>,
     directories: Vec<PathBuf>,
+    media: Option<Media>,
 }
 thread_local! {static ACTIVE:RefCell<Option<Active>>=const{RefCell::new(None)};}
 pub struct Session;
@@ -335,6 +337,7 @@ impl Session {
             journal,
             files,
             directories,
+            media: Media::declared(context, uid, gid)?,
         };
         validate(&active)?;
         save(&active)?;
@@ -425,7 +428,11 @@ fn verify_object(active: &Active, object: &Object) -> anyhow::Result<()> {
                 info.uid() == active.administrator_uid || info.uid() == active.journal.uid,
                 "created owner changed"
             );
-            ensure!(info.mode() & 0o7022 == 0, "created permissions changed");
+            ensure!(
+                Media::fixed(active.media.as_ref(), &object.path, &info)?
+                    || info.mode() & 0o7022 == 0,
+                "created permissions changed"
+            );
         }
     }
     Ok(())
@@ -490,7 +497,8 @@ pub fn record(path: &Path, info: &Metadata) -> anyhow::Result<()> {
         );
         ensure!(
             !active.journal.complete
-                && info.uid() == active.administrator_uid
+                && (info.uid() == active.administrator_uid
+                    || Media::fixed(active.media.as_ref(), path, info)?)
                 && (info.is_dir() || info.is_file())
                 && (directory || info.nlink() == 1),
             "new creation lacks administrator authority"
@@ -556,6 +564,7 @@ mod tests {
                 journal,
                 files,
                 directories: vec![state],
+                media: None,
             },
         )
     }

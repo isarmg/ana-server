@@ -19,7 +19,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import package
 import material_store
 from unit_validation import loaded_paths, match_bytes
-from host_tools import ServiceIdentityError, atomic, controlled_chain, coordinator_lock, directory, process, require_root, sealed_setup, service_identity
+from host_tools import ServiceIdentityError, atomic, controlled_chain, coordinator_lock, directory, process, require_root, sealed_setup, service_identity, verify_external_media
 
 class SecureRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, response, code, message, headers, url):
@@ -124,6 +124,7 @@ def resources(report):
 
 def verify_installed_units(root,manifest,report,timeout):
     identity=service_identity(manifest['identity']['product'],create=False)
+    verify_external_media(report,identity,require_lock=True)
     information=package.private_chain(Path(report['data_dir'])).lstat()
     if not stat.S_ISDIR(information.st_mode) or stat.S_IMODE(information.st_mode)!=0o700 or (information.st_uid,information.st_gid)!=identity:
         raise ServiceIdentityError('Private state ownership must match the fixed service UID and primary group before stopping writers.')

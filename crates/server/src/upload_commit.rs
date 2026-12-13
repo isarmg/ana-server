@@ -156,7 +156,7 @@ async fn complete_work(
     };
     let stage_to_publish = match state
         .storage
-        .inspect_object(
+        .inspect_durable_object(
             ready.account_path,
             ready.final_key,
             ready.request.content_size,
@@ -172,6 +172,7 @@ async fn complete_work(
             Some(staged_key) => Some(staged_key),
             None => return mark_unknown(state, &record, "deduplicated blob is missing").await,
         },
+        Err(error) if error.status.is_server_error() => return Err(error),
         Err(error) => {
             return mark_unknown(
                 state,
@@ -191,6 +192,7 @@ async fn complete_work(
             ) {
                 Ok(true) => None,
                 Ok(false) => Some(staged_key),
+                Err(error) if error.status.is_server_error() => return Err(error),
                 Err(error) => {
                     return mark_unknown(
                         state,
@@ -252,6 +254,11 @@ async fn complete_work(
             )
             .await
         {
+            if error.status.is_server_error() {
+                // An I/O failure may be transient or follow a successful rename.
+                // Keep finalizing so the next pass can recheck both names.
+                return Err(error);
+            }
             return mark_unknown(
                 state,
                 &record,
@@ -260,12 +267,6 @@ async fn complete_work(
             .await;
         }
         stop_at(failpoint, CommitFailpoint::Published)?;
-    } else {
-        // A process can die after rename and before the directory sync. A
-        // verified final file is sufficient, but sync its directory first.
-        state
-            .storage
-            .sync_blob_parent(ready.account_path, ready.final_key)?;
     }
 
     let outcome = commit_metadata_with_race_retry(state, &ready).await?;
