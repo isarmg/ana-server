@@ -5,4 +5,4 @@
 - [构建、测试与发行](development.md)及[管理后台开发](admin-web.md)。
 - [独立实现的兼容和验收边界](native-implementation.md)。
 - [服务与管理 API](runtime-reference.md)、[图库 API](gallery-api.md)及[安全边界](unsafe-audit.md)。
-- [当前发行说明](releases/3.0.0.md)。
+- [当前发行说明](releases/3.0.1.md)。

@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "ana-server"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "ana-protocol",
  "ana-server-installer",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "ana-server-installer"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "anyhow",
  "argon2",
