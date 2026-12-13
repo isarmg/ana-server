@@ -520,8 +520,20 @@ def main():
     phase('offline-administrator-reset')
     replacement = secrets.token_urlsafe(32)
     SECRETS.append(replacement)
-    reset = json.loads(run(*native, 'reset-password', '--username', 'admin@example.test',
-                           input=(replacement + '\n').encode()))
+    detached = []
+    try:
+        for path in (shared, root / 'logs', root / 'run'):
+            parked = path.with_name(path.name + '-detached')
+            path.rename(parked)
+            detached.append((path, parked))
+        reset = json.loads(run(*native, 'reset-password', '--username', 'admin@example.test',
+                               input=(replacement + '\n').encode()))
+        require(all(not path.exists() for path, _ in detached),
+                'Offline reset unexpectedly recreated a detached directory')
+    finally:
+        for path, parked in reversed(detached):
+            parked.rename(path)
+    verify_external_storage(external_media_inode)
     require(reset.get('product') == PRODUCT and reset.get('root') == str(root)
             and reset.get('initialized') is True, 'Packaged password reset failed to verify installed state')
     require(all(property_value('ActiveState', unit) == 'inactive' and property_value('MainPID', unit) == '0'

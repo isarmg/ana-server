@@ -48,6 +48,7 @@ pub async fn admin(
         "run offline commands as the dedicated non-root service account"
     );
     let init = matches!(action, AdminAction::Init { .. });
+    let reset = matches!(action, AdminAction::ResetPassword { .. });
     let context = contracts::ContextData::load(root, data_dir, storage_dir, bind, material)
         .context("verify the compiled Ana lifecycle contract")?;
     let layout = products::Layout::resolve(&context)?;
@@ -55,9 +56,13 @@ pub async fn admin(
         layout.data == data_dir && layout.media == storage_dir,
         "offline layout differs from service configuration"
     );
-    layout.check_state_directories(uid, gid)?;
+    layout.check_state_directories(uid, gid, reset)?;
     if init {
-        layout.require_empty_state()?;
+        match std::fs::symlink_metadata(&layout.database) {
+            Ok(_) => anyhow::bail!("initialization refuses an existing database"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     let credentials = match &action {
         AdminAction::Verify => None,
@@ -75,18 +80,23 @@ pub async fn admin(
         layout.require_empty_state()?;
         media::prepare_media(storage_dir)?;
     }
-    let media_lock = MediaLock::acquire(storage_dir)?;
-    if init {
-        media_lock.prepare_children()?;
-    }
-    layout.check_media(init)?;
-    if init {
-        layout.require_empty_media()?;
-    }
+    let media_lock = if reset {
+        None
+    } else {
+        let lock = MediaLock::acquire(storage_dir)?;
+        if init {
+            lock.prepare_children()?;
+        }
+        layout.check_media(init)?;
+        if init {
+            layout.require_empty_media()?;
+        }
+        Some(lock)
+    };
     if let Some((username, password)) = credentials {
         let hash = credentials::hash_password(&context.contract.credentials, password.expose())?;
         drop(password);
-        if init {
+        if let Some(media_lock) = &media_lock {
             let image = database::initial_image(&context, &username, &hash)
                 .await
                 .context("prepare and verify the initial Ana database")?;
@@ -99,7 +109,6 @@ pub async fn admin(
             database::check(&context)
                 .await
                 .context("verify Ana before password reset")?;
-            media_lock.verify()?;
             locks.verify()?;
             database::reset(&context, &username, &hash)
                 .await
@@ -107,7 +116,9 @@ pub async fn admin(
         }
     }
     let report = products::check(&context, &layout, uid, gid).await?;
-    media_lock.verify()?;
+    if let Some(media_lock) = &media_lock {
+        media_lock.verify()?;
+    }
     locks.verify()?;
     Ok(report)
 }

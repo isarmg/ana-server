@@ -90,6 +90,11 @@ impl MediaLock {
         Ok(lock)
     }
 
+    /// Transfer the named directory and its held flock without reopening it.
+    pub fn into_locked_directory(self) -> (PathBuf, File) {
+        (self.name, self.handle)
+    }
+
     pub(crate) fn prepare_children(&self) -> anyhow::Result<()> {
         self.verify()?;
         for name in ["uploads", "blobs"] {

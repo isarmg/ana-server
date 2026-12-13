@@ -37,9 +37,9 @@ pub(crate) struct UploadCommitGuard {
 }
 
 impl LocalStorage {
-    pub fn open_existing(root: PathBuf) -> anyhow::Result<Self> {
-        let files = RootedFs::new(&root)
-            .map_err(|error| anyhow::anyhow!("open media storage {}: {error}", root.display()))?;
+    pub(crate) fn open_existing(lock: ana_server_installer::MediaLock) -> anyhow::Result<Self> {
+        let (root, handle) = lock.into_locked_directory();
+        let files = RootedFs::from_directory(handle);
         for directory in ["uploads", "blobs"] {
             files
                 .require_directory(Path::new(directory))
@@ -609,9 +609,13 @@ impl LocalStorage {
         Ok(())
     }
 
+    pub(crate) fn verify_root(&self) -> std::io::Result<()> {
+        self.files.verify_root(&self.root_path)
+    }
+
     /// Health checks read directory identities, never create scratch files.
     pub(crate) fn check_readiness(&self) -> std::io::Result<()> {
-        self.files.verify_root(&self.root_path)?;
+        self.verify_root()?;
         for directory in ["uploads", "blobs"] {
             self.files.require_directory(Path::new(directory))?;
         }
@@ -869,6 +873,32 @@ mod tests {
         std::fs::rename(&root, dir.path().join("old")).unwrap();
         std::fs::create_dir(&root).unwrap();
         assert!(storage.check_readiness().is_err());
+    }
+
+    #[test]
+    fn storage_uses_and_retains_the_locked_directory_handle() -> anyhow::Result<()> {
+        use std::io::Read as _;
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("media");
+        std::fs::create_dir_all(root.join("uploads"))?;
+        std::fs::create_dir(root.join("blobs"))?;
+        std::fs::write(root.join("blobs/original"), b"locked directory")?;
+        let lock = ana_server_installer::MediaLock::acquire(&root)?;
+        let old = dir.path().join("old");
+        std::fs::rename(&root, &old)?;
+        std::fs::create_dir(&root)?;
+
+        let storage = LocalStorage::open_existing(lock)?;
+        let (mut file, _) = storage.files.open_read_std(Path::new("blobs/original"))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, b"locked directory");
+        assert!(storage.check_readiness().is_err());
+        assert!(ana_server_installer::MediaLock::acquire(&old).is_err());
+        drop(storage);
+        assert!(ana_server_installer::MediaLock::acquire(&old).is_ok());
+        Ok(())
     }
 
     #[tokio::test]

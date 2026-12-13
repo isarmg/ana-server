@@ -1,4 +1,5 @@
 type DirectoryNames = Box<dyn Iterator<Item = std::io::Result<std::ffi::OsString>> + Send>;
+type MountChild<'a> = (&'a str, Option<fn(&[u8]) -> bool>);
 
 #[cfg(target_os = "linux")]
 mod platform {
@@ -6,7 +7,7 @@ mod platform {
         fd::OwnedFd,
         fs::{
             AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags, Stat,
-            flock, fstat, fsync, mkdirat, open, openat2, renameat_with, statat, unlinkat,
+            flock, fstat, fsync, mkdirat, openat2, renameat_with, statat, unlinkat,
         },
         io::{Errno, dup},
     };
@@ -45,44 +46,27 @@ mod platform {
     }
 
     impl RootedFs {
+        #[cfg(test)]
         pub(crate) fn new(root_path: &Path) -> std::io::Result<Self> {
-            let root = File::from(
-                open(
-                    root_path,
-                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )
-                .map_err(std::io::Error::from)?,
-            );
-            if !root.metadata()?.is_dir() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "DATA_DIR is not a directory",
-                ));
-            }
-            let resolve =
-                ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_SYMLINKS;
-            openat2(
-                &root,
-                ".",
-                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            let root = rustix::fs::open(
+                root_path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
-                resolve,
-            )
-            .map_err(|error| {
-                std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    format!("Linux openat2 is required for secure DATA_DIR access: {error}"),
-                )
-            })?;
-            Ok(Self {
+            )?;
+            Ok(Self::from_directory(File::from(root)))
+        }
+
+        pub(crate) fn from_directory(root: File) -> Self {
+            Self {
                 inner: Arc::new(RootedFsInner {
                     root,
-                    resolve,
+                    resolve: ResolveFlags::BENEATH
+                        | ResolveFlags::NO_MAGICLINKS
+                        | ResolveFlags::NO_SYMLINKS,
                     #[cfg(test)]
                     before_operation: Mutex::new(None),
                 }),
-            })
+            }
         }
 
         pub(crate) fn verify_root(&self, path: &Path) -> std::io::Result<()> {
@@ -140,26 +124,37 @@ mod platform {
         pub(crate) fn require_same_mount(
             &self,
             root: &Path,
-            child: &Path,
-            subdirectories: Option<fn(&[u8]) -> bool>,
+            children: &[super::MountChild<'_>],
         ) -> std::io::Result<()> {
-            validate_relative(child)?;
             let account = self.open_directory(root, false)?;
             let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
             let resolve = self.inner.resolve | ResolveFlags::NO_XDEV;
-            let directory = openat2(account, child, flags, Mode::empty(), resolve)?;
-            if let Some(include) = subdirectories {
-                // Inspect names even if d_type says "file": a blocked shard must
-                // fail the check rather than be filtered out as a non-directory.
-                let mut entries = Dir::new(directory)?;
-                while let Some(entry) = entries.read() {
-                    let entry = entry?;
-                    let name = entry.file_name();
-                    if include(name.to_bytes()) {
-                        openat2(entries.fd()?, name, flags, Mode::empty(), resolve)
-                            .map_err(|error| std::io::Error::other(format!("{name:?}: {error}")))?;
+            for &(child, subdirectories) in children {
+                validate_relative(Path::new(child))?;
+                let check = || -> std::io::Result<()> {
+                    let directory = openat2(&account, child, flags, Mode::empty(), resolve)?;
+                    if let Some(include) = subdirectories {
+                        // Check the matching names even if d_type isn't a directory.
+                        let mut entries = Dir::new(directory)?;
+                        while let Some(entry) = entries.read() {
+                            let entry = entry?;
+                            let name = entry.file_name();
+                            if include(name.to_bytes()) {
+                                openat2(entries.fd()?, name, flags, Mode::empty(), resolve)
+                                    .map_err(|error| {
+                                        std::io::Error::other(format!("{name:?}: {error}"))
+                                    })?;
+                            }
+                        }
                     }
-                }
+                    Ok(())
+                };
+                check().map_err(|error| {
+                    std::io::Error::new(
+                        error.kind(),
+                        format!("invalid {child} directory or nested mount: {error}"),
+                    )
+                })?;
             }
             Ok(())
         }
@@ -532,8 +527,13 @@ mod platform {
     pub(crate) struct RootedFs;
 
     impl RootedFs {
+        #[cfg(test)]
         pub(crate) fn new(_root_path: &Path) -> std::io::Result<Self> {
             Err(unsupported())
+        }
+
+        pub(crate) fn from_directory(_root: std::fs::File) -> Self {
+            Self
         }
 
         pub(crate) fn ensure_dir(&self, _path: &Path) -> std::io::Result<()> {
@@ -558,8 +558,7 @@ mod platform {
         pub(crate) fn require_same_mount(
             &self,
             _root: &Path,
-            _child: &Path,
-            _subdirectories: Option<fn(&[u8]) -> bool>,
+            _children: &[super::MountChild<'_>],
         ) -> std::io::Result<()> {
             Err(unsupported())
         }

@@ -22,7 +22,7 @@ journalctl --utc -u ana-server.service
 |---|---|
 | 配置拒绝 | 核对实际 ROOT、文件属主和组权限、额外 ACL 及 systemd 访问范围。配置保持管理员控制。 |
 | 状态不兼容 | 用服务账号在停服状态运行 `ana-server --root ROOT verify`，保留原库和错误记录。旧结构的切换见[安装指南](server-release-readme.md#从结构修订-1-切换)。 |
-| 登录返回 429 | 等待当前数据库的统计窗口结束。忘记管理员密码时先停服，再用服务账号执行 `ana-server --root ROOT reset-password --username admin@example.com`。它只重置该管理员并注销其现有会话。 |
+| 登录返回 429 | 等待当前数据库的统计窗口结束。忘记管理员密码时先停服，再用服务账号执行 `ana-server --root ROOT reset-password --username admin@example.com`。它只重置该管理员并注销其现有会话，不需要挂载媒体盘。 |
 | 存储容量拒绝 | 检查目标分区空间、账号用量和业务配额。依据保留策略回收已确认可清理的材料。 |
 
 排障保存请求 ID、发生时间和同一次启动的错误。日志对外分享前需脱敏。

@@ -55,11 +55,11 @@ pub async fn serve(config: Config) -> Result<()> {
     enable_runtime_logging(&config.root)?;
     tracing::info!(event = "common.config.loaded");
     let pool = database::connect_validated_location(&runtime_lock.database_path()?).await?;
-    let storage = LocalStorage::open_existing(config.storage_dir.clone())?;
+    let storage = LocalStorage::open_existing(media_lock)?;
     storage.verify_account_assignments(&pool).await?;
-    let state = build_state(&config, pool, storage);
     instance.verify_identity()?;
-    media_lock.verify()?;
+    storage.verify_root()?;
+    let state = build_state(&config, pool, storage);
     reconcile_at_startup(&state, &runtime_lock).await?;
     let runtime = crate::platform::server_runtime::ServerRuntime::new();
     let app = routes::router(state.clone(), runtime.clone());

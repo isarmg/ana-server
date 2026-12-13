@@ -73,10 +73,21 @@ impl Layout {
         })
     }
 
-    pub fn check_state_directories(&self, uid: u32, gid: u32) -> anyhow::Result<()> {
-        for path in &self.private {
-            private(path, uid, gid, true)
-                .context("pre-create state, logs and run as service-owned 0700 directories")?;
+    pub fn check_state_directories(
+        &self,
+        uid: u32,
+        gid: u32,
+        database_only: bool,
+    ) -> anyhow::Result<()> {
+        let paths = if database_only {
+            std::slice::from_ref(&self.data)
+        } else {
+            &self.private
+        };
+        for path in paths {
+            private(path, uid, gid, true).with_context(|| {
+                format!("{} must be a service-owned 0700 directory", path.display())
+            })?;
         }
         Ok(())
     }

@@ -1,7 +1,7 @@
 //! Account directories are storage boundaries, not just distinct SQLite strings.
 use std::collections::{BTreeSet, HashSet};
 
-use anyhow::Context as _;
+use futures_util::TryStreamExt as _;
 use sqlx::SqlitePool;
 
 use super::{AppError, LocalStorage, Path, PathBuf, StorageKey};
@@ -31,8 +31,7 @@ fn overlaps(names: &BTreeSet<PathBuf>, path: &Path) -> bool {
 }
 
 impl AccountAssignments<'_> {
-    fn resolve(&self, raw: &str) -> Result<Placement, AppError> {
-        let key = StorageKey::parse(raw)?;
+    fn resolve(&self, key: &StorageKey) -> Result<Placement, AppError> {
         if key.first_component().is_some_and(|name| {
             name.trim_end_matches(['.', ' '])
                 .eq_ignore_ascii_case("uploads")
@@ -41,7 +40,8 @@ impl AccountAssignments<'_> {
                 "storage_path uses a reserved server directory",
             ));
         }
-        let folded: PathBuf = raw
+        let folded: PathBuf = key
+            .0
             .split('/')
             .map(|part| part.trim_end_matches(['.', ' ']).to_uppercase())
             .collect();
@@ -70,7 +70,11 @@ impl AccountAssignments<'_> {
     }
 
     pub(crate) fn reserve(&mut self, raw: &str) -> Result<bool, AppError> {
-        let placement = self.resolve(raw)?;
+        self.reserve_key(&StorageKey::parse(raw)?)
+    }
+
+    fn reserve_key(&mut self, key: &StorageKey) -> Result<bool, AppError> {
+        let placement = self.resolve(key)?;
         self.ancestors.extend(placement.prefixes);
         if let Some(id) = placement.leaf {
             self.roots.insert(id);
@@ -82,24 +86,24 @@ impl AccountAssignments<'_> {
     }
 
     pub(crate) fn check(&self, raw: &str) -> Result<(), AppError> {
-        self.resolve(raw).map(drop)
+        self.resolve(&StorageKey::parse(raw)?).map(drop)
     }
 
     pub(crate) fn prepare(&self, raw: &str) -> Result<(), AppError> {
         let key = StorageKey::parse(raw)?;
         self.storage.files.ensure_dir(key.as_path())?;
-        let resolved = self.resolve(raw)?;
+        let resolved = self.resolve(&key)?;
         if resolved.leaf.is_none() {
             return Err(AppError::conflict("account directory is unavailable"));
         }
         for child in ["staging", "objects"] {
             self.storage.files.ensure_dir(&key.join(child))?;
         }
-        self.storage.check_account_layout(raw).map_err(|error| {
+        self.storage.check_account_layout(&key).map_err(|error| {
             tracing::error!(?error, "account storage layout differs");
             AppError::conflict("account storage layout is not usable")
         })?;
-        if self.resolve(raw)?.leaf != resolved.leaf {
+        if self.resolve(&key)?.leaf != resolved.leaf {
             return Err(AppError::conflict(
                 "account directory changed during validation",
             ));
@@ -124,41 +128,35 @@ impl LocalStorage {
     }
 
     pub(crate) async fn verify_account_assignments(&self, pool: &SqlitePool) -> anyhow::Result<()> {
-        let paths = sqlx::query_scalar::<_, String>("SELECT storage_path FROM accounts")
-            .fetch_all(pool)
-            .await?;
-        // Detect account overlap before checking each directory structure.
+        let mut paths =
+            sqlx::query_scalar::<_, String>("SELECT storage_path FROM accounts").fetch(pool);
         let mut assignments = self.account_assignments()?;
-        for path in &paths {
+        while let Some(path) = paths.try_next().await? {
+            let key = StorageKey::parse(&path)
+                .map_err(|error| anyhow::anyhow!("invalid account storage {path:?}: {error}"))?;
             anyhow::ensure!(
-                assignments.reserve(path).map_err(|error| {
+                assignments.reserve_key(&key).map_err(|error| {
                     anyhow::anyhow!("invalid account storage {path:?}: {error}")
                 })?,
                 "account storage {path:?} is missing; check the mounted media before starting"
             );
-        }
-        for path in paths {
-            self.check_account_layout(&path).map_err(|error| {
+            self.check_account_layout(&key).map_err(|error| {
                 anyhow::anyhow!("cannot safely publish account media in {path:?}: {error:#}")
             })?;
         }
         Ok(())
     }
 
-    fn check_account_layout(&self, raw: &str) -> anyhow::Result<()> {
+    fn check_account_layout(&self, key: &StorageKey) -> std::io::Result<()> {
         fn is_shard(name: &[u8]) -> bool {
             name.len() == 2 && name.iter().all(u8::is_ascii_hexdigit)
         }
 
-        let key = StorageKey::parse(raw)?;
         // Read the mount boundary without publishing synthetic objects.
-        for child in ["staging", "objects"] {
-            let subdirectories = (child == "objects").then_some(is_shard as fn(&[u8]) -> bool);
-            self.files
-                .require_same_mount(key.as_path(), Path::new(child), subdirectories)
-                .with_context(|| format!("invalid {child} directory or nested mount"))?;
-        }
-        Ok(())
+        self.files.require_same_mount(
+            key.as_path(),
+            &[("staging", None), ("objects", Some(is_shard))],
+        )
     }
 
     #[cfg(test)]

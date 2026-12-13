@@ -187,12 +187,16 @@ async fn account_assignment_resolves_aliases_before_any_writes() {
 }
 
 #[tokio::test]
-async fn startup_checks_all_account_roots_before_probing_any_account() {
+async fn startup_rejects_overlapping_account_roots_without_writes() {
     let workspace = TestWorkspace::new();
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     seed_account(&pool, "albums/first", "first").await;
     seed_account(&pool, "albums/first/nested", "nested").await;
-    std::fs::create_dir_all(workspace.data().join("albums/first/nested")).unwrap();
+    for root in ["albums/first", "albums/first/nested"] {
+        for child in ["staging", "objects"] {
+            std::fs::create_dir_all(workspace.data().join(root).join(child)).unwrap();
+        }
+    }
     let before = storage_snapshot(&workspace.data());
     let failure = state
         .storage
