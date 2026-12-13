@@ -181,28 +181,58 @@ async fn complete_work(
             .await;
         }
     };
-    if record.commit_state == COMMIT_STARTED {
-        if let Some(staged_key) = stage_to_publish {
-            if let Err(error) = state
-                .storage
-                .assemble_commit(
-                    ready.account_path,
-                    ready.upload_id,
-                    &ready.request.parts,
-                    staged_key,
-                    ready.request.content_size,
-                    &ready.request.content_blake3,
-                )
-                .await
-            {
-                tracing::warn!(upload_id = %upload_id, ?error, "failed to assemble upload commit");
-                if error.status == StatusCode::CONFLICT {
-                    return mark_failed(state, upload_id, error.message()).await;
+    let stage_to_assemble = if let Some(staged_key) = stage_to_publish {
+        match record.commit_state.as_str() {
+            COMMIT_STARTED => Some(staged_key),
+            _ => match state.storage.commit_stage_exists(
+                ready.account_path,
+                ready.upload_id,
+                staged_key,
+            ) {
+                Ok(true) => None,
+                Ok(false) => Some(staged_key),
+                Err(error) => {
+                    return mark_unknown(
+                        state,
+                        &record,
+                        &format!("cannot safely inspect staged blob: {error}"),
+                    )
+                    .await;
                 }
-                return Err(error);
-            }
-            stop_at(failpoint, CommitFailpoint::StageFsync)?;
+            },
         }
+    } else {
+        None
+    };
+    if let Some(staged_key) = stage_to_assemble {
+        // Recovery checks the final object first. If neither name exists,
+        // rebuild only from all the independently verified durable parts.
+        if let Err(error) = state
+            .storage
+            .assemble_commit(
+                ready.account_path,
+                ready.upload_id,
+                &ready.request.parts,
+                staged_key,
+                ready.request.content_size,
+                &ready.request.content_blake3,
+            )
+            .await
+        {
+            tracing::warn!(upload_id = %upload_id, ?error, "failed to assemble upload commit");
+            if error.status == StatusCode::CONFLICT {
+                // At finalizing, preserve evidence if recovery cannot prove
+                // either a safe final object or its complete source parts.
+                if record.commit_state == FINALIZING {
+                    return mark_unknown(state, &record, error.message()).await;
+                }
+                return mark_failed(state, upload_id, error.message()).await;
+            }
+            return Err(error);
+        }
+        stop_at(failpoint, CommitFailpoint::StageFsync)?;
+    }
+    if record.commit_state == COMMIT_STARTED {
         transition_to_finalizing(&state.pool, upload_id).await?;
         stop_at(failpoint, CommitFailpoint::Finalizing)?;
     }
@@ -230,6 +260,12 @@ async fn complete_work(
             .await;
         }
         stop_at(failpoint, CommitFailpoint::Published)?;
+    } else {
+        // A process can die after rename and before the directory sync. A
+        // verified final file is sufficient, but sync its directory first.
+        state
+            .storage
+            .sync_blob_parent(ready.account_path, ready.final_key)?;
     }
 
     let outcome = commit_metadata_with_race_retry(state, &ready).await?;

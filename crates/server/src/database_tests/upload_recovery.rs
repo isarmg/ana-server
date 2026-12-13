@@ -114,8 +114,8 @@ async fn upload_commit_recovers_every_durable_crash_boundary_after_restart() {
         (CommitStarted, "commit_started", false, false),
         (StageFsync, "commit_started", true, false),
         (Finalizing, "finalizing", true, false),
-        (Published, "finalizing", true, true),
-        (MetadataCommitted, "committed", true, true),
+        (Published, "finalizing", false, true),
+        (MetadataCommitted, "committed", false, true),
     ] {
         let workspace = TestWorkspace::new();
         let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
@@ -197,8 +197,8 @@ async fn committed_upload_replay_succeeds_while_stage_cleanup_is_blocked() {
             .await
             .unwrap();
     let stage = workspace.data().join(&staged_key);
-    // A directory at the stage path blocks unlink. The final object is separate.
-    std::fs::remove_file(&stage).unwrap();
+    // Rename consumes the stage. A new directory there still blocks orphan cleanup.
+    assert!(!stage.exists());
     std::fs::create_dir(&stage).unwrap();
 
     let replay = upload_commit::complete(&state, upload, account)
@@ -256,6 +256,32 @@ async fn completion_rejects_a_simultaneous_retry_then_replays_the_receipt() {
         .await
         .unwrap();
     assert_eq!(outcome, retry);
+    close_test_state(state, pool).await;
+}
+
+#[tokio::test]
+async fn finalizing_rebuilds_when_neither_publication_name_survives() {
+    let workspace = TestWorkspace::new();
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    let (account, device) = seed_account(&pool, "blobs/lost-stage", "lost-stage").await;
+    let content = b"verified parts survive";
+    let upload = seed_received_upload(&state, account, device, content, "lost-stage").await;
+    upload_commit::complete_with_failpoint(&state, upload, account, CommitFailpoint::Finalizing)
+        .await
+        .unwrap_err();
+    let before = UploadAtBoundary::load(&pool, upload).await;
+    assert_eq!(before.commit_state, "finalizing");
+    std::fs::remove_file(workspace.data().join(before.staged_key.unwrap())).unwrap();
+    let final_object = workspace.data().join(before.final_key);
+    assert!(!final_object.exists());
+    close_test_state(state, pool).await;
+
+    let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
+    assert_eq!(
+        UploadAtBoundary::load(&pool, upload).await.commit_state,
+        "committed"
+    );
+    assert_eq!(std::fs::read(final_object).unwrap(), content);
     close_test_state(state, pool).await;
 }
 

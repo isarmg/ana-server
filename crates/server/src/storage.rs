@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use ana_protocol::UploadPartSpec;
+use anyhow::Context as _;
 use axum::{body::Body, http::StatusCode};
 use futures_util::TryStreamExt as _;
 use tokio::{
@@ -36,10 +37,19 @@ pub(crate) struct UploadCommitGuard {
 }
 
 impl LocalStorage {
-    pub fn open_existing(root: PathBuf) -> Result<Self, AppError> {
-        let files = RootedFs::new(&root)?;
-        files.require_directory(Path::new("uploads"))?;
-        files.require_directory(Path::new("blobs"))?;
+    pub fn open_existing(root: PathBuf) -> anyhow::Result<Self> {
+        let files = RootedFs::new(&root)
+            .map_err(|error| anyhow::anyhow!("open media storage {}: {error}", root.display()))?;
+        for directory in ["uploads", "blobs"] {
+            files
+                .require_directory(Path::new(directory))
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "open media directory {}: {error}",
+                        root.join(directory).display()
+                    )
+                })?;
+        }
         Ok(Self {
             files,
             #[cfg(all(test, target_os = "linux"))]
@@ -187,15 +197,19 @@ impl LocalStorage {
         mut temporary: TemporaryPart,
     ) -> Result<(), AppError> {
         let final_path = self.part_path(upload_id, spec.index);
-        if self.files.link_no_replace(temporary.path(), &final_path)? {
-            return temporary.remove();
+        if self
+            .files
+            .rename_no_replace(temporary.path(), &final_path)?
+        {
+            temporary.remove_on_drop = false;
+            return Ok(());
         }
         let existing = self
             .inspect_file(&final_path, spec.size, &spec.blake3)
             .await;
         temporary.remove()?;
         match existing? {
-            ObjectState::Matches => Ok(()),
+            ObjectState::Matches => Ok(self.files.sync_parent(&final_path)?),
             ObjectState::Missing | ObjectState::Mismatch => Err(AppError::conflict(
                 "stored part conflicts with upload manifest",
             )),
@@ -378,6 +392,20 @@ impl LocalStorage {
         }
     }
 
+    pub(crate) fn commit_stage_exists(
+        &self,
+        configured_path: &str,
+        upload_id: Uuid,
+        staged_key: &str,
+    ) -> Result<bool, AppError> {
+        let staged = commit_stage_key(configured_path, upload_id, staged_key)?;
+        match self.files.open_read_std(staged.as_path()) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub(crate) async fn publish_commit(
         &self,
         configured_path: &str,
@@ -402,8 +430,9 @@ impl LocalStorage {
             .parent()
             .ok_or_else(invalid_storage_key)?;
         self.files.ensure_dir(parent)?;
-        self.files
-            .link_no_replace(staged.as_path(), final_blob.as_path())?;
+        let renamed = self
+            .files
+            .rename_no_replace(staged.as_path(), final_blob.as_path())?;
         if self
             .inspect_file(final_blob.as_path(), expected_size, expected_blake3)
             .await?
@@ -413,7 +442,19 @@ impl LocalStorage {
                 "final blob conflicts with upload manifest",
             ));
         }
+        if !renamed {
+            self.files.sync_parent(final_blob.as_path())?;
+        }
         Ok(())
+    }
+
+    pub(crate) fn sync_blob_parent(
+        &self,
+        configured_path: &str,
+        final_key: &str,
+    ) -> Result<(), AppError> {
+        let final_blob = scoped_blob_key(configured_path, final_key)?;
+        Ok(self.files.sync_parent(final_blob.as_path())?)
     }
 
     pub(crate) fn remove_commit_stage(
@@ -539,6 +580,67 @@ impl LocalStorage {
         Ok(first.0 == second.0
             || first.is_strict_descendant_of(&second)
             || second.is_strict_descendant_of(&first))
+    }
+
+    /// Validate the media filesystem before accepting requests, independently
+    /// for upload parts and the default object tree.
+    pub(crate) async fn verify_publication(&self, storage_root: &Path) -> anyhow::Result<()> {
+        for directory in ["uploads", "blobs"] {
+            self.probe_publication(Path::new(directory))
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "media storage {} cannot safely publish files: {error:#}",
+                        storage_root.join(directory).display()
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
+    async fn probe_publication(&self, directory: &Path) -> anyhow::Result<()> {
+        let nonce = Uuid::new_v4();
+        let source = directory.join(format!(".ana-server-publication-{nonce}.tmp"));
+        let destination = directory.join(format!(".ana-server-publication-{nonce}.check"));
+        let (mut temporary, mut file) =
+            TemporaryPart::create(self.files.clone(), source).context("create temporary file")?;
+        let (mut existing, mut checked_file) =
+            TemporaryPart::create(self.files.clone(), destination)
+                .context("create no-clobber sentinel")?;
+        file.write_all(b"ana-publication-source")
+            .await
+            .context("write temporary file")?;
+        checked_file
+            .write_all(b"ana-publication-sentinel")
+            .await
+            .context("write sentinel")?;
+        file.sync_all().await.context("sync temporary file")?;
+        checked_file.sync_all().await.context("sync sentinel")?;
+        drop(file);
+        drop(checked_file);
+        anyhow::ensure!(
+            !self
+                .files
+                .rename_no_replace(temporary.path(), existing.path())
+                .context("try renameat2(RENAME_NOREPLACE) against existing file")?,
+            "no-replace rename accepted an existing destination"
+        );
+        self.files
+            .remove_file(existing.path())
+            .context("remove sentinel and sync directory")?;
+        existing.remove_on_drop = false;
+        anyhow::ensure!(
+            self.files
+                .rename_no_replace(temporary.path(), existing.path())
+                .context("renameat2(RENAME_NOREPLACE) and sync directory")?,
+            "temporary publication destination was unexpectedly recreated"
+        );
+        temporary.remove_on_drop = false;
+        self.files
+            .remove_file(existing.path())
+            .context("remove published probe and sync directory")?;
+        existing.remove_on_drop = false;
+        Ok(())
     }
 
     /// Exercise the same local create/write/fsync/remove path required by uploads.
@@ -793,6 +895,30 @@ mod tests {
     use std::{os::unix::fs::symlink, time::Duration};
     use tokio::{io::AsyncReadExt, task::JoinSet};
     use tokio_util::io::ReaderStream;
+
+    #[tokio::test]
+    async fn publication_probe_preserves_files_and_leaves_no_temporary_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = LocalStorage::new(root.path().to_path_buf()).await.unwrap();
+        std::fs::write(root.path().join("uploads/keep"), b"existing").unwrap();
+        storage.verify_publication(root.path()).await.unwrap();
+        assert_eq!(
+            std::fs::read(root.path().join("uploads/keep")).unwrap(),
+            b"existing"
+        );
+        assert_eq!(
+            std::fs::read_dir(root.path().join("uploads"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_dir(root.path().join("blobs"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
 
     #[tokio::test]
     async fn interrupted_upload_chunk_retries_only_when_storage_is_full() {

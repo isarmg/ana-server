@@ -5,8 +5,8 @@ mod platform {
     use rustix::{
         fd::OwnedFd,
         fs::{
-            AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, ResolveFlags, Stat, flock, fstat,
-            fsync, linkat, mkdirat, open, openat2, statat, unlinkat,
+            AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags, Stat,
+            flock, fstat, fsync, mkdirat, open, openat2, renameat_with, statat, unlinkat,
         },
         io::{Errno, dup},
     };
@@ -272,7 +272,9 @@ mod platform {
             }
         }
 
-        pub(crate) fn link_no_replace(
+        /// Atomically publish a complete file without clobbering an existing name.
+        /// The source name is consumed on success, retained if the target exists.
+        pub(crate) fn rename_no_replace(
             &self,
             source: &Path,
             destination: &Path,
@@ -282,21 +284,22 @@ mod platform {
             self.run_before_operation_hook();
             let source_parent = self.open_parent(source, false)?;
             let destination_parent = self.open_parent(destination, false)?;
-            let source_metadata = statat(
+            // Retain an inode reference across rename and verify the published name.
+            let source_inode = openat2(
                 &source_parent.fd,
                 &source_parent.name,
-                AtFlags::SYMLINK_NOFOLLOW,
+                OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+                self.inner.resolve,
             )
             .map_err(std::io::Error::from)?;
-            if FileType::from_raw_mode(source_metadata.st_mode) != FileType::RegularFile {
-                return Err(unsafe_entry("refusing to publish a non-regular object"));
-            }
-            match linkat(
+            let source_metadata = require_regular(&source_inode)?;
+            match renameat_with(
                 &source_parent.fd,
                 &source_parent.name,
                 &destination_parent.fd,
                 &destination_parent.name,
-                AtFlags::empty(),
+                RenameFlags::NOREPLACE,
             ) {
                 Ok(()) => {}
                 Err(Errno::EXIST) => return Ok(false),
@@ -306,22 +309,19 @@ mod platform {
                 &destination_parent.fd,
                 &destination_parent.name,
                 AtFlags::SYMLINK_NOFOLLOW,
-            );
-            let published_is_source = published.is_ok_and(|metadata| {
-                FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile
-                    && metadata.st_dev == source_metadata.st_dev
-                    && metadata.st_ino == source_metadata.st_ino
-            });
-            if !published_is_source {
-                let _ = unlinkat(
-                    &destination_parent.fd,
-                    &destination_parent.name,
-                    AtFlags::empty(),
-                );
-                let _ = fsync(&destination_parent.fd);
+            )
+            .map_err(std::io::Error::from)?;
+            if FileType::from_raw_mode(published.st_mode) != FileType::RegularFile
+                || published.st_dev != source_metadata.st_dev
+                || published.st_ino != source_metadata.st_ino
+            {
+                // Do not remove anything at an unexpected identity.
                 return Err(unsafe_entry("published object identity changed"));
             }
             fsync(&destination_parent.fd).map_err(std::io::Error::from)?;
+            if source.parent() != destination.parent() {
+                fsync(&source_parent.fd).map_err(std::io::Error::from)?;
+            }
             Ok(true)
         }
 
@@ -519,7 +519,7 @@ mod platform {
             Err(unsupported())
         }
 
-        pub(crate) fn link_no_replace(
+        pub(crate) fn rename_no_replace(
             &self,
             _source: &Path,
             _destination: &Path,
