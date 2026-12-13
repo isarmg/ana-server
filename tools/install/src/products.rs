@@ -1,9 +1,5 @@
-//! The installed contract must describe exactly one Ana instance. All three
-//! offline commands share this plan; none can create or chown a directory.
-use crate::{
-    contracts::{ContextData, PathSpec, normalized},
-    media::Media,
-};
+//! The installed contract describes one Ana instance and its actual directories.
+use crate::contracts::{ContextData, PathSpec, normalized};
 use anyhow::{Context, ensure};
 use serde_json::Value;
 use std::{
@@ -18,7 +14,7 @@ pub struct Layout {
     pub database: PathBuf,
     pub media: PathBuf,
     private: [PathBuf; 3],
-    pub locks: [PathBuf; 3],
+    pub locks: [PathBuf; 2],
 }
 
 impl Layout {
@@ -29,10 +25,6 @@ impl Layout {
         };
         let data = context.data_dir.clone();
         let media = context.path(storage)?;
-        let name = media
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("missing media directory name")?;
         let private = [
             data.clone(),
             context.root.join("logs"),
@@ -42,7 +34,6 @@ impl Layout {
         let locks = [
             data.join(".state-instance.lock"),
             data.join(".ana-server.sqlite3.ana-server.lock"),
-            media.with_file_name(format!(".{name}.ana-server.lock")),
         ];
         let exact = |specs: &[PathSpec], expected: &[PathBuf]| -> anyhow::Result<bool> {
             let actual = specs
@@ -56,6 +47,7 @@ impl Layout {
         let lock_specs: Vec<_> = definitions
             .runtime_locks
             .iter()
+            .filter(|lock| matches!(lock.kind, crate::contracts::RuntimeLockKind::File))
             .map(|lock| lock.path.clone())
             .collect();
         ensure!(
@@ -81,10 +73,19 @@ impl Layout {
         })
     }
 
-    pub fn check_directories(&self, uid: u32, gid: u32) -> anyhow::Result<()> {
+    pub fn check_state_directories(&self, uid: u32, gid: u32) -> anyhow::Result<()> {
         for path in &self.private {
             private(path, uid, gid, true)
                 .context("pre-create state, logs and run as service-owned 0700 directories")?;
+        }
+        Ok(())
+    }
+
+    pub fn check_media(&self, writable: bool) -> anyhow::Result<()> {
+        use rustix::fs::Access;
+        let mut access = Access::READ_OK | Access::EXEC_OK;
+        if writable {
+            access |= Access::WRITE_OK;
         }
         for path in [
             self.media.clone(),
@@ -92,15 +93,13 @@ impl Layout {
             self.media.join("blobs"),
         ] {
             normalized(&path)?;
-            let info = fs::symlink_metadata(&path)
-                .context("pre-create storage_dir and its uploads and blobs subdirectories")?;
-            ensure!(
-                info.is_dir() && info.mode() & 0o4002 == 0,
-                "unsafe Ana media directory"
-            );
+            let info = fs::symlink_metadata(&path).context(
+                "Ana media directory is missing; check the configured mount and initialization",
+            )?;
+            ensure!(info.is_dir(), "unsafe Ana media directory");
             if rustix::process::geteuid().as_raw() != 0 {
-                rustix::fs::access(&path,rustix::fs::Access::READ_OK | rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK)
-                    .context("Ana media directories must be readable, writable and searchable by the service account")?;
+                rustix::fs::access(&path, access)
+                    .context("service account cannot access Ana media directories")?;
             }
         }
         Ok(())
@@ -119,7 +118,18 @@ impl Layout {
         Ok(())
     }
 
+    pub fn require_empty_media(&self) -> anyhow::Result<()> {
+        for name in ["uploads", "blobs"] {
+            ensure!(
+                fs::read_dir(self.media.join(name))?.next().is_none(),
+                "init refuses to adopt an existing Ana media store"
+            );
+        }
+        Ok(())
+    }
+
     pub fn require_empty_state(&self) -> anyhow::Result<()> {
+        let media_base = self.media.as_path();
         // If media lives below state, only its exact pre-created ancestors and
         // the media subtree may survive initialization. Never walk media data.
         let mut next = Some(self.data.clone());
@@ -130,11 +140,11 @@ impl Layout {
             for entry in fs::read_dir(path)? {
                 let entry = entry?;
                 let child = entry.path();
-                if self.locks.contains(&child) || child == self.media {
+                if self.locks.contains(&child) || child == media_base {
                     continue;
                 }
                 ensure!(
-                    self.media.starts_with(&child) && entry.file_type()?.is_dir(),
+                    media_base.starts_with(&child) && entry.file_type()?.is_dir(),
                     "initialization refuses an existing database or unknown state"
                 );
                 next = Some(child);
@@ -166,13 +176,7 @@ pub async fn check(
     uid: u32,
     gid: u32,
 ) -> anyhow::Result<Value> {
-    layout.check_directories(uid, gid)?;
     layout.check_database(uid, gid)?;
-    let media = Media::declared(context, uid, gid)?;
-    for spec in &context.contract.resources.business_directories {
-        let path = context.path(spec)?;
-        Media::fixed(media.as_ref(), &path, &fs::symlink_metadata(&path)?)?;
-    }
     crate::database::check(context)
         .await
         .context("verify Ana schema, database integrity and administrator state")?;

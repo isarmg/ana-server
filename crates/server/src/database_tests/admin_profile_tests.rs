@@ -121,7 +121,9 @@ async fn account_assignment_resolves_aliases_before_any_writes() {
     let (state, pool) = test_state(&workspace.database(), &workspace.data()).await;
     let (account, _) = seed_account(&pool, "blobs/editor", "editor").await;
     seed_account(&pool, "photos/Library", "owner").await;
-    std::fs::create_dir_all(workspace.data().join("photos/Library")).unwrap();
+    for child in ["staging", "objects"] {
+        std::fs::create_dir_all(workspace.data().join("photos/Library").join(child)).unwrap();
+    }
     let app = test_router(state.clone()).await;
     let administrator = sign_in_administrator(&app).await;
     let path = format!("/api/v1/admin/users/{account}");
@@ -170,7 +172,7 @@ async fn account_assignment_resolves_aliases_before_any_writes() {
             .await
             .unwrap();
         for root in ["photos/library", "photos/Library"] {
-            for child in ["staging", "objects/00"] {
+            for child in ["staging", "objects"] {
                 assert_eq!(
                     std::fs::read_dir(workspace.data().join(root).join(child))
                         .unwrap()

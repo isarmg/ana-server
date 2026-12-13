@@ -77,8 +77,7 @@ async fn startup_cleans_abandoned_part_temporaries_without_touching_live_upload_
         abandoned.is_file(),
         "ordinary reconciliation can run during a live PUT"
     );
-    let lock = crate::runtime_lock::RuntimeLock::acquire(&workspace.database(), &workspace.data())
-        .unwrap();
+    let lock = crate::runtime_lock::RuntimeLock::acquire(&workspace.database()).unwrap();
     crate::startup::reconcile_at_startup(&state, &lock)
         .await
         .unwrap();

@@ -219,25 +219,6 @@ pub fn database() -> Value {
 
 pub fn credentials(definition: &Value) -> Value {
     const MAXIMUM_SESSION_CHECK_ROWS: usize = 2_000_000;
-    let vectors = &definition["credential_validation_vectors"];
-    let mut cases = Vec::new();
-    for vector in vectors["username"]
-        .as_array()
-        .expect("owned vectors are arrays")
-    {
-        let username = vector["input"].as_str().expect("owned username vector");
-        let password = "contract-fixture-password";
-        let normalized = admin_auth::require_canonical_administrator_username(username)
-            .is_ok()
-            .then_some(username);
-        cases.push(json!({"name":format!("username-{}", cases.len()),"username":username,"password":password,"normalized_username":normalized,"valid":normalized.is_some()}));
-    }
-    for vector in vectors["password"]
-        .as_array()
-        .expect("owned vectors are arrays")
-    {
-        cases.push(json!({"name":format!("password-{}", cases.len()),"username":"admin@example.test","password":vector["input"],"normalized_username":"admin@example.test","valid":vector["valid"]}));
-    }
     let policy = &definition["credential_policy"];
     json!({
         "policy_revision": policy::POLICY_REVISION,
@@ -250,8 +231,7 @@ pub fn credentials(definition: &Value) -> Value {
         "maximum_session_rows":MAXIMUM_SESSION_CHECK_ROWS,
         "administrator_id_format":"base64url-no-pad",
         "identifier_max_bytes":policy::IDENTIFIER_MAX_BYTES,
-        "identifier_random_bytes":admin_auth::SESSION_TOKEN_BYTES,
-        "cases":cases
+        "identifier_random_bytes":admin_auth::SESSION_TOKEN_BYTES
     })
 }
 

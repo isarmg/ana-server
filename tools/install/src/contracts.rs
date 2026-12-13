@@ -53,12 +53,24 @@ model!(Argon {
     output_bytes: usize,
     salt_bytes: usize
 });
-model!(CredentialCase { name:String, username:String, password:String, normalized_username:Option<String>, valid:bool });
-model!(Credentials { policy_revision:u32, username:Username, password:Password, argon2:Argon, administrator_query:String, session_query:String, administrator_id_format:String, identifier_max_bytes:usize, identifier_random_bytes:usize, session_digest_bytes:usize, maximum_session_rows:u64, cases:Vec<CredentialCase> });
+model!(Credentials {
+    policy_revision: u32,
+    username: Username,
+    password: Password,
+    argon2: Argon,
+    administrator_query: String,
+    session_query: String,
+    administrator_id_format: String,
+    identifier_max_bytes: usize,
+    identifier_random_bytes: usize,
+    session_digest_bytes: usize,
+    maximum_session_rows: u64
+});
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeLockKind {
     File,
+    Directory,
 }
 model!(RuntimeLock {
     path: PathSpec,
@@ -212,7 +224,9 @@ impl ContextData {
         let mut runtime_locks = Vec::with_capacity(self.contract.resources.runtime_locks.len());
         for lock in &self.contract.resources.runtime_locks {
             let path = self.path(&lock.path)?;
-            private_files.push(path.clone());
+            if matches!(lock.kind, RuntimeLockKind::File) {
+                private_files.push(path.clone());
+            }
             runtime_locks.push(serde_json::json!({"path": path, "kind": lock.kind}));
         }
         private_files.sort();
@@ -276,10 +290,7 @@ fn resolve_at(
     depth: usize,
 ) -> anyhow::Result<PathBuf> {
     ensure!(depth < 16, "path fallback nesting exceeds limit");
-    ensure!(
-        matches!(spec.encoding.as_str(), "path" | "sibling-lock"),
-        "unknown path encoding"
-    );
+    ensure!(spec.encoding == "path", "unknown path encoding");
     let text = match spec.base.as_str() {
         "root" => Some(spec.value.as_str()),
         "config" => match value.pointer(&spec.value) {
@@ -307,23 +318,7 @@ fn resolve_at(
             depth + 1,
         )?
     };
-    let path = if spec.encoding == "sibling-lock" {
-        ensure!(
-            !spec.suffix.is_empty()
-                && !spec.suffix.contains('/')
-                && !spec.suffix.chars().any(char::is_control),
-            "sibling lock suffix invalid"
-        );
-        path.parent()
-            .context("sibling lock parent missing")?
-            .join(format!(
-                ".{}{}",
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .context("sibling lock basename missing")?,
-                spec.suffix
-            ))
-    } else if spec.suffix.is_empty() {
+    let path = if spec.suffix.is_empty() {
         path
     } else {
         path.join(relative(&spec.suffix)?)

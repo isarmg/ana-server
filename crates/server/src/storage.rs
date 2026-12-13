@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use ana_protocol::UploadPartSpec;
-use anyhow::Context as _;
 use axum::{body::Body, http::StatusCode};
 use futures_util::TryStreamExt as _;
 use tokio::{
@@ -17,7 +16,6 @@ mod placement;
 #[derive(Debug, Clone)]
 pub struct LocalStorage {
     files: RootedFs,
-    #[cfg(all(test, target_os = "linux"))]
     root_path: PathBuf,
 }
 
@@ -54,7 +52,6 @@ impl LocalStorage {
         }
         Ok(Self {
             files,
-            #[cfg(all(test, target_os = "linux"))]
             root_path: root,
         })
     }
@@ -67,7 +64,6 @@ impl LocalStorage {
         files.ensure_dir(Path::new("blobs"))?;
         Ok(Self {
             files,
-            #[cfg(all(test, target_os = "linux"))]
             root_path: root,
         })
     }
@@ -613,88 +609,14 @@ impl LocalStorage {
         Ok(())
     }
 
-    /// Validate the media filesystem before accepting requests, independently
-    /// for upload parts and the default object tree.
-    pub(crate) async fn verify_publication(&self, storage_root: &Path) -> anyhow::Result<()> {
+    /// Health checks read directory identities, never create scratch files.
+    pub(crate) fn check_readiness(&self) -> std::io::Result<()> {
+        self.files.verify_root(&self.root_path)?;
         for directory in ["uploads", "blobs"] {
-            self.probe_publication(Path::new(directory), Path::new(directory))
-                .await
-                .map_err(|error| {
-                    anyhow::anyhow!(
-                        "media storage {} cannot safely publish files: {error:#}",
-                        storage_root.join(directory).display()
-                    )
-                })?;
+            self.files.require_directory(Path::new(directory))?;
         }
         Ok(())
     }
-
-    async fn probe_publication(&self, from: &Path, to: &Path) -> anyhow::Result<()> {
-        let nonce = Uuid::new_v4();
-        let source = from.join(format!(".ana-server-publication-{nonce}.tmp"));
-        let destination = to.join(format!(".ana-server-publication-{nonce}.check"));
-        let (mut temporary, mut file) =
-            TemporaryPart::create(self.files.clone(), source).context("create temporary file")?;
-        let (mut existing, mut checked_file) =
-            TemporaryPart::create(self.files.clone(), destination)
-                .context("create no-clobber sentinel")?;
-        file.write_all(b"ana-publication-source")
-            .await
-            .context("write temporary file")?;
-        checked_file
-            .write_all(b"ana-publication-sentinel")
-            .await
-            .context("write sentinel")?;
-        file.sync_all().await.context("sync temporary file")?;
-        checked_file.sync_all().await.context("sync sentinel")?;
-        drop(file);
-        drop(checked_file);
-        anyhow::ensure!(
-            !self
-                .files
-                .rename_no_replace(temporary.path(), existing.path())
-                .context("try renameat2(RENAME_NOREPLACE) against existing file")?,
-            "no-replace rename accepted an existing destination"
-        );
-        self.files
-            .remove_file(existing.path())
-            .context("remove sentinel and sync directory")?;
-        existing.remove_on_drop = false;
-        anyhow::ensure!(
-            self.files
-                .rename_no_replace(temporary.path(), existing.path())
-                .context("renameat2(RENAME_NOREPLACE) and sync directory")?,
-            "temporary publication destination was unexpectedly recreated"
-        );
-        temporary.remove_on_drop = false;
-        existing.remove_on_drop = true;
-        self.files
-            .remove_file(existing.path())
-            .context("remove published probe and sync directory")?;
-        existing.remove_on_drop = false;
-        Ok(())
-    }
-
-    /// Exercise the same local create/write/fsync/remove path required by uploads.
-    pub async fn probe_readiness(&self) -> Result<(), AppError> {
-        let probe = PathBuf::from(format!(".ana-server-readiness-{}", Uuid::new_v4()));
-        self.probe_write(probe, b"ana-server-readiness-v1").await
-    }
-
-    async fn probe_write(&self, probe: PathBuf, contents: &[u8]) -> Result<(), AppError> {
-        let (mut temporary, mut file) = TemporaryPart::create(self.files.clone(), probe)?;
-        let operation = async {
-            file.write_all(contents).await?;
-            file.sync_all().await?;
-            Ok::<(), AppError>(())
-        }
-        .await;
-        drop(file);
-        let cleanup = temporary.remove();
-        operation?;
-        cleanup
-    }
-
     #[cfg(all(test, target_os = "linux"))]
     fn test_path(&self, relative: &Path) -> PathBuf {
         self.root_path.join(relative)
@@ -936,27 +858,17 @@ mod tests {
     use tokio_util::io::ReaderStream;
 
     #[tokio::test]
-    async fn publication_probe_preserves_files_and_leaves_no_temporary_entries() {
-        let root = tempfile::tempdir().unwrap();
-        let storage = LocalStorage::new(root.path().to_path_buf()).await.unwrap();
-        std::fs::write(root.path().join("uploads/keep"), b"existing").unwrap();
-        storage.verify_publication(root.path()).await.unwrap();
-        assert_eq!(
-            std::fs::read(root.path().join("uploads/keep")).unwrap(),
-            b"existing"
-        );
-        assert_eq!(
-            std::fs::read_dir(root.path().join("uploads"))
-                .unwrap()
-                .count(),
-            1
-        );
-        assert_eq!(
-            std::fs::read_dir(root.path().join("blobs"))
-                .unwrap()
-                .count(),
-            0
-        );
+    async fn readiness_does_not_write_and_detects_replaced_media_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("media");
+        let storage = LocalStorage::new(root.clone()).await.unwrap();
+        std::fs::write(root.join("uploads/keep"), b"existing").unwrap();
+        storage.check_readiness().unwrap();
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(root.join("uploads")).unwrap().count(), 1);
+        std::fs::rename(&root, dir.path().join("old")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        assert!(storage.check_readiness().is_err());
     }
 
     #[tokio::test]

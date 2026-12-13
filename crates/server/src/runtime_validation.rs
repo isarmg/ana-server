@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::platform::state_file::PrivateStateDirectory;
 
-use crate::{config::Config, database, storage::LocalStorage};
+use crate::{config::Config, database};
 #[cfg(test)]
 pub(crate) fn current_time_micros() -> anyhow::Result<u64> {
     Ok(u64::try_from(
@@ -22,7 +22,6 @@ pub(crate) fn open_runtime_inputs(
     let state = PrivateStateDirectory::open(&config.data_dir)?;
     let database_path = config.data_dir.join("ana-server.sqlite3");
     database::require_secure_database_file(&database_path)?;
-    LocalStorage::open_existing(config.storage_dir.clone())?;
     Ok((state, database_path))
 }
 

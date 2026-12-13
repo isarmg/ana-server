@@ -38,28 +38,28 @@ fn offline_material_is_rejected_before_any_unbound_sql_is_interpreted() {
 }
 
 #[test]
-fn layout_uses_only_resolved_paths_and_scopes_media_lock_to_a_sibling() {
+fn layout_resolves_only_normalized_paths() {
     let root = Path::new("/opt/ana-test");
     let settings = json!({
         "data_dir": "/data/ana",
         "storage_dir": "/mnt/media-test/photos",
     });
-    let media_lock = PathSpec {
+    let media = PathSpec {
         base: "config".into(),
         value: "/storage_dir".into(),
         fallback: None,
-        suffix: ".ana-server.lock".into(),
-        encoding: "sibling-lock".into(),
+        suffix: String::new(),
+        encoding: "path".into(),
     };
     assert_eq!(
-        resolve(&media_lock, &settings, root).unwrap(),
-        PathBuf::from("/mnt/media-test/.photos.ana-server.lock")
+        resolve(&media, &settings, root).unwrap(),
+        PathBuf::from("/mnt/media-test/photos")
     );
-    assert!(resolve(&media_lock, &json!({"storage_dir":"/mnt/../unsafe"}), root).is_err());
-    assert!(resolve(&media_lock, &json!({"storage_dir":false}), root).is_err());
+    assert!(resolve(&media, &json!({"storage_dir":"/mnt/../unsafe"}), root).is_err());
+    assert!(resolve(&media, &json!({"storage_dir":false}), root).is_err());
     let escape = PathSpec {
         suffix: "/unscoped".into(),
-        ..media_lock
+        ..media
     };
     assert!(resolve(&escape, &settings, root).is_err());
 }

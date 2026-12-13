@@ -14,11 +14,10 @@
    sudo install -o root -g "$service" -m 0640 \
      "$root/share/config/config.json.example" "$root/config/config.json"
    sudo install -d -o "$service" -g "$service" -m 0700 \
-     "$root/state" "$root/logs" "$root/run" \
-     "$root/state/media" "$root/state/media/uploads" "$root/state/media/blobs"
+     "$root/state" "$root/logs" "$root/run"
    ```
 
-   如要另设 `data_dir` 或 `storage_dir`，先编辑 `config/config.json`，再在对应的实际挂载路径准备目录和权限，不要照建默认媒体目录。exFAT 只用于媒体，数据库放本地 ext4 等文件系统；参见[外置媒体盘](configuration.md#外置媒体盘)。
+   如要另设 `data_dir` 或 `storage_dir`，先编辑 `config/config.json`，再准备对应目录权限。外置媒体可直接指向挂载点或已有可写目录；`init` 直接在配置目录内创建 `uploads` 和 `blobs`。数据库放本地 ext4 等文件系统；参见[外置媒体盘](configuration.md#外置媒体盘)。
 
 3. 用服务账号初始化，再做离线检查。将示例邮箱换成实际的小写邮箱。密码通过标准输入或无回显提示输入，不传命令行参数。
 
@@ -27,7 +26,7 @@
    sudo -u "$service" "$root/bin/ana-server" --root "$root" verify
    ```
 
-4. 管理员编写 systemd 单元（可参考包内 `share/systemd/ana-server.service`，将 `@ROOT@` 替换为实际目录），至少明确 `User`、`Group`、`ExecStart`；`ExecStart` 使用真实绝对路径，例如 `ExecStart=/opt/isarmg/ana-server/bin/ana-server --root /opt/isarmg/ana-server serve`。设置写权限时只放行日志、运行、状态、媒体及其所需锁。外置媒体盘先挂载再启动，可用 `RequiresMountsFor=` 表达依赖。核对 [HTTPS / WireGuard 配置](configuration.md)后，管理员自行执行 `systemctl daemon-reload` 和 `systemctl enable --now ana-server.service`。
+4. 管理员编写 systemd 单元（可参考包内 `share/systemd/ana-server.service`，将 `@ROOT@` 替换为实际目录），至少明确 `User`、`Group`、`ExecStart`；`ExecStart` 使用真实绝对路径，例如 `ExecStart=/opt/isarmg/ana-server/bin/ana-server --root /opt/isarmg/ana-server serve`。设置写权限时只放行日志、运行、状态和实际媒体目录。新实例使用外置盘时，可将 `storage_dir` 加入 `ReadWritePaths=`。外置媒体盘先挂载再启动，可用 `RequiresMountsFor=` 表达依赖。核对 [HTTPS / WireGuard 配置](configuration.md)后，管理员自行执行 `systemctl daemon-reload` 和 `systemctl enable --now ana-server.service`。
 5. 访问 `/admin/` 创建备份账号，使用手机登录并验证首次上传和原件读取。
 
 数据库与媒体默认存放在 `ROOT/state`。日志和运行目录分别是 `ROOT/logs`、`ROOT/run`。当前状态使用 `ana-server/v1`、结构修订 2。`init` 只用于全新目录，不是升级命令。

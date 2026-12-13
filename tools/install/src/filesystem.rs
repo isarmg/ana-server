@@ -1,5 +1,4 @@
-//! The same three Ana locks protect both the service and offline commands.
-use crate::media::Media;
+//! Private database locks shared by the service and offline commands.
 use anyhow::{Context, ensure};
 use std::{
     fs::{self, File, OpenOptions},
@@ -19,36 +18,23 @@ struct HeldInstance {
 }
 pub struct InstanceLocks {
     held: Vec<HeldInstance>,
-    media: Option<Media>,
 }
 impl InstanceLocks {
     pub fn verify(&self) -> anyhow::Result<()> {
         for held in &self.held {
-            verify_instance(
-                &held.path,
-                &held.file,
-                held.uid,
-                held.gid,
-                self.media.as_ref(),
-            )?;
+            verify_instance(&held.path, &held.file, held.uid, held.gid)?;
         }
         Ok(())
     }
 }
-fn verify_instance(
-    path: &Path,
-    file: &File,
-    uid: u32,
-    gid: u32,
-    media: Option<&Media>,
-) -> anyhow::Result<()> {
+fn verify_instance(path: &Path, file: &File, uid: u32, gid: u32) -> anyhow::Result<()> {
     crate::contracts::normalized(path)?;
     let info = file.metadata()?;
     let named = fs::symlink_metadata(path)?;
     ensure!(
         info.is_file()
             && info.nlink() == 1
-            && (Media::fixed(media, path, &info)? || info.mode() & 0o7777 == 0o600)
+            && info.mode() & 0o7777 == 0o600
             && info.uid() == uid
             && info.gid() == gid
             && info.dev() == named.dev()
@@ -59,29 +45,13 @@ fn verify_instance(
     Ok(())
 }
 pub fn instances(
-    context: &crate::contracts::ContextData,
     uid: u32,
     gid: u32,
     layout: &crate::products::Layout,
     initialize: bool,
 ) -> anyhow::Result<InstanceLocks> {
-    let media = Media::declared(context, uid, gid)?;
     let mut paths = layout.locks.clone();
     paths.sort();
-    // Inspect every existing identity before creating the first missing lock.
-    for path in &paths {
-        if path.try_exists()? {
-            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(
-                    (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-                )
-                .open(path)?;
-            verify_instance(path, &file, uid, gid, media.as_ref())?;
-        } else {
-            ensure!(initialize, "declared instance lock is missing");
-        }
-    }
     let mut locks = Vec::with_capacity(paths.len());
     for path in paths {
         crate::contracts::normalized(&path)?;
@@ -99,10 +69,7 @@ pub fn instances(
                 .mode(0o600)
                 .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
                 .open(&path)?;
-            let info = file.metadata()?;
-            if !Media::fixed(media.as_ref(), &path, &info)? {
-                file.set_permissions(fs::Permissions::from_mode(0o600))?;
-            }
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
             file.sync_all()?;
             File::open(parent)?.sync_all()?;
             file
@@ -115,12 +82,12 @@ pub fn instances(
                 )
                 .open(&path)?
         };
-        verify_instance(&path, &file, uid, gid, media.as_ref())?;
+        verify_instance(&path, &file, uid, gid)?;
         rustix::fs::flock(
             file.as_fd(),
             rustix::fs::FlockOperation::NonBlockingLockExclusive,
         )
-        .context("another Ana instance or offline command holds the database or media lock")?;
+        .context("another Ana instance or offline command holds a database lock")?;
         locks.push(HeldInstance {
             path,
             file,
@@ -128,7 +95,7 @@ pub fn instances(
             gid,
         });
     }
-    let locks = InstanceLocks { held: locks, media };
+    let locks = InstanceLocks { held: locks };
     locks.verify()?;
     Ok(locks)
 }
@@ -219,7 +186,7 @@ mod tests {
         let file = File::create_new(&path)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         let owner = file.metadata()?;
-        let verify = || verify_instance(&path, &file, owner.uid(), owner.gid(), None);
+        let verify = || verify_instance(&path, &file, owner.uid(), owner.gid());
         verify()?;
         file.set_permissions(fs::Permissions::from_mode(0o660))?;
         assert!(verify().is_err());

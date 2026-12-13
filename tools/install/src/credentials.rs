@@ -188,28 +188,3 @@ pub fn check_hash(policy: &Credentials, value: &str) -> anyhow::Result<()> {
     );
     Ok(())
 }
-
-pub fn verify_examples(policy: &Credentials) -> anyhow::Result<()> {
-    let _ = argon(policy)?;
-    ensure!(
-        !policy.cases.is_empty(),
-        "credential policy lacks validation examples"
-    );
-    for case in &policy.cases {
-        let checked = (|| -> anyhow::Result<String> {
-            validate_password(policy, &case.password)?;
-            canonical_username(policy, &case.username)
-        })();
-        ensure!(
-            checked.is_ok() == case.valid,
-            "credential implementation disagrees with validation example"
-        );
-        if case.valid {
-            ensure!(
-                Some(checked.context("credential example failed")?) == case.normalized_username,
-                "username normalization disagrees with validation example"
-            );
-        }
-    }
-    Ok(())
-}

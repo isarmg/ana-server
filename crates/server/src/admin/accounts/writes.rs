@@ -266,7 +266,7 @@ async fn prepare_storage_assignment(
             ));
         }
     }
-    assignments.prepare(storage_path).await
+    assignments.prepare(storage_path)
 }
 
 #[cfg(test)]

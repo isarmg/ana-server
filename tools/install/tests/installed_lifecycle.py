@@ -304,12 +304,12 @@ def verify_directory_unchanged(path, before):
             f'Existing directory identity, ownership or mode changed: {path.name}')
 
 
-def register_admin_unit(root, shared, storage_lock):
+def register_admin_unit(root, shared):
     # This is an explicit operator action, never performed by ana-server init.
     unit = Path('/etc/systemd/system') / SERVICES[0]
     template = root / 'share/systemd' / SERVICES[0]
     text = template.read_text().replace('@ROOT@', str(root))
-    writable = [shared, storage_lock]
+    writable = [shared]
     text = text.replace('[Service]\n', '[Service]\nReadWritePaths=' + ' '.join(map(str, writable)) + '\n', 1)
     require('@ROOT@' not in text and f'{root}/bin/{PRODUCT}' in text,
             'Unrendered administrator service definition')
@@ -352,7 +352,6 @@ def main():
     storage_parent.chmod(0o711)
     root, package, shared = base / 'installed', base / 'package', storage_parent / 'media'
     shared_parent = storage_parent.lstat()
-    storage_lock = shared.with_name(f'.{shared.name}.ana-server.lock')
     package.mkdir(mode=0o700)
     package = extract_package(archive, package)
     require(archive_digest(archive) == digest, 'Archive changed during extraction')
@@ -385,46 +384,41 @@ def main():
     config_path.write_text(json.dumps(config))
     os.chown(config_path, 0, identity.pw_gid)
     config_path.chmod(0o640)
-    for path in (root / 'state', root / 'logs', root / 'run', shared, shared / 'blobs'):
+    for path in (root / 'state', root / 'logs', root / 'run'):
         path.mkdir(mode=0o700)
         os.chown(path, identity.pw_uid, identity.pw_gid)
         path.chmod(0o700)
-    storage_lock.touch(mode=0o600, exist_ok=False)
-    os.chown(storage_lock, identity.pw_uid, identity.pw_gid)
-    storage_lock.chmod(0o600)
-    media_before = shared.lstat()
-    uploads = shared / 'uploads'
-    uploads.mkdir(mode=0o750)
-    os.chown(uploads, 0, identity.pw_gid)
-    uploads.chmod(0o750)
-    expected_uploads = uploads.lstat()
+    shared.mkdir(mode=0o750)
+    os.chown(shared, 0, identity.pw_gid)
+    shared.chmod(0o750)
+    unrelated = shared / 'other-app'
+    unrelated.mkdir()
+    marker = unrelated / 'other-app.txt'
+    marker.write_bytes(b'not managed by Ana')
 
-    def verify_external_storage_lock(expected=None):
+    def verify_external_storage(expected=None):
         verify_directory_unchanged(storage_parent, shared_parent)
-        verify_directory_unchanged(shared, media_before)
-        verify_directory_unchanged(uploads, expected_uploads)
-        lock = storage_lock.lstat()
-        require(stat.S_ISREG(lock.st_mode) and lock.st_nlink == 1 and stat.S_IMODE(lock.st_mode) == 0o600
-                and (lock.st_uid, lock.st_gid) == (identity.pw_uid, identity.pw_gid),
-                'External storage lock must be one service-owned regular file with mode 0600')
-        inode = (lock.st_dev, lock.st_ino)
-        require(expected is None or inode == expected, 'External storage lock was replaced')
+        require(marker.read_bytes() == b'not managed by Ana'
+                and set(storage_parent.iterdir()) == {shared}
+                and not (shared / '.ana-server').exists(),
+                'Ana modified unrelated storage or created an external lock file')
+        actual = shared.lstat()
+        require(stat.S_ISDIR(actual.st_mode) and (shared / 'uploads').is_dir()
+                and (shared / 'blobs').is_dir(), 'Ana did not provision its media directories')
+        inode = (actual.st_dev, actual.st_ino)
+        require(expected is None or inode == expected, 'Ana media directory was replaced')
         return inode
 
     native = ('runuser', '-u', ACCOUNT, '--', str(root / 'bin' / PRODUCT), '--root', str(root))
     initialize = (*native, 'init', '--username', 'admin@example.test')
     install_password = (password + '\n').encode()
     database = root / adapter.DATABASE
-    external_lock_inode = verify_external_storage_lock()
-    phase('reject-unwritable-existing-media')
+    phase('reject-unwritable-media-parent')
     run(*initialize, input=install_password, expected_exit=1)
-    require(not os.path.lexists(database), 'Failed initialization published a database')
-    verify_external_storage_lock(external_lock_inode)
-
-    os.chown(uploads, identity.pw_uid, identity.pw_gid)
-    uploads.chmod(0o700)
-    expected_uploads = uploads.lstat()
-    phase('initialize-after-external-permission-fix')
+    require(not os.path.lexists(database) and not (shared / 'uploads').exists() and not (shared / 'blobs').exists(),
+            'Failed initialization published state or media')
+    shared.chmod(0o770)
+    phase('initialize-shared-directory-with-unrelated-files')
     result = json.loads(run(*initialize, input=install_password))
     require(result.get('initialized') is True and result.get('root') == str(root),
             'Native init did not report initialized state')
@@ -435,14 +429,14 @@ def main():
     checked = json.loads(run('runuser', '-u', ACCOUNT, '--', str(standalone), '--root', str(root), 'verify'))
     require(checked.get('initialized') is True and checked.get('data_dir') == str(root / 'state'),
             'Native verify did not verify the manually prepared state')
-    verify_external_storage_lock(external_lock_inode)
+    external_media_inode = verify_external_storage()
     require(identity.pw_uid != 0 and pwd.getpwnam(ACCOUNT) == identity, 'Service identity is incorrect')
     verify_config_permissions(root, identity.pw_gid)
     phase('administrator-configures-systemd')
-    unit_authority = register_admin_unit(root, shared, storage_lock)
+    unit_authority = register_admin_unit(root, shared)
     require(property_value('User') == ACCOUNT and property_value('ActiveState') == 'inactive',
             'Administrator unit did not register in the stopped state')
-    print('PASS: native init rejected unwritable external uploads before publishing and did not configure systemd', flush=True)
+    print('PASS: native init accepted ordinary shared storage without touching unrelated files and did not configure systemd', flush=True)
     proxy, client_tls = tls_frontend(base, port)
     origin = f'https://127.0.0.1:{proxy.server_port}'
     # Disable proxy use explicitly; every HTTP request stays on loopback.
@@ -491,7 +485,7 @@ def main():
     phase('start-and-ready')
     run('systemctl', 'enable', '--now', *SERVICES)
     ready()
-    verify_external_storage_lock(external_lock_inode)
+    verify_external_storage(external_media_inode)
     first_pids = {unit: property_value('MainPID', unit) for unit in SERVICES}
     require(all(pid.isdecimal() and int(pid) > 0 for pid in first_pids.values()),
             'No real service process')
@@ -502,7 +496,7 @@ def main():
     phase('restart-and-persistence')
     run('systemctl', 'restart', *SERVICES)
     ready()
-    verify_external_storage_lock(external_lock_inode)
+    verify_external_storage(external_media_inode)
     restarted_pids = {unit: property_value('MainPID', unit) for unit in SERVICES}
     require(all(pid.isdecimal() and int(pid) > 0 and pid != first_pids[unit]
                 for unit, pid in restarted_pids.items()),
@@ -513,13 +507,15 @@ def main():
     run('systemctl', 'disable', '--now', *SERVICES)
     require(all(property_value('MainPID', unit) == '0' for unit in SERVICES), 'Writer still running after stop')
     adapter.verify_shutdown(root, require)
+    shared.chmod(0o550)
     checked = json.loads(run(*native, 'verify'))
+    shared.chmod(0o770)
     require(checked.get('initialized') is True and checked.get('data_dir') == str(root / 'state')
-            and {'path': str(storage_lock), 'kind': 'file'} in checked['runtime_locks']
-            and {str(shared), str(storage_lock)}.issubset(checked['writable_paths'])
+            and {'path': str(shared), 'kind': 'directory'} in checked['runtime_locks']
+            and str(shared) in checked['writable_paths']
             and all(not storage_parent.is_relative_to(path) for path in checked['writable_paths']),
             'Offline check failed to confirm the exact external storage and lock paths')
-    verify_external_storage_lock(external_lock_inode)
+    verify_external_storage(external_media_inode)
 
     phase('offline-administrator-reset')
     replacement = secrets.token_urlsafe(32)

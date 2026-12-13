@@ -85,6 +85,18 @@ mod platform {
             })
         }
 
+        pub(crate) fn verify_root(&self, path: &Path) -> std::io::Result<()> {
+            use std::os::unix::fs::MetadataExt as _;
+            let held = self.inner.root.metadata()?;
+            let named = std::fs::symlink_metadata(path)?;
+            if !named.is_dir() || (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+                return Err(unsafe_entry(
+                    "the media directory was replaced or unmounted",
+                ));
+            }
+            Ok(())
+        }
+
         pub(crate) fn ensure_dir(&self, path: &Path) -> std::io::Result<()> {
             validate_relative(path)?;
             self.run_before_operation_hook();
@@ -525,6 +537,10 @@ mod platform {
         }
 
         pub(crate) fn ensure_dir(&self, _path: &Path) -> std::io::Result<()> {
+            Err(unsupported())
+        }
+
+        pub(crate) fn verify_root(&self, _path: &Path) -> std::io::Result<()> {
             Err(unsupported())
         }
 

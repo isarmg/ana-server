@@ -21,7 +21,7 @@ async fn runtime_opens_and_locks_the_database_below_a_literal_data_directory() {
     let (directory, database_path) = runtime_validation::open_runtime_inputs(&config).unwrap();
     assert_eq!(database_path, expected_path);
     let _instance_lock = directory.try_instance_lock().unwrap();
-    let runtime_lock = RuntimeLock::acquire(&database_path, &config.storage_dir).unwrap();
+    let runtime_lock = RuntimeLock::acquire(&database_path).unwrap();
     assert!(
         data_dir
             .join(".ana-server.sqlite3.ana-server.lock")

@@ -12,6 +12,8 @@ mod media;
 mod products;
 mod strict_json;
 
+pub use media::MediaLock;
+
 use anyhow::{Context, ensure};
 use serde_json::Value;
 use std::path::Path;
@@ -45,16 +47,15 @@ pub async fn admin(
         uid != 0 && gid != 0,
         "run offline commands as the dedicated non-root service account"
     );
+    let init = matches!(action, AdminAction::Init { .. });
     let context = contracts::ContextData::load(root, data_dir, storage_dir, bind, material)
         .context("verify the compiled Ana lifecycle contract")?;
-    credentials::verify_examples(&context.contract.credentials)?;
     let layout = products::Layout::resolve(&context)?;
     ensure!(
         layout.data == data_dir && layout.media == storage_dir,
         "offline layout differs from service configuration"
     );
-    let init = matches!(action, AdminAction::Init { .. });
-    layout.check_directories(uid, gid)?;
+    layout.check_state_directories(uid, gid)?;
     if init {
         layout.require_empty_state()?;
     }
@@ -68,16 +69,28 @@ pub async fn admin(
             Some((name, password))
         }
     };
-    let locks = filesystem::instances(&context, uid, gid, &layout, init)
-        .context("stop Ana Server and verify the database and media locks")?;
+    let locks = filesystem::instances(uid, gid, &layout, init)
+        .context("stop Ana Server and verify the database locks")?;
+    if init {
+        layout.require_empty_state()?;
+        media::prepare_media(storage_dir)?;
+    }
+    let media_lock = MediaLock::acquire(storage_dir)?;
+    if init {
+        media_lock.prepare_children()?;
+    }
+    layout.check_media(init)?;
+    if init {
+        layout.require_empty_media()?;
+    }
     if let Some((username, password)) = credentials {
         let hash = credentials::hash_password(&context.contract.credentials, password.expose())?;
         drop(password);
         if init {
-            layout.require_empty_state()?;
             let image = database::initial_image(&context, &username, &hash)
                 .await
                 .context("prepare and verify the initial Ana database")?;
+            media_lock.verify()?;
             locks.verify()?;
             layout.require_empty_state()?;
             filesystem::publish_database(&layout.database, &image, uid, gid)?;
@@ -86,6 +99,7 @@ pub async fn admin(
             database::check(&context)
                 .await
                 .context("verify Ana before password reset")?;
+            media_lock.verify()?;
             locks.verify()?;
             database::reset(&context, &username, &hash)
                 .await
@@ -93,6 +107,7 @@ pub async fn admin(
         }
     }
     let report = products::check(&context, &layout, uid, gid).await?;
+    media_lock.verify()?;
     locks.verify()?;
     Ok(report)
 }

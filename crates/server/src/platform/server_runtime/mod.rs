@@ -52,7 +52,12 @@ impl ServerRuntime {
     pub(crate) async fn refresh(&self, state: &AppState) {
         let (db, media) = tokio::join!(
             probe(database::ready(&state.pool)),
-            probe(async { state.storage.probe_readiness().await.is_ok() })
+            probe(async {
+                let storage = state.storage.clone();
+                tokio::task::spawn_blocking(move || storage.check_readiness().is_ok())
+                    .await
+                    .unwrap_or(false)
+            })
         );
         self.probes_ok.store(db && media, Ordering::Release);
     }

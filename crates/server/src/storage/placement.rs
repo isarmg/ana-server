@@ -85,20 +85,20 @@ impl AccountAssignments<'_> {
         self.resolve(raw).map(drop)
     }
 
-    pub(crate) async fn prepare(&self, raw: &str) -> Result<(), AppError> {
+    pub(crate) fn prepare(&self, raw: &str) -> Result<(), AppError> {
         let key = StorageKey::parse(raw)?;
         self.storage.files.ensure_dir(key.as_path())?;
         let resolved = self.resolve(raw)?;
         if resolved.leaf.is_none() {
             return Err(AppError::conflict("account directory is unavailable"));
         }
-        self.storage
-            .verify_account_publication(raw)
-            .await
-            .map_err(|error| {
-                tracing::error!(?error, "account storage publication probe failed");
-                AppError::conflict("account storage cannot safely publish files")
-            })?;
+        for child in ["staging", "objects"] {
+            self.storage.files.ensure_dir(&key.join(child))?;
+        }
+        self.storage.check_account_layout(raw).map_err(|error| {
+            tracing::error!(?error, "account storage layout differs");
+            AppError::conflict("account storage layout is not usable")
+        })?;
         if self.resolve(raw)?.leaf != resolved.leaf {
             return Err(AppError::conflict(
                 "account directory changed during validation",
@@ -127,7 +127,7 @@ impl LocalStorage {
         let paths = sqlx::query_scalar::<_, String>("SELECT storage_path FROM accounts")
             .fetch_all(pool)
             .await?;
-        // Reject any conflicting or missing account root before probing any of them.
+        // Detect account overlap before checking each directory structure.
         let mut assignments = self.account_assignments()?;
         for path in &paths {
             anyhow::ensure!(
@@ -138,38 +138,33 @@ impl LocalStorage {
             );
         }
         for path in paths {
-            self.verify_account_publication(&path)
-                .await
-                .map_err(|error| {
-                    anyhow::anyhow!("cannot safely publish account media in {path:?}: {error:#}")
-                })?;
+            self.check_account_layout(&path).map_err(|error| {
+                anyhow::anyhow!("cannot safely publish account media in {path:?}: {error:#}")
+            })?;
         }
         Ok(())
     }
 
-    async fn verify_account_publication(&self, raw: &str) -> anyhow::Result<()> {
+    fn check_account_layout(&self, raw: &str) -> anyhow::Result<()> {
         fn is_shard(name: &[u8]) -> bool {
             name.len() == 2 && name.iter().all(u8::is_ascii_hexdigit)
         }
 
         let key = StorageKey::parse(raw)?;
-        // Test one real shard and check the mount boundary of every existing shard.
-        // No existing object is opened for writing.
+        // Read the mount boundary without publishing synthetic objects.
         for child in ["staging", "objects"] {
-            self.files.ensure_dir(&key.join(child))?;
             let subdirectories = (child == "objects").then_some(is_shard as fn(&[u8]) -> bool);
             self.files
                 .require_same_mount(key.as_path(), Path::new(child), subdirectories)
                 .with_context(|| format!("invalid {child} directory or nested mount"))?;
         }
-        self.probe_publication(&key.join("staging"), &key.join("objects/00"))
-            .await
+        Ok(())
     }
 
     #[cfg(test)]
     pub(super) async fn validate_account_path(&self, raw: &str) -> Result<(), AppError> {
         let assignments = self.account_assignments()?;
         assignments.check(raw)?;
-        assignments.prepare(raw).await
+        assignments.prepare(raw)
     }
 }
