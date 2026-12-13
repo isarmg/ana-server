@@ -18,7 +18,7 @@ def require(condition, message):
 class AdapterContract(unittest.TestCase):
     def test_business_and_persisted_session_contract(self):
         account = {'id': 'id-1', 'username': 'lifecycle.user@example.test'}
-        overview = {'users': [account]}
+        overview = {'users': [dict(account, pending_bytes=0)], 'pending_bytes': 0}
         password = None
         operation = None
         final_asset = b'abc'
@@ -49,6 +49,9 @@ class AdapterContract(unittest.TestCase):
                 self.assertEqual(method, 'POST')
                 self.assertEqual(headers['Authorization'], 'Bearer device-token')
                 operation = headers['X-Upload-Operation']
+                # Creating an upload reserves its bytes before any chunk is sent.
+                overview['pending_bytes'] = len(adapter.MEDIA_BYTES)
+                overview['users'][0]['pending_bytes'] = len(adapter.MEDIA_BYTES)
                 self.assertEqual(json.loads(body)['content_blake3'], adapter.MEDIA_BLAKE3)
                 result = {'upload_id': operation}
             elif path == f'/v1/uploads/{operation}/parts/0':
@@ -74,6 +77,9 @@ class AdapterContract(unittest.TestCase):
         sensitive = []
         state = adapter.exercise(request, session, sensitive, require)
         adapter.persisted(request, session, state, require)
+        self.assertEqual(state['overview']['pending_bytes'], len(adapter.MEDIA_BYTES))
+        before_restart = [path for path, _ in calls[:calls.index(('/api/v1/auth/session', 'GET'))]]
+        self.assertLess(before_restart.index('/v1/uploads'), before_restart.index('/api/v1/admin/overview'))
         self.assertEqual(sensitive, [password, 'device-token'])
         self.assertIn(('/api/v1/admin/logs?date=2026-10-14', 'GET'), calls)
         self.assertEqual(calls.count((f'/v1/uploads/{operation}/complete', 'POST')), 2)
@@ -88,7 +94,7 @@ class AdapterContract(unittest.TestCase):
         overview['users'] = []
         with self.assertRaisesRegex(RuntimeError, 'Account state did not survive'):
             adapter.persisted(request, session, state, require)
-        overview['users'] = [account]
+        overview['users'] = [dict(account, pending_bytes=len(adapter.MEDIA_BYTES))]
         logs['logs'] = []
         with self.assertRaisesRegex(RuntimeError, 'audit event did not survive'):
             adapter.persisted(request, session, state, require)

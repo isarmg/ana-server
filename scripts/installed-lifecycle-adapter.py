@@ -88,15 +88,20 @@ def exercise(request, session, sensitive, require):
     require(isinstance(token, str) and bool(token), 'Device token is missing')
     sensitive.append(token)
     api(request, '/v1/devices', bearer=token)
+    upload = stage_media(request, token, require)
+    # Staging changes the account's pending-byte total. Capture the exact
+    # state we are about to restart, not the state before staging.
     overview = api(request, '/api/v1/admin/overview')
-    require(any(user['id'] == account['id'] for user in overview['users']),
-            'Created account missing from administrator overview')
+    matching = [user for user in overview['users'] if user['id'] == account['id']]
+    require(len(matching) == 1, 'Created account missing from administrator overview')
+    require(matching[0].get('pending_bytes') == len(MEDIA_BYTES)
+            and overview.get('pending_bytes') == len(MEDIA_BYTES),
+            'Staged upload missing from pre-restart account state')
     logs = api(request, '/api/v1/admin/logs')
     events = [event for event in logs['logs']
               if event['action'] == 'account.create' and event['entity_id'] == account['id']]
     require(len(events) == 1, 'Account creation audit event missing')
     # Pin the UTC date so a restart across midnight checks the same audit window.
-    upload = stage_media(request, token, require)
     return {'overview': overview, 'events': events, 'upload': upload, 'device_token': token,
             'logs_path': '/api/v1/admin/logs?date=' + logs['date']}
 
