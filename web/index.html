@@ -1,5 +1,5 @@
 <!doctype html>
-<html data-xcss-fonts="pending" lang="zh-CN" data-xcss-appearance="content-blocks">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,10 +8,11 @@
     <link rel="preload" href="/src/styles/web-fonts/MapleMonoFull-Bold.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     <title>ana-server</title>
   </head>
-  <body data-xcss-scope>
-    <div id="root"></div>
-    <section id="xcss-startup-error" role="alert" aria-labelledby="xcss-startup-error-title" tabindex="-1">
-      <h1 id="xcss-startup-error-title">ana-server</h1>
+  <body>
+    <div id="root" hidden></div>
+    <p class="waiting" role="status" id="loading" hidden></p>
+    <section id="recovery" role="alert" aria-labelledby="recovery-title" tabindex="-1">
+      <h1 id="recovery-title">ana-server</h1>
       <p>
         <span lang="zh-CN">若管理台未能启动，请重新加载页面。</span><br />
         <span lang="en">If the administration console did not start, reload the page.</span>

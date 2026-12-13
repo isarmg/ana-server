@@ -3,14 +3,11 @@
 
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
-import tempfile
 import tomllib
 
 
@@ -18,11 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = "ana-server"
 TARGET = "x86_64-unknown-linux-gnu"
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(ROOT / "tools/install/scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools/install/scripts")]
 
 import frontend_receipt
-import package
-from release_sbom import identity as file_identity
+from ana_build_evidence import (
+    parse_metadata, physical_directory, read_artifact, verify_embedding, write_receipt,
+)
 
 
 def verify_checkout(revision, environment):
@@ -38,23 +36,11 @@ def verify_checkout(revision, environment):
         raise ValueError("Server release build requires the exact clean source revision")
 
 
-def read_binary(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_size > package.MAX_FILE_BYTES:
-            raise ValueError("Server compiler output is not a bounded regular executable")
-        value = stream.read(package.MAX_FILE_BYTES + 1)
-        expected = file_identity(before)
-        if (len(value) != before.st_size or file_identity(os.fstat(stream.fileno())) != expected
-                or file_identity(path.lstat()) != expected):
-            raise ValueError("Server compiler output changed during verification")
-    return value
-
-
 def build(metadata, revision):
-    metadata = package.private_chain(metadata)
-    if any(metadata.iterdir()):
-        raise ValueError("Server build metadata directory must be empty")
+    metadata = Path(metadata)
+    with physical_directory(metadata) as directory:
+        if os.listdir(directory):
+            raise ValueError("Server build metadata directory must be empty")
     environment = {name: value for name, value in os.environ.items()
                    if not any(marker in name.upper() for marker in
                               ("TOKEN", "PASSWORD", "SECRET", "SIGNING", "PRIVATE_KEY"))}
@@ -85,12 +71,13 @@ def build(metadata, revision):
     run("cargo", f"+{rust}", "build", "--release", "--locked", "--package", PRODUCT,
         "--bin", PRODUCT, "--target", TARGET, "--target-dir", str(target))
     binary = target / TARGET / "release" / PRODUCT
-    package.private_chain(binary.parent)
-    inventory_bytes = package.bytes_regular(metadata / f"{PRODUCT}-web-assets.json", 16 * 1024 * 1024)
-    identity_bytes = package.bytes_regular(metadata / f"{PRODUCT}-build-identity.json", 16 * 1024 * 1024)
-    frontend_bytes = package.bytes_regular(metadata / "frontend.json", 16 * 1024 * 1024)
-    inventory = package.loads(inventory_bytes)
-    identity = package.loads(identity_bytes)
+    inventory_bytes = read_artifact(metadata / f"{PRODUCT}-web-assets.json")
+    identity_bytes = read_artifact(metadata / f"{PRODUCT}-build-identity.json")
+    frontend_bytes = read_artifact(metadata / "frontend.json")
+    inventory = parse_metadata(inventory_bytes)
+    identity = parse_metadata(identity_bytes)
+    lifecycle = read_artifact(metadata / "contracts/install.json")
+    lifecycle_hash = hashlib.sha256(lifecycle).hexdigest()
     inventory_hash = hashlib.sha256(inventory_bytes).hexdigest()
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     expected_identity = {
@@ -99,34 +86,22 @@ def build(metadata, revision):
     }
     if identity != expected_identity:
         raise ValueError("compiled Web identity differs from the requested Server build")
-    outputs = frontend_receipt.verified_outputs(distribution, package.loads(frontend_bytes), inventory)
-    executable = read_binary(binary)
-    if inventory_bytes not in executable or inventory_hash.encode("ascii") not in executable:
-        raise ValueError("Server executable omitted its compiled Web inventory")
-    for path, expected in outputs.items():
-        contents = package.bytes_regular(distribution / path, package.MAX_FILE_BYTES)
-        if hashlib.sha256(contents).hexdigest() != expected or contents not in executable:
-            raise ValueError(f"Server executable omitted exact Web bytes: {path}")
+    outputs = frontend_receipt.verified_outputs(distribution, parse_metadata(frontend_bytes), inventory)
+    binary_hash = verify_embedding(
+        binary, distribution, outputs, inventory_bytes, inventory_hash, lifecycle, lifecycle_hash,
+    )
     verify_checkout(revision, environment)
     receipt = {
         "format": "ana-server-web-build-receipt-v1",
-        "binary_sha256": hashlib.sha256(executable).hexdigest(),
+        "binary_sha256": binary_hash,
         "inventory_sha256": inventory_hash,
         "identity_sha256": hashlib.sha256(identity_bytes).hexdigest(),
         "frontend_sha256": hashlib.sha256(frontend_bytes).hexdigest(),
+        "installation_sha256": lifecycle_hash,
         "inventory": inventory,
         "identity": identity,
     }
-    destination = binary.with_name(PRODUCT + ".web-build.json")
-    with tempfile.NamedTemporaryFile(dir=binary.parent, delete=False) as temporary:
-        path = Path(temporary.name)
-        try:
-            temporary.write(json.dumps(receipt, separators=(",", ":")).encode())
-            temporary.flush()
-            os.fsync(temporary.fileno())
-            path.replace(destination)
-        finally:
-            path.unlink(missing_ok=True)
+    write_receipt(binary.with_name(PRODUCT + ".web-build.json"), receipt)
     return binary
 
 

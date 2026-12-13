@@ -1,9 +1,10 @@
-//! Framework- and storage-independent administrator control-plane contract.
+//! Ana administrator authentication and session rules. SQLite is the only backend.
 
 mod login_attempts;
 mod management;
+use crate::platform::admin_sqlite::{Error as DatabaseError, SqliteAdministratorStore};
 pub use login_attempts::{AuthenticationState, AuthenticationStateError};
-pub use management::{AdministratorManagementContext, AdministratorMutation, ManagementError};
+pub use management::{AdministratorManagementContext, ManagementError};
 
 use crate::platform::admin_auth::{
     AdministratorOriginMode, require_canonical_administrator_username,
@@ -17,64 +18,7 @@ use std::{
 use thiserror::Error;
 use tokio::sync::Semaphore;
 
-pub const POLICY_REVISION: u32 = 2;
-pub const SESSION_IDLE_MICROS: u64 = 30 * 60 * 1_000_000;
-pub const SESSION_ABSOLUTE_MICROS: u64 = 12 * 60 * 60 * 1_000_000;
-pub const SESSIONS_PER_ADMINISTRATOR: usize = 32;
-pub const SESSIONS_GLOBAL: usize = 1_024;
-pub const ARGON2_CONCURRENCY: usize = 2;
-pub const LOGIN_ATTEMPTS_MAX: u32 = 60;
-pub const LOGIN_ATTEMPTS_WINDOW: Duration = Duration::from_secs(60);
-pub const LOGIN_ATTEMPTS_SCOPES_MAX: usize = 256;
-pub const LOGIN_ATTEMPTS_ERROR_CODE: &str = "auth.login_attempts_exceeded";
-pub const ARGON2_ACQUIRE_TIMEOUT_MICROS: u64 = 2 * 1_000_000;
-pub const SESSION_LAST_SEEN_WRITE_INTERVAL_MICROS: u64 = 60 * 1_000_000;
-pub const DIGEST_BYTES: usize = 32;
-pub const IDENTIFIER_MAX_BYTES: usize = 64;
-pub const ADMIN_BODY_MAX_BYTES: usize = 16 * 1024;
-pub const ADMIN_BODY_TIMEOUT: Duration = Duration::from_secs(10);
-pub const ADMIN_BODY_READERS_GLOBAL: usize = 32;
-pub const ADMINISTRATORS_REQUIRED: usize = 1;
-pub const AUDIT_DETAILS_MAX_BYTES: usize = 16 * 1024;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct AdministratorPolicy;
-
-impl AdministratorPolicy {
-    pub const fn revision(self) -> u32 {
-        POLICY_REVISION
-    }
-    pub const fn session_idle_micros(self) -> u64 {
-        SESSION_IDLE_MICROS
-    }
-    pub const fn session_absolute_micros(self) -> u64 {
-        SESSION_ABSOLUTE_MICROS
-    }
-    pub const fn sessions_per_administrator(self) -> usize {
-        SESSIONS_PER_ADMINISTRATOR
-    }
-    pub const fn sessions_global(self) -> usize {
-        SESSIONS_GLOBAL
-    }
-    pub const fn argon2_concurrency(self) -> usize {
-        ARGON2_CONCURRENCY
-    }
-    pub const fn login_attempts_max(self) -> u32 {
-        LOGIN_ATTEMPTS_MAX
-    }
-    pub const fn login_attempts_window(self) -> Duration {
-        LOGIN_ATTEMPTS_WINDOW
-    }
-    pub const fn login_attempts_scopes_max(self) -> usize {
-        LOGIN_ATTEMPTS_SCOPES_MAX
-    }
-    pub const fn argon2_acquire_timeout_micros(self) -> u64 {
-        ARGON2_ACQUIRE_TIMEOUT_MICROS
-    }
-    pub const fn last_seen_write_interval_micros(self) -> u64 {
-        SESSION_LAST_SEEN_WRITE_INTERVAL_MICROS
-    }
-}
+pub use crate::admin_policy::*;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Identifier(String);
@@ -216,48 +160,6 @@ pub enum SessionStatus {
     AbsoluteExpired,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AuditOutcome {
-    Success,
-    Failure,
-}
-
-impl AuditOutcome {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Success => "success",
-            Self::Failure => "failure",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SecurityAction {
-    AdministratorCreated,
-    AdministratorDisabled,
-    AdministratorPasswordChanged,
-    AdministratorAccountUpdated,
-    AdministratorSessionsRevoked,
-    SessionCreated,
-    SessionRevoked,
-    LoginSucceeded,
-}
-
-impl SecurityAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::AdministratorCreated => "administrator.created",
-            Self::AdministratorDisabled => "administrator.disabled",
-            Self::AdministratorAccountUpdated => "administrator.account_updated",
-            Self::AdministratorPasswordChanged => "administrator.password_changed",
-            Self::AdministratorSessionsRevoked => "administrator.sessions_revoked",
-            Self::SessionCreated => "session.created",
-            Self::SessionRevoked => "session.revoked",
-            Self::LoginSucceeded => "login.succeeded",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SecurityAuditEvent {
     pub event_id: Identifier,
@@ -302,49 +204,6 @@ pub struct SessionAndAdministrator {
     pub administrator: AdministratorRecord,
 }
 
-#[async_trait::async_trait]
-pub trait AdministratorStore: Send + Sync {
-    type StoreError: std::error::Error + Send + Sync + 'static;
-    /// Return the installation's shared admission state, including when a
-    /// service or pool is recreated. Never derive scope from request input.
-    async fn authentication_state(
-        &self,
-    ) -> Result<Arc<AuthenticationState>, AuthenticationStateError>;
-    async fn manage_administrator(
-        &self,
-        context: &AdministratorManagementContext,
-        mutation: AdministratorMutation,
-    ) -> Result<(), ManagementError<Self::StoreError>>;
-    async fn administrator_count(&self) -> Result<u64, Self::StoreError>;
-    async fn administrator_by_username(
-        &self,
-        username: &str,
-    ) -> Result<Option<AdministratorRecord>, Self::StoreError>;
-    async fn session_by_token_hash(
-        &self,
-        token_hash: [u8; DIGEST_BYTES],
-    ) -> Result<Option<SessionAndAdministrator>, Self::StoreError>;
-    async fn create_administrator(
-        &self,
-        administrator: AdministratorRecord,
-        event: SecurityAuditEvent,
-    ) -> Result<(), Self::StoreError>;
-    async fn commit_login_success(&self, login: LoginSuccess) -> Result<(), Self::StoreError>;
-    async fn touch_session(
-        &self,
-        session_id: &Identifier,
-        expected_csrf_hash: [u8; DIGEST_BYTES],
-        now_micros: u64,
-        idle_expires_at_micros: u64,
-    ) -> Result<bool, Self::StoreError>;
-    async fn revoke_session(
-        &self,
-        session_id: &Identifier,
-        now_micros: u64,
-        event: SecurityAuditEvent,
-    ) -> Result<(), Self::StoreError>;
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LoginContext {
     pub request_id: Option<String>,
@@ -386,55 +245,56 @@ pub struct AuthenticatedIdentity {
     pub csrf_hash: [u8; DIGEST_BYTES],
 }
 
-/// Complete storage-independent login/session orchestration. HTTP adapters are
-/// intentionally limited to wire validation and error/cookie translation.
+/// The login limiter is installation-scoped. CPU slots are process-wide,
+/// including password changes performed by an already authenticated user.
 #[derive(Debug)]
-pub struct AdministratorService<Store> {
-    store: Store,
+pub struct AdministratorService {
+    store: SqliteAdministratorStore,
     argon2_slots: Arc<Semaphore>,
 }
 
-impl<Store> AdministratorService<Store>
-where
-    Store: AdministratorStore,
-{
-    pub fn new(store: Store) -> Self {
+impl AdministratorService {
+    pub fn new(store: SqliteAdministratorStore) -> Self {
+        static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+        let argon2_slots = SLOTS
+            .get_or_init(|| Arc::new(Semaphore::new(ARGON2_CONCURRENCY)))
+            .clone();
         Self {
             store,
-            argon2_slots: {
-                static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-                SLOTS
-                    .get_or_init(|| Arc::new(Semaphore::new(ARGON2_CONCURRENCY)))
-                    .clone()
-            },
+            argon2_slots,
         }
     }
 
-    pub fn store(&self) -> &Store {
+    pub fn store(&self) -> &SqliteAdministratorStore {
         &self.store
     }
 
-    async fn hash_password(
+    // A cancelled HTTP request must not make a still-running Argon2 worker
+    // invisible to the process budget. The worker, not its waiter, owns the slot.
+    async fn credential_job<T: Send + 'static>(
         &self,
-        password: &str,
-    ) -> Result<String, ServiceError<Store::StoreError>> {
-        crate::platform::admin_auth::validate_password(password)?;
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, ServiceError> {
         let permit = tokio::time::timeout(
             Duration::from_micros(ARGON2_ACQUIRE_TIMEOUT_MICROS),
             self.argon2_slots.clone().acquire_owned(),
         )
         .await
-        .map_err(|_| ServiceError::AuthenticationBusy)?
-        .map_err(|_| ServiceError::AuthenticationBusy)?;
-        let password = password.to_owned();
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(ServiceError::AuthenticationBusy)?;
         tokio::task::spawn_blocking(move || {
-            let result = crate::platform::admin_auth::hash_password(&password);
-            drop(permit);
-            result
+            let _permit = permit;
+            work()
         })
         .await
-        .map_err(|_| ServiceError::AuthenticationWorkerFailed)?
-        .map_err(ServiceError::Authentication)
+        .map_err(|_| ServiceError::AuthenticationWorkerFailed)
+    }
+
+    async fn verify(&self, candidate: &str, hash: &str) -> Result<bool, ServiceError> {
+        let (candidate, hash) = (candidate.to_owned(), hash.to_owned());
+        self.credential_job(move || crate::platform::admin_auth::verify_password(&candidate, &hash))
+            .await
     }
 
     pub async fn login(
@@ -442,7 +302,7 @@ where
         username_candidate: &str,
         password: &str,
         context: &LoginContext,
-    ) -> Result<AuthenticatedSession, ServiceError<Store::StoreError>> {
+    ) -> Result<AuthenticatedSession, ServiceError> {
         context.validate()?;
         self.store
             .authentication_state()
@@ -468,22 +328,7 @@ where
         let encoded = administrator
             .as_ref()
             .map_or(DUMMY_PASSWORD_HASH, |value| value.password_hash.as_str());
-        let permit = tokio::time::timeout(
-            Duration::from_micros(ARGON2_ACQUIRE_TIMEOUT_MICROS),
-            self.argon2_slots.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| ServiceError::AuthenticationBusy)?
-        .map_err(|_| ServiceError::AuthenticationBusy)?;
-        let password = password.to_owned();
-        let encoded = encoded.to_owned();
-        let password_matches = tokio::task::spawn_blocking(move || {
-            let matches = crate::platform::admin_auth::verify_password(&password, &encoded);
-            drop(permit);
-            matches
-        })
-        .await
-        .map_err(|_| ServiceError::AuthenticationWorkerFailed)?;
+        let password_matches = self.verify(password, encoded).await?;
         let Some(administrator) = administrator.filter(|value| value.active && password_matches)
         else {
             return Err(ServiceError::InvalidCredentials);
@@ -543,7 +388,7 @@ where
         &self,
         session_token: &str,
         now_micros: u64,
-    ) -> Result<AuthenticatedSession, ServiceError<Store::StoreError>> {
+    ) -> Result<AuthenticatedSession, ServiceError> {
         let identity = self.authenticate_session(session_token, now_micros).await?;
         let csrf_token = crate::platform::admin_auth::derive_csrf_token(session_token)?;
         Ok(AuthenticatedSession {
@@ -561,7 +406,7 @@ where
         &self,
         session_token: &str,
         now_micros: u64,
-    ) -> Result<AuthenticatedIdentity, ServiceError<Store::StoreError>> {
+    ) -> Result<AuthenticatedIdentity, ServiceError> {
         if !crate::platform::admin_auth::is_token_shape(session_token) {
             return Err(ServiceError::InvalidSession);
         }
@@ -629,7 +474,7 @@ where
         session_token: &str,
         now_micros: u64,
         request_id: Option<String>,
-    ) -> Result<(), ServiceError<Store::StoreError>> {
+    ) -> Result<(), ServiceError> {
         if !crate::platform::admin_auth::is_token_shape(session_token) {
             return Err(ServiceError::InvalidSession);
         }
@@ -676,7 +521,7 @@ where
         session_token: &str,
         csrf_header_values: &[Vec<u8>],
         now_micros: u64,
-    ) -> Result<(), ServiceError<Store::StoreError>> {
+    ) -> Result<(), ServiceError> {
         if !crate::platform::admin_auth::is_token_shape(session_token) {
             return Err(ServiceError::InvalidSession);
         }
@@ -726,10 +571,7 @@ fn security_event(
 }
 
 #[derive(Debug, Error)]
-pub enum ServiceError<StoreError>
-where
-    StoreError: std::error::Error + Send + Sync + 'static,
-{
+pub enum ServiceError {
     #[error("administrator credentials are invalid")]
     InvalidCredentials,
     #[error("administrator login attempts exceeded; retry after {retry_after_seconds} seconds")]
@@ -743,47 +585,40 @@ where
     #[error(transparent)]
     Policy(#[from] Error),
     #[error("administrator store failed: {0}")]
-    Store(StoreError),
+    Store(DatabaseError),
     #[error("administrator response contract failed: {0}")]
     Contract(crate::platform::contracts::ValidationError),
     #[error("authentication primitive failed: {0}")]
     Authentication(#[from] crate::platform::admin_auth::Error),
 }
 
-pub fn session_cookie_name(
-    product_id: &str,
-    mode: AdministratorOriginMode,
-) -> Result<String, Error> {
-    require_product_id(product_id)?;
-    let prefix = match mode {
-        AdministratorOriginMode::ProductionHttps => "__Host-admin-",
-        AdministratorOriginMode::PrivateNetworkHttp => "admin-http-",
-        AdministratorOriginMode::LoopbackDevelopmentHttp => "admin-",
-    };
-    Ok(format!("{prefix}{product_id}-session"))
+/// Names already persisted by Ana browsers. The scheme-specific namespace
+/// prevents a cleartext session from displacing a proxy's secure cookie.
+pub const fn session_cookie_name(mode: AdministratorOriginMode) -> &'static str {
+    match mode {
+        AdministratorOriginMode::ProductionHttps => "__Host-admin-ana-server-session",
+        AdministratorOriginMode::PrivateNetworkHttp => "admin-http-ana-server-session",
+        AdministratorOriginMode::LoopbackDevelopmentHttp => "admin-ana-server-session",
+    }
 }
 
-pub fn session_set_cookie(
-    product_id: &str,
-    mode: AdministratorOriginMode,
-    token: &str,
-) -> Result<String, Error> {
+pub fn session_set_cookie(mode: AdministratorOriginMode, token: &str) -> Result<String, Error> {
     if !crate::platform::admin_auth::is_token_shape(token) {
         return Err(Error::InvalidSessionToken);
     }
-    let name = session_cookie_name(product_id, mode)?;
-    Ok(format!("{name}={token}{}", session_cookie_attributes(mode)))
-}
-
-pub fn session_clear_cookie(
-    product_id: &str,
-    mode: AdministratorOriginMode,
-) -> Result<String, Error> {
-    let name = session_cookie_name(product_id, mode)?;
     Ok(format!(
-        "{name}={}; Max-Age=0",
+        "{}={token}{}",
+        session_cookie_name(mode),
         session_cookie_attributes(mode)
     ))
+}
+
+pub fn session_clear_cookie(mode: AdministratorOriginMode) -> String {
+    format!(
+        "{}={}; Max-Age=0",
+        session_cookie_name(mode),
+        session_cookie_attributes(mode)
+    )
 }
 
 fn session_cookie_attributes(mode: AdministratorOriginMode) -> &'static str {
@@ -791,21 +626,6 @@ fn session_cookie_attributes(mode: AdministratorOriginMode) -> &'static str {
         AdministratorOriginMode::ProductionHttps => "; Path=/; HttpOnly; Secure; SameSite=Strict",
         AdministratorOriginMode::PrivateNetworkHttp
         | AdministratorOriginMode::LoopbackDevelopmentHttp => "; Path=/; HttpOnly; SameSite=Strict",
-    }
-}
-
-fn require_product_id(value: &str) -> Result<(), Error> {
-    let bytes = value.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 63
-        || !bytes[0].is_ascii_lowercase()
-        || !bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-    {
-        Err(Error::InvalidProductId)
-    } else {
-        Ok(())
     }
 }
 
@@ -821,9 +641,7 @@ fn require_persistable_time(value: u64) -> Result<(), Error> {
 pub enum Error {
     #[error("identifier must be 1 to 64 visible non-whitespace ASCII bytes")]
     InvalidIdentifier,
-    #[error("product ID is not canonical")]
-    InvalidProductId,
-    #[error("session token is not one canonical xcss token")]
+    #[error("session token is not a canonical Ana session token")]
     InvalidSessionToken,
     #[error("timestamp does not fit the persisted signed 64-bit representation")]
     InvalidTimestamp,
@@ -875,29 +693,73 @@ mod tests {
 
     #[test]
     fn policy_and_cookie_contract_are_fixed() {
-        let policy = AdministratorPolicy;
-        assert_eq!(policy.session_idle_micros(), 1_800_000_000);
-        assert_eq!(policy.sessions_global(), 1_024);
+        assert_eq!(SESSION_IDLE_MICROS, 1_800_000_000);
+        assert_eq!(SESSIONS_GLOBAL, 1_024);
         let token = "A".repeat(43);
-        assert_eq!(
-            session_set_cookie(
-                "example-product",
+        for (mode, name, secure) in [
+            (
                 AdministratorOriginMode::ProductionHttps,
-                &token
-            )
-            .unwrap(),
-            format!(
-                "__Host-admin-example-product-session={token}; Path=/; HttpOnly; Secure; SameSite=Strict"
-            )
-        );
-        assert!(
-            !session_clear_cookie(
-                "example-product",
-                AdministratorOriginMode::LoopbackDevelopmentHttp
-            )
+                "__Host-admin-ana-server-session",
+                true,
+            ),
+            (
+                AdministratorOriginMode::PrivateNetworkHttp,
+                "admin-http-ana-server-session",
+                false,
+            ),
+            (
+                AdministratorOriginMode::LoopbackDevelopmentHttp,
+                "admin-ana-server-session",
+                false,
+            ),
+        ] {
+            let attributes = if secure {
+                "; Path=/; HttpOnly; Secure; SameSite=Strict"
+            } else {
+                "; Path=/; HttpOnly; SameSite=Strict"
+            };
+            assert_eq!(
+                session_set_cookie(mode, &token).unwrap(),
+                format!("{name}={token}{attributes}")
+            );
+            assert_eq!(
+                session_clear_cookie(mode),
+                format!("{name}={attributes}; Max-Age=0")
+            );
+            assert!(session_set_cookie(mode, "short").is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_login_waiter_does_not_release_worker_capacity() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_lazy("sqlite::memory:")
+            .unwrap();
+        let slots = Arc::new(Semaphore::new(1));
+        let service = AdministratorService {
+            store: SqliteAdministratorStore::new(pool),
+            argon2_slots: slots.clone(),
+        };
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let waiter = tokio::spawn(async move {
+            service
+                .credential_job(move || {
+                    started.send(()).unwrap();
+                    wait.recv().unwrap()
+                })
+                .await
+        });
+        entered.await.unwrap();
+        waiter.abort();
+        assert!(waiter.await.unwrap_err().is_cancelled());
+        assert_eq!(slots.available_permits(), 0);
+        release.send(()).unwrap();
+        let permit = tokio::time::timeout(Duration::from_secs(2), slots.acquire())
+            .await
             .unwrap()
-            .contains("Secure")
-        );
+            .unwrap();
+        drop(permit);
     }
 
     #[tokio::test]

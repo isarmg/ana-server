@@ -1,5 +1,6 @@
 mod account_login;
 mod admin;
+mod admin_policy;
 mod api_access;
 mod audit;
 mod auth;
@@ -8,6 +9,8 @@ mod config_definition;
 mod database;
 mod database_definition;
 mod error;
+#[cfg(test)]
+mod installation_plan;
 mod library;
 mod login_admission;
 mod media_delivery;

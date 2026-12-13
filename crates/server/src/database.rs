@@ -90,9 +90,13 @@ pub(crate) async fn ready(pool: &SqlitePool) -> bool {
 }
 
 pub(crate) async fn require_runtime_schema(pool: &SqlitePool) -> anyhow::Result<()> {
-    crate::platform::sqlite::require_pool_current_schema(pool, &current_schema_identity()?).await?;
-    crate::platform::platform_db::require_current_platform_metadata(pool, "server-control-plane")
+    // The stamp, exact DDL fingerprint and control-plane record describe one
+    // SQLite generation. Do not mix reads from different pool connections.
+    let mut snapshot = pool.begin().await?;
+    crate::platform::sqlite::require_current_schema(&mut snapshot, &current_schema_identity()?)
         .await?;
+    crate::platform::platform_db::require_current(&mut snapshot).await?;
+    snapshot.commit().await?;
     Ok(())
 }
 
@@ -330,7 +334,7 @@ mod tests {
         let error = connect(&database).await.unwrap_err();
         assert!(matches!(
             error.downcast_ref::<crate::platform::platform_db::Error>(),
-            Some(crate::platform::platform_db::Error::PlatformProfileMismatch { .. })
+            Some(crate::platform::platform_db::Error::InvalidMetadata)
         ));
     }
 

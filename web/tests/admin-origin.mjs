@@ -97,6 +97,7 @@ export async function checkAdminOrigin(browser, previewUrl, session, secure) {
     await expect(page.getByLabel("Password", { exact: true })).toHaveValue("browser-fixture-password");
     await signIn.click();
     await expect(statistics).toBeVisible();
+    await expect(page.getByRole("region", { name: "Accounts", exact: true })).toContainText("No backup accounts yet.");
     const cookies = await context.cookies(origin);
     assert.equal(cookies.length, 1);
     assert.equal(cookies[0].name, cookieName);

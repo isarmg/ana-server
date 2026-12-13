@@ -14,10 +14,10 @@ export async function checkAccountPage(page) {
   await expect(account).toBeVisible();
   await expect(page).toHaveURL(/#account$/);
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.locator('.xcss-header-navigation [aria-pressed="true"]')).toHaveCount(0);
+  await expect(page.locator('header nav [aria-pressed="true"]')).toHaveCount(0);
   assert.deepEqual(await trigger.evaluate(appearance), before);
   assert.equal(before.decoration, 'none');
-  await expect(account.locator('.xcss-form-field > span')).toHaveText(['邮箱', '当前密码', '新密码', '确认新密码']);
+  await expect(account.locator('form label > span')).toHaveText(['邮箱', '当前密码', '新密码', '确认新密码']);
   await expect(account.getByRole('button')).toHaveText(['保存']);
   await account.getByLabel('当前密码', { exact: true }).fill('discarded-account-draft');
   await account.getByLabel('新密码', { exact: true }).fill('draft-replacement-password');

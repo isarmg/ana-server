@@ -1,14 +1,71 @@
-use crate::config_definition::{Settings, validate};
+//! Ana's nine flat runtime settings. Each complete source must be valid
+//! before another layer can take precedence.
+mod managed;
 #[cfg(test)]
-use crate::platform::config::{ConfigSource, Override};
-use crate::platform::config::{EnvMapping, EnvValueKind};
+mod managed_tests;
+#[cfg(test)]
+mod tests;
+
+use crate::config_definition::Settings;
+use anyhow::{Context, Result};
+use managed::read_managed_file;
+use serde::{
+    Deserializer,
+    de::{MapAccess, Visitor},
+};
+use serde_json::{Map, Value};
 use std::{
-    env,
+    fmt,
     net::SocketAddr,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigSource {
+    Default,
+    File,
+    Environment,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    DuplicateField,
+    UnknownField,
+    InvalidSyntax,
+    TypeMismatch,
+    InvalidValue,
+    LimitExceeded,
+    MissingFile,
+    UnsafeFile,
+    ReadFailed,
+    SourceChanged,
+}
+#[derive(Debug)]
+struct ConfigError {
+    reason: Reason,
+    path: String,
+    source: ConfigSource,
+}
+impl ConfigError {
+    fn new(reason: Reason, path: impl Into<String>, source: ConfigSource) -> Self {
+        Self {
+            reason,
+            path: path.into(),
+            source,
+        }
+    }
+}
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "configuration {:?} at {} ({:?})",
+            self.reason, self.path, self.source
+        )
+    }
+}
+impl std::error::Error for ConfigError {}
 
 #[derive(Clone)]
 pub struct Config {
@@ -26,40 +83,16 @@ pub struct Config {
 
 impl Config {
     pub fn from_root_sources(root: &Path, config: &Path) -> Result<Self> {
-        anyhow::ensure!(
-            root.is_absolute()
-                && root != Path::new("/")
-                && root.components().all(|part| matches!(
-                    part,
-                    std::path::Component::RootDir | std::path::Component::Normal(_)
-                )),
-            "root must be a normalized absolute directory"
-        );
-        let defaults = Settings {
-            data_dir: Some(root.join("state")),
-            ..Settings::default()
-        };
-
-        let config = normalize_config_path(config)?;
-        let file = crate::platform::config::read_managed_file(
-            &config,
+        let path = normalize_config_path(config)?;
+        let input = read_managed_file(
+            &path,
             cfg!(debug_assertions) && env!("ANA_SERVER_SOURCE_REVISION") == "unbound",
         )?;
-        let environment =
-            crate::platform::config::read_environment(ENVIRONMENT, |name| env::var(name).ok())?;
-        let settings = crate::platform::config::resolve_validated(
-            &defaults,
-            Some(&file),
-            &environment,
-            |settings, source| validate(settings, root, source),
-        )?;
-        let data_dir = settings.data_dir.context("data_dir is required")?;
-        let storage_dir = settings
-            .storage_dir
-            .unwrap_or_else(|| data_dir.join("media"));
+        let settings = load(root, &input, |name| std::env::var(name).ok())?;
+        let storage_dir = settings.media().context("missing media directory")?;
         Ok(Self {
-            root: root.to_path_buf(),
-            data_dir,
+            root: root.to_owned(),
+            data_dir: settings.data_dir.context("missing state directory")?,
             storage_dir,
             log_level: settings.log_level,
             bind: settings.bind,
@@ -69,160 +102,6 @@ impl Config {
             metrics_token: settings.metrics_token,
             development: settings.development,
         })
-    }
-}
-
-#[cfg(test)]
-fn validate_test_settings(
-    settings: &Settings,
-    source: ConfigSource,
-) -> Result<(), crate::platform::config::ConfigError> {
-    validate(settings, Path::new("/opt/isarmg/ana-server"), source)
-}
-
-const ENVIRONMENT: &[EnvMapping<'static>] = &[
-    EnvMapping {
-        variable: "ANA_SERVER_STORAGE_DIR",
-        path: "/storage_dir",
-        kind: EnvValueKind::String,
-    },
-    EnvMapping {
-        variable: "ANA_SERVER_LOG_LEVEL",
-        path: "/log_level",
-        kind: EnvValueKind::String,
-    },
-    EnvMapping {
-        variable: "ANA_SERVER_DATA_DIR",
-        path: "/data_dir",
-        kind: EnvValueKind::String,
-    },
-    EnvMapping {
-        variable: "ANA_SERVER_BIND",
-        path: "/bind",
-        kind: EnvValueKind::String,
-    },
-    EnvMapping {
-        variable: "ANA_SERVER_MAX_PART_BYTES",
-        path: "/max_part_bytes",
-        kind: EnvValueKind::UnsignedInteger,
-    },
-    EnvMapping {
-        variable: "ANA_SERVER_UPLOAD_GLOBAL_CONCURRENCY",
-        path: "/upload_global_concurrency",
-        kind: EnvValueKind::UnsignedInteger,
-    },
-    EnvMapping {
-        variable: "ANA_SERVER_UPLOAD_PER_INSTANCE_CONCURRENCY",
-        path: "/upload_per_instance_concurrency",
-        kind: EnvValueKind::UnsignedInteger,
-    },
-    EnvMapping {
-        variable: "ANA_SERVER_METRICS_TOKEN",
-        path: "/metrics_token",
-        kind: EnvValueKind::String,
-    },
-    EnvMapping {
-        variable: "ANA_SERVER_DEVELOPMENT",
-        path: "/development",
-        kind: EnvValueKind::Boolean,
-    },
-];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn omitted_bind_is_exact_loopback_default() {
-        assert_eq!(
-            Settings::default().bind,
-            "127.0.0.1:8080".parse::<SocketAddr>().unwrap()
-        );
-    }
-
-    #[test]
-    fn development_mode_still_requires_loopback() {
-        for (bind, development, valid) in [
-            ("127.0.0.1:8080", true, true),
-            ("[::1]:8080", true, true),
-            ("0.0.0.0:8080", true, false),
-            ("127.0.0.1:8080", false, true),
-            ("0.0.0.0:8080", false, true),
-        ] {
-            let settings = Settings {
-                bind: bind.parse().unwrap(),
-                development,
-                ..Default::default()
-            };
-            assert_eq!(
-                validate_test_settings(&settings, ConfigSource::File).is_ok(),
-                valid
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod precedence_contract_tests {
-    use super::*;
-    #[test]
-    fn mobile_part_budget_is_validated_in_each_configuration_layer() {
-        for value in [0, 1, 16 * 1024 * 1024 - 1, 64 * 1024 * 1024 + 1] {
-            let settings = Settings {
-                max_part_bytes: value,
-                ..Settings::default()
-            };
-            assert_eq!(
-                validate_test_settings(&settings, ConfigSource::File)
-                    .unwrap_err()
-                    .path,
-                "/max_part_bytes"
-            );
-        }
-        for value in [16 * 1024 * 1024, 64 * 1024 * 1024] {
-            let settings = Settings {
-                max_part_bytes: value,
-                ..Settings::default()
-            };
-            validate_test_settings(&settings, ConfigSource::File).unwrap();
-        }
-        let file = serde_json::to_vec(&serde_json::json!({"max_part_bytes": 1})).unwrap();
-        let error = crate::platform::config::resolve_validated(
-            &Settings::default(),
-            Some(&file),
-            &[Override::new(
-                "/max_part_bytes",
-                serde_json::json!(64 * 1024 * 1024),
-            )],
-            validate_test_settings,
-        )
-        .err()
-        .unwrap();
-        assert_eq!(error.path, "/max_part_bytes");
-        assert_eq!(error.source, ConfigSource::File);
-    }
-
-    #[test]
-    fn a_higher_priority_override_cannot_hide_an_invalid_file_value() {
-        let file = serde_json::to_vec(&serde_json::json!({"upload_global_concurrency":0})).unwrap();
-        let error = crate::platform::config::resolve_validated(
-            &Settings::default(),
-            Some(&file),
-            &[Override::new(
-                "/upload_global_concurrency",
-                serde_json::json!(16),
-            )],
-            validate_test_settings,
-        )
-        .err()
-        .expect("invalid lower layer must fail");
-        assert_eq!(error.path, "/upload_global_concurrency");
-        assert_eq!(error.source, ConfigSource::File);
-        assert!(
-            !serde_json::to_string(&error.envelope())
-                .unwrap()
-                .contains("private-invalid-secret")
-        );
     }
 }
 
@@ -237,148 +116,116 @@ pub fn normalize_config_path(path: &Path) -> anyhow::Result<PathBuf> {
     Ok(std::path::absolute(path)?)
 }
 
-#[cfg(test)]
-mod unified_configuration_tests {
-    use super::*;
-    #[test]
-    fn explicit_missing_config_is_an_error() {
-        let directory = tempfile::tempdir().unwrap();
-        let missing = directory.path().join("missing.json");
-        assert!(Config::from_root_sources(directory.path(), &missing).is_err());
-    }
-    #[test]
-    fn defaults_and_environment_belong_to_this_server() {
-        let settings = Settings::default();
-        assert!(!settings.development);
-        assert_eq!(
-            settings.data_dir.unwrap(),
-            PathBuf::from("/opt/isarmg/ana-server/state")
-        );
-        assert!(
-            ENVIRONMENT
-                .iter()
-                .all(|mapping| mapping.variable.starts_with("ANA_SERVER_"))
-        );
-        assert!(
-            !ENVIRONMENT
-                .iter()
-                .any(|mapping| mapping.path.contains("bootstrap"))
-        );
-    }
-    #[test]
-    fn runtime_configuration_rejects_bootstrap_passwords() {
-        let file = br#"{"bootstrap_admin_password":"never-persist-this"}"#;
-        assert!(
-            crate::platform::config::resolve_validated(
-                &Settings::default(),
-                Some(file),
-                &[],
-                validate_test_settings
-            )
-            .is_err()
-        );
-    }
-    #[test]
-    fn prefixed_environment_overrides_the_required_file() {
-        let file = br#"{"bind":"127.0.0.1:19001"}"#;
-        let environment = crate::platform::config::read_environment(ENVIRONMENT, |name| {
-            (name == "ANA_SERVER_BIND").then(|| "127.0.0.1:19002".into())
-        })
-        .unwrap();
-        let loaded = crate::platform::config::resolve_validated(
-            &Settings::default(),
-            Some(file),
-            &environment,
-            validate_test_settings,
-        )
-        .unwrap();
-        assert_eq!(
-            loaded.bind,
-            "127.0.0.1:19002".parse::<SocketAddr>().unwrap()
-        );
-    }
+// Unlike a generic JSON merge, only Ana's top-level fields may be set;
+// none is an array or a nested record. Read each key before its value so a
+// duplicate (including its escaped spelling) cannot replace earlier input.
+struct FileFields<'a>(&'a Map<String, Value>);
 
-    #[test]
-    fn configuration_rejects_removed_administrator_http_field() {
-        let defaults = Settings::default();
-        let file = br#"{"administrator_http":false}"#;
-        assert!(
-            crate::platform::config::resolve_validated(
-                &defaults,
-                Some(file),
-                &[],
-                validate_test_settings
-            )
-            .is_err()
-        );
+impl<'de> Visitor<'de> for FileFields<'_> {
+    type Value = Result<Map<String, Value>, ConfigError>;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an Ana configuration object")
     }
-
-    #[test]
-    fn configuration_rejects_removed_web_directory_field() {
-        for file in [
-            br#"{"development_web_dir":null}"#.as_slice(),
-            br#"{"development":true,"development_web_dir":"/tmp/private-web"}"#.as_slice(),
-        ] {
-            let error = crate::platform::config::resolve_validated(
-                &Settings::default(),
-                Some(file),
-                &[],
-                validate_test_settings,
-            )
-            .err()
-            .unwrap();
-            assert_eq!(error.reason, crate::platform::config::Reason::UnknownField);
-            assert_eq!(error.path, "/development_web_dir");
-            assert_eq!(error.source, ConfigSource::File);
-            assert!(!error.to_string().contains("/tmp/private-web"));
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut fields = Map::new();
+        let mut failure = None;
+        while let Some(key) = map.next_key::<String>()? {
+            if !self.0.contains_key(&key) {
+                // An arbitrary key may itself contain credentials.
+                failure.get_or_insert_with(|| {
+                    ConfigError::new(Reason::UnknownField, "", ConfigSource::File)
+                });
+            } else if fields.contains_key(&key) {
+                failure.get_or_insert_with(|| {
+                    ConfigError::new(
+                        Reason::DuplicateField,
+                        format!("/{key}"),
+                        ConfigSource::File,
+                    )
+                });
+            }
+            if failure.is_some() {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            } else {
+                fields.insert(key, map.next_value()?);
+            }
         }
+        Ok(failure.map_or(Ok(fields), Err))
     }
 }
 
-#[cfg(all(test, unix))]
-mod required_configuration_tests {
-    use super::*;
-    #[test]
-    fn a_linked_required_configuration_never_falls_back_to_defaults() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("config.json");
-        std::os::unix::fs::symlink(directory.path().join("missing.json"), &path).unwrap();
-        assert!(Config::from_root_sources(directory.path(), &path).is_err());
+fn load(
+    root: &Path,
+    input: &[u8],
+    mut lookup: impl FnMut(&str) -> Option<String>,
+) -> Result<Settings, ConfigError> {
+    let defaults = Settings {
+        data_dir: Some(root.join("state")),
+        ..Settings::default()
+    };
+    let validate = |settings: &Settings, source| {
+        settings
+            .validate(root)
+            .map_err(|name| ConfigError::new(Reason::InvalidValue, name, source))
+    };
+    validate(&defaults, ConfigSource::Default)?;
+    let Value::Object(mut fields) = serde_json::to_value(defaults)
+        .map_err(|_| ConfigError::new(Reason::InvalidValue, "", ConfigSource::Default))?
+    else {
+        unreachable!("settings serialize to an object")
+    };
+    if input.len() > MAX_CONFIG_BYTES {
+        return Err(ConfigError::new(
+            Reason::LimitExceeded,
+            "",
+            ConfigSource::File,
+        ));
     }
-}
-
-#[cfg(test)]
-mod state_configuration_tests {
-    use super::*;
-    #[test]
-    fn obsolete_state_and_secret_overrides_are_rejected() {
-        for file in [
-            br#"{"database_url":"sqlite:///tmp/other.db"}"#.as_slice(),
-            br#"{"credentials_key":"old-key"}"#.as_slice(),
-            br#"{"trusted_proxy_cidrs":"127.0.0.1"}"#.as_slice(),
-        ] {
-            assert!(
-                crate::platform::config::resolve_validated(
-                    &Settings::default(),
-                    Some(file),
-                    &[],
-                    validate_test_settings
+    let syntax =
+        |_: serde_json::Error| ConfigError::new(Reason::InvalidSyntax, "", ConfigSource::File);
+    let mut parser = serde_json::Deserializer::from_slice(input);
+    let overlay = parser
+        .deserialize_map(FileFields(&fields))
+        .map_err(syntax)??;
+    parser.end().map_err(syntax)?;
+    fields.extend(overlay);
+    let decode = |fields: &Map<String, Value>, source| {
+        let settings: Settings = serde_path_to_error::deserialize(Value::Object(fields.clone()))
+            .map_err(|error| {
+                ConfigError::new(Reason::TypeMismatch, format!("/{}", error.path()), source)
+            })?;
+        validate(&settings, source)?;
+        Ok::<_, ConfigError>(settings)
+    };
+    let file = decode(&fields, ConfigSource::File)?;
+    let mut changed = false;
+    for (name, value) in &mut fields {
+        let Some(raw) = lookup(&format!("ANA_SERVER_{}", name.to_ascii_uppercase())) else {
+            continue;
+        };
+        let invalid =
+            |reason| ConfigError::new(reason, format!("/{name}"), ConfigSource::Environment);
+        if raw.len() > MAX_CONFIG_BYTES {
+            return Err(invalid(Reason::LimitExceeded));
+        }
+        *value = match name.as_str() {
+            "max_part_bytes" | "upload_global_concurrency" | "upload_per_instance_concurrency" => {
+                Value::from(
+                    raw.parse::<u64>()
+                        .map_err(|_| invalid(Reason::TypeMismatch))?,
                 )
-                .is_err()
-            );
-        }
+            }
+            "development" => Value::Bool(raw.parse().map_err(|_| invalid(Reason::TypeMismatch))?),
+            "data_dir" | "storage_dir" | "log_level" | "bind" | "metrics_token" => {
+                Value::String(raw)
+            }
+            _ => return Err(invalid(Reason::UnknownField)),
+        };
+        changed = true;
     }
-    #[test]
-    fn log_level_is_a_simple_validated_level() {
-        let file = br#"{"log_level":"invalid-secret-level"}"#;
-        assert!(
-            crate::platform::config::resolve_validated(
-                &Settings::default(),
-                Some(file),
-                &[],
-                validate_test_settings
-            )
-            .is_err()
-        );
+    if changed {
+        decode(&fields, ConfigSource::Environment)
+    } else {
+        Ok(file)
     }
 }

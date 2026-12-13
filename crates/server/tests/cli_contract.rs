@@ -56,7 +56,7 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>, std::time::SystemTi
     result
 }
 #[test]
-fn runtime_cli_exposes_only_the_server_entrypoint() {
+fn packaged_cli_exposes_just_the_ana_commands() {
     let help = Command::new(BINARY)
         .env_clear()
         .arg("--help")
@@ -69,8 +69,19 @@ fn runtime_cli_exposes_only_the_server_entrypoint() {
         .find_map(|line| line.strip_prefix("Usage: "))
         .unwrap();
     assert!(usage.starts_with("ana-server "));
-    assert!(usage.split_whitespace().any(|part| part == "--root"));
-    assert!(!help.contains("Commands:"));
+    assert!(
+        help.lines()
+            .any(|line| line.trim_start().starts_with("--root "))
+    );
+    for name in ["serve", "init", "verify", "reset-password"] {
+        assert!(
+            help.lines()
+                .any(|line| line.split_whitespace().next() == Some(name)),
+            "{name}"
+        );
+    }
+    assert!(!help.contains("offline  "));
+    assert!(!help.contains("upgrade  "));
     let version = Command::new(BINARY)
         .env_clear()
         .arg("--version")
@@ -88,6 +99,7 @@ fn runtime_rejects_uninitialized_state_without_creating_installation_state() {
         .env_clear()
         .arg("--root")
         .arg(&root)
+        .arg("serve")
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -120,6 +132,7 @@ async fn runtime_rejects_invalid_installed_administrator_without_repair() {
         .env_clear()
         .arg("--root")
         .arg(&root)
+        .arg("serve")
         .output()
         .unwrap();
     assert!(!output.status.success());

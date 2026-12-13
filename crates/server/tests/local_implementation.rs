@@ -1,13 +1,13 @@
 #[test]
-fn platform_modules_are_part_of_the_server_and_installer() {
-    for lockfile in [
-        include_str!("../../../Cargo.lock"),
-        include_str!("../../../tools/install/Cargo.lock"),
-    ] {
-        assert!(
-            !lockfile
-                .lines()
-                .any(|line| matches!(line, "name = \"xcss\"" | "name = \"xcsc\""))
-        );
-    }
+fn lifecycle_and_runtime_build_from_one_workspace() {
+    let lock = include_str!("../../../Cargo.lock");
+    assert!(
+        lock.lines()
+            .any(|line| line == "name = \"ana-server-installer\"")
+    );
+    assert!(
+        !lock
+            .lines()
+            .any(|line| matches!(line, "name = \"xcss\"" | "name = \"xcsc\""))
+    );
 }

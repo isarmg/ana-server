@@ -20,17 +20,8 @@ impl AdministratorManagementContext {
     }
 }
 
-/// Hashes and internal records never implement Serialize for a public response.
-pub enum AdministratorMutation {
-    UpdateOwnAccount {
-        username: String,
-        expected_password_hash: String,
-        password_hash: Option<String>,
-    },
-}
-
 #[derive(Debug, thiserror::Error)]
-pub enum ManagementError<StoreError: std::error::Error + Send + Sync + 'static> {
+pub enum ManagementError {
     #[error("administrator authorization is no longer valid")]
     Unauthorized,
     #[error("administrator already exists or cannot be changed in this state")]
@@ -42,82 +33,56 @@ pub enum ManagementError<StoreError: std::error::Error + Send + Sync + 'static> 
     #[error("administrator password work is unavailable")]
     Busy,
     #[error("administrator storage failed: {0}")]
-    Store(StoreError),
+    Store(DatabaseError),
 }
 
-impl<Store: AdministratorStore + 'static> AdministratorService<Store> {
-    /// Verify the current credential before atomically updating the session's own
-    /// account. The store repeats session/CSRF checks under its mutation lock.
+impl AdministratorService {
+    /// Check the old password before preparing a replacement. No password
+    /// work holds a writer lock. The write repeats authorization atomically.
     pub async fn update_own_account(
         &self,
         context: &AdministratorManagementContext,
         username: &str,
         current_password: &str,
         new_password: Option<&str>,
-    ) -> Result<(), ManagementError<Store::StoreError>> {
-        context
-            .validate()
-            .map_err(|_| ManagementError::InvalidInput)?;
-        crate::platform::admin_auth::require_canonical_administrator_username(username)
-            .map_err(|_| ManagementError::InvalidInput)?;
-        if current_password.len() > 1024 {
-            return Err(ManagementError::InvalidInput);
+    ) -> Result<(), ManagementError> {
+        use crate::platform::admin_auth as auth;
+        use ManagementError::{Busy, InvalidCurrentPassword, InvalidInput, Store, Unauthorized};
+        context.validate().map_err(|_| InvalidInput)?;
+        auth::require_canonical_administrator_username(username).map_err(|_| InvalidInput)?;
+        if current_password.len() > auth::PASSWORD_MAX_BYTES {
+            return Err(InvalidInput);
         }
-        let record = self
+        let current = self
             .store
             .administrator_by_username(&context.identity.username)
             .await
-            .map_err(ManagementError::Store)?
-            .ok_or(ManagementError::Unauthorized)?;
-        if !record.active || record.administrator_id != context.identity.administrator_id {
-            return Err(ManagementError::Unauthorized);
+            .map_err(Store)?
+            .filter(|record| {
+                record.active && record.administrator_id == context.identity.administrator_id
+            })
+            .ok_or(Unauthorized)?;
+        if !self
+            .verify(current_password, &current.password_hash)
+            .await
+            .map_err(|_| Busy)?
+        {
+            return Err(InvalidCurrentPassword);
         }
-        let permit = tokio::time::timeout(
-            Duration::from_micros(ARGON2_ACQUIRE_TIMEOUT_MICROS),
-            self.argon2_slots.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| ManagementError::Busy)?
-        .map_err(|_| ManagementError::Busy)?;
-        let encoded = record.password_hash.clone();
-        let candidate = current_password.to_owned();
-        let matches = tokio::task::spawn_blocking(move || {
-            let matches = crate::platform::admin_auth::verify_password(&candidate, &encoded);
-            drop(permit);
-            matches
-        })
-        .await
-        .map_err(|_| ManagementError::Busy)?;
-        if !matches {
-            return Err(ManagementError::InvalidCurrentPassword);
-        }
-        let password_hash = match new_password {
-            Some(value) => Some(self.management_password_hash(value).await?),
-            None => None,
+        let hash = if let Some(password) = new_password {
+            auth::validate_password(password).map_err(|_| InvalidInput)?;
+            let password = password.to_owned();
+            let encoded = self
+                .credential_job(move || auth::hash_password(&password))
+                .await
+                .map_err(|_| Busy)?
+                .map_err(|_| InvalidInput)?;
+            Some(encoded)
+        } else {
+            None
         };
         self.store
-            .manage_administrator(
-                context,
-                AdministratorMutation::UpdateOwnAccount {
-                    username: username.to_owned(),
-                    expected_password_hash: record.password_hash,
-                    password_hash,
-                },
-            )
+            .update_own_credentials(context, username, &current.password_hash, hash.as_deref())
             .await
-    }
-
-    async fn management_password_hash(
-        &self,
-        password: &str,
-    ) -> Result<String, ManagementError<Store::StoreError>> {
-        self.hash_password(password)
-            .await
-            .map_err(|error| match error {
-                ServiceError::AuthenticationBusy | ServiceError::AuthenticationWorkerFailed => {
-                    ManagementError::Busy
-                }
-                _ => ManagementError::InvalidInput,
-            })
     }
 }

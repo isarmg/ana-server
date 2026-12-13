@@ -1,24 +1,19 @@
 //! Bounded SQLite checks and writes driven by current DDL/statements.
 use crate::{
     contracts::{ContextData, Parameter, Statement},
-    credentials, filesystem,
-    support::{schema_identity::SchemaIdentity, sqlite},
+    credentials,
+    identity::SchemaIdentity,
 };
+mod schema;
 use anyhow::{Context, ensure};
 use serde_json::Value;
 use sqlx::{
     ConnectOptions, Connection, Executor, Row, SqliteConnection, sqlite::SqliteConnectOptions,
 };
-use std::{
-    fs::File,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::Path,
-};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-async fn open(path: &Path, readonly: bool) -> anyhow::Result<SqliteConnection> {
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .read_only(readonly)
+async fn open(options: SqliteConnectOptions) -> anyhow::Result<SqliteConnection> {
+    let options = options
         .create_if_missing(false)
         .busy_timeout(std::time::Duration::from_secs(5))
         .disable_statement_logging();
@@ -26,7 +21,7 @@ async fn open(path: &Path, readonly: bool) -> anyhow::Result<SqliteConnection> {
     connection
         .execute("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF")
         .await?;
-    sqlite::enable_defensive(&mut connection).await?;
+    schema::secure(&mut connection).await?;
     Ok(connection)
 }
 
@@ -99,7 +94,7 @@ pub async fn check(context: &ContextData) -> anyhow::Result<()> {
             "database group changed while creating its read view"
         );
     }
-    let mut connection = open(&target, false).await?;
+    let mut connection = open(SqliteConnectOptions::new().filename(&target)).await?;
     let result = check_connection(context, &mut connection).await;
     connection.close().await?;
     result
@@ -114,7 +109,7 @@ async fn check_connection(
         database.fingerprint_algorithm == "sqlite-schema-v1",
         "unsupported schema fingerprint algorithm"
     );
-    sqlite::require_current_schema(connection, &context.contract.schema_identity).await?;
+    schema::verify(connection, &context.contract.schema_identity).await?;
     let integrity: String = sqlx::query_scalar("PRAGMA integrity_check(1)")
         .fetch_one(&mut *connection)
         .await?;
@@ -352,36 +347,38 @@ async fn statements(
     Ok(())
 }
 
-pub async fn initialize(context: &ContextData, username: &str, hash: &str) -> anyhow::Result<()> {
+pub async fn initial_image(
+    context: &ContextData,
+    username: &str,
+    hash: &str,
+) -> anyhow::Result<sqlx::sqlite::SqliteOwnedBuf> {
     let database = context.database();
-    let path = context.database_path()?;
-    filesystem::new_database(&path)?;
-    let mut connection = open(&path, false).await?;
+    let mut connection = open(SqliteConnectOptions::new().in_memory(true)).await?;
     connection.execute("PRAGMA journal_mode=MEMORY").await?;
     connection.execute("BEGIN IMMEDIATE").await?;
     let values = Parameters::new(context, username, hash)?;
     let result = async {
-        let ddl = String::from_utf8(context.asset(&database.ddl)?)?;
-        sqlx::raw_sql(sqlx::AssertSqlSafe(ddl.as_str()))
+        let ddl = context.ddl()?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
             .execute(&mut connection)
             .await?;
         statements(context, &mut connection, &database.initialize, &values).await?;
         check_connection(context, &mut connection).await?;
         connection.execute("COMMIT").await?;
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, anyhow::Error>(connection.serialize(None).await?)
     }
     .await;
     if result.is_err() {
         let _ = connection.execute("ROLLBACK").await;
     }
     connection.close().await?;
-    File::open(path)?.sync_all()?;
     result
 }
 
 pub async fn reset(context: &ContextData, username: &str, hash: &str) -> anyhow::Result<()> {
     let database = context.database();
-    let mut connection = open(&context.database_path()?, false).await?;
+    let mut connection =
+        open(SqliteConnectOptions::new().filename(context.database_path()?)).await?;
     connection.execute("BEGIN IMMEDIATE").await?;
     let mut values = Parameters::new(context, username, hash)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(
@@ -422,7 +419,12 @@ mod tests {
     #[test]
     fn binds_current_installation_sources_with_their_sqlite_types() {
         let fingerprint = "a".repeat(64);
-        let schema = SchemaIdentity::new("ana-server", "v1", 1, &fingerprint).unwrap();
+        let schema = SchemaIdentity {
+            application: "ana-server".into(),
+            application_version: "v1".into(),
+            schema_revision: 1,
+            schema_sha256: fingerprint.clone(),
+        };
         let values = Parameters {
             username: "admin@example.test".into(),
             password_hash: "fixture-hash".into(),

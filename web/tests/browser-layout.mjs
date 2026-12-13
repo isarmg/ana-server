@@ -5,10 +5,10 @@ export async function assertLogControlsLayout(page) {
   const viewport = page.viewportSize();
   for (const width of [1838, 360]) {
     await page.setViewportSize({ width, height: viewport.height });
-    const layout = await page.locator(".xcss-log-date-controls").evaluate(element => {
+    const layout = await page.locator("form.date-filter").evaluate(element => {
       const label = element.querySelector("label").getBoundingClientRect();
       const button = element.querySelector("button:last-child").getBoundingClientRect();
-      const input = element.querySelector(".xcss-date-range-fields").getBoundingClientRect();
+      const input = element.querySelector('[role="group"]').getBoundingClientRect();
       const controls = element.getBoundingClientRect();
       const textTop = node => { const range = document.createRange(); range.selectNodeContents(node); return range.getBoundingClientRect().top; };
       const textOffset = textTop(element.querySelector("button:last-child")) - textTop(element.querySelector("label"));
@@ -17,9 +17,9 @@ export async function assertLogControlsLayout(page) {
         rowGap: input.top - Math.max(label.bottom, button.bottom), right: controls.right };
     });
     const positions = await page.getByRole("region", { name: "备份日志", exact: true }).evaluate(element => {
-      const name = element.querySelector(".xcss-content-panel > p").getBoundingClientRect();
-      const label = element.querySelector(".xcss-log-date-controls > label").getBoundingClientRect();
-      const table = element.querySelector(".xcss-table-scroll").getBoundingClientRect();
+      const name = element.querySelector("div.panel > p").getBoundingClientRect();
+      const label = element.querySelector("form.date-filter > label").getBoundingClientRect();
+      const table = element.querySelector(".records").getBoundingClientRect();
       const pager = element.querySelector('nav[aria-label="日志分页"]').getBoundingClientRect();
       return { nameLeft: name.left-label.left, nameAbove: name.bottom<label.top, pagerBelow: pager.top>=table.bottom, rightAligned: Math.abs(pager.right-table.right)<1 };
     });

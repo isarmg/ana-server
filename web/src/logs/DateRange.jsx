@@ -30,23 +30,22 @@ export function DateRange({ id, value, label, submitLabel, onApply, children }) 
   }
 
   return (
-    <form className="xcss-log-date-controls" onSubmit={submit}>
+    <form className="date-filter" onSubmit={submit}>
       <label htmlFor={`${id}-start-year`}>{label}</label>
-      <div className="xcss-actions">
+      <div className="actions">
         {children}
-        <button className="xcss-button" type="submit" disabled={!valid}>{submitLabel}</button>
+        <button type="submit" disabled={!valid}>{submitLabel}</button>
       </div>
-      <div className="xcss-date-range" id={id}>
-        <div className="xcss-date-range-fields" role="group" aria-label={t("日期范围", "Date range")}>
+      <div className="range" id={id}>
+        <div className="dates" role="group" aria-label={t("日期范围", "Date range")}>
           {["start", "end"].map((endpoint, group) => (
-            <span key={endpoint} className="xcss-date-range-endpoint">
-              {group === 1 && <span className="xcss-date-range-separator" aria-hidden="true">-</span>}
+            <span key={endpoint} className="date">
+              {group === 1 && <span aria-hidden="true">-</span>}
               {dateFields.map(([name, width], index) => (
-                <span key={name} className="xcss-date-range-part">
-                  {index > 0 && <span className="xcss-date-range-separator" aria-hidden="true">/</span>}
+                <span key={name}>
+                  {index > 0 && <span aria-hidden="true">/</span>}
                   <input
                     id={`${id}-${endpoint}-${name}`}
-                    className="xcss-date-range-number"
                     type="text"
                     inputMode="numeric"
                     autoComplete="off"
@@ -65,7 +64,7 @@ export function DateRange({ id, value, label, submitLabel, onApply, children }) 
           ))}
         </div>
         {errorVisible && (
-          <p id={`${id}-error`} className="xcss-date-range-error" role="alert">
+          <p id={`${id}-error`} className="date-error" role="alert">
             {reversed
               ? t("结束日期不能早于开始日期。", "The end date must not precede the start date.")
               : t("请输入有效的年月日。", "Enter a valid year, month and day.")}

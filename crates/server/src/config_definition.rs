@@ -1,4 +1,4 @@
-//! Current configuration data shared by runtime parsing and build-time contract generation.
+//! Typed configuration shared by service startup and native offline commands.
 use serde::{Deserialize, Serialize};
 use std::{
     net::SocketAddr,
@@ -7,7 +7,7 @@ use std::{
 
 pub(crate) const DEFAULT_BIND: &str = "127.0.0.1:8080";
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
     pub(crate) data_dir: Option<PathBuf>,
@@ -39,42 +39,88 @@ impl Default for Settings {
 
 pub(crate) const MINIMUM_PART_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAXIMUM_PART_BYTES: usize = 64 * 1024 * 1024;
-pub(crate) fn data_path_spec() -> serde_json::Value {
-    serde_json::json!({"base":"config","value":"/data_dir","fallback":null,"suffix":"","encoding":"path"})
-}
-pub(crate) fn storage_path_spec() -> serde_json::Value {
-    let mut fallback = data_path_spec();
-    fallback["suffix"] = serde_json::json!("media");
-    serde_json::json!({"base":"config","value":"/storage_dir","fallback":fallback,"suffix":"","encoding":"path"})
-}
-pub(crate) fn current_rules() -> serde_json::Value {
-    use serde_json::json;
-    json!([
-        json!({"kind":"enum","fields":["/log_level"],"arguments":{"values":["off","error","warn","info","debug","trace"]}}),
-        json!({"kind":"socket-address","fields":["/bind"],"arguments":{"loopback_when":"/development"}}),
-        json!({"kind":"path","fields":["/data_dir"],"arguments":{"absolute":true}}),
-        json!({"kind":"path","fields":["/storage_dir"],"arguments":{"absolute":true,"optional":true}}),
-        json!({"kind":"integer-range","fields":["/max_part_bytes"],"arguments":{"minimum":MINIMUM_PART_BYTES,"maximum":MAXIMUM_PART_BYTES}}),
-        json!({"kind":"integer-range","fields":["/upload_global_concurrency"],"arguments":{"minimum":1,"maximum":tokio::sync::Semaphore::MAX_PERMITS}}),
-        json!({"kind":"integer-range","fields":["/upload_per_instance_concurrency"],"arguments":{"minimum":1,"maximum":tokio::sync::Semaphore::MAX_PERMITS}}),
-        json!({"kind":"integer-order","fields":["/upload_per_instance_concurrency","/upload_global_concurrency"],"arguments":{"relation":"less-or-equal"}}),
-        json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[data_path_spec()],"protected":crate::platform::server_layout::ROOT_RESERVED_DIRECTORIES}}),
-        json!({"kind":"root-state-paths","fields":[],"arguments":{"paths":[storage_path_spec()],"protected":crate::platform::server_layout::ROOT_RESERVED_DIRECTORIES}}),
-        json!({"kind":"path-relation","fields":[],"arguments":{"parent":data_path_spec(),"child":storage_path_spec(),"allow_child_subtree":true,"forbidden_child_first_component_prefixes":["ana-server.sqlite3",".state-"]}}),
-    ])
+
+pub(crate) const RESERVED: [&str; 7] = [
+    "bin",
+    "libexec",
+    "share",
+    "config",
+    "logs",
+    "run",
+    "maintenance",
+];
+pub(crate) const PRIVATE_PREFIXES: [&str; 2] = ["ana-server.sqlite3", ".state-"];
+pub(crate) const LOG_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
+pub(crate) const MAX_CONCURRENT: usize = tokio::sync::Semaphore::MAX_PERMITS;
+
+fn absolute_path(path: &Path) -> bool {
+    use std::path::Component::{Normal, RootDir};
+    path.is_absolute()
+        && path
+            .to_str()
+            .is_some_and(|s| s.len() <= 65536 && !s.chars().any(char::is_control))
+        && path.components().all(|c| matches!(c, RootDir | Normal(_)))
+        && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
 }
 
-pub(crate) fn validate(
-    settings: &Settings,
-    root: &Path,
-    source: crate::platform::config::ConfigSource,
-) -> Result<(), crate::platform::config::ConfigError> {
-    let value = serde_json::to_value(settings).map_err(|_| {
-        crate::platform::config::ConfigError::new(
-            crate::platform::config::Reason::InvalidMapping,
-            "",
-            source,
-        )
-    })?;
-    crate::platform::configuration_contract::validate_rules(&current_rules(), &value, root, source)
+/// All entry points use the same typed Ana settings.
+impl Settings {
+    pub(crate) fn media(&self) -> Option<PathBuf> {
+        self.storage_dir
+            .clone()
+            .or_else(|| self.data_dir.as_ref().map(|p| p.join("media")))
+    }
+
+    /// Only static field names cross this boundary, never credential material.
+    pub(crate) fn validate(&self, root: &Path) -> Result<(), &'static str> {
+        if !absolute_path(root) || root == Path::new("/") {
+            return Err("");
+        }
+        if !LOG_LEVELS.contains(&self.log_level.as_str()) {
+            return Err("/log_level");
+        }
+        if self.development && !self.bind.ip().is_loopback() {
+            return Err("/bind");
+        }
+        let data = self.data_dir.as_deref().ok_or("/data_dir")?;
+        let media = self.media().ok_or("/storage_dir")?;
+        for (name, path) in [("/data_dir", data), ("/storage_dir", media.as_path())] {
+            if !absolute_path(path)
+                || path == root
+                || path == Path::new("/")
+                || RESERVED.iter().any(|name| {
+                    let private = root.join(name);
+                    path.starts_with(&private) || private.starts_with(path)
+                })
+            {
+                return Err(name);
+            }
+        }
+        // Media is allowed on a separate mount or below state, never above
+        // state or below a private SQLite / runtime-lock namespace.
+        if data.starts_with(&media)
+            || media
+                .strip_prefix(data)
+                .ok()
+                .and_then(|suffix| suffix.iter().next())
+                .and_then(|part| part.to_str())
+                .is_some_and(|first| {
+                    PRIVATE_PREFIXES
+                        .iter()
+                        .any(|prefix| first.starts_with(prefix))
+                })
+        {
+            return Err("/storage_dir");
+        }
+        if !(MINIMUM_PART_BYTES..=MAXIMUM_PART_BYTES).contains(&self.max_part_bytes) {
+            return Err("/max_part_bytes");
+        }
+        if !(1..=MAX_CONCURRENT).contains(&self.upload_global_concurrency) {
+            return Err("/upload_global_concurrency");
+        }
+        if !(1..=self.upload_global_concurrency).contains(&self.upload_per_instance_concurrency) {
+            return Err("/upload_per_instance_concurrency");
+        }
+        Ok(())
+    }
 }

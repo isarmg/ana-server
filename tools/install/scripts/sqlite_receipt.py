@@ -13,19 +13,10 @@ def sha(path):
     return sbom.digest(path)
 
 
-def record(source,stage,label,target=None,*,files=None,inventory_relative="share"):
-    source=Path(source).resolve(strict=True);stage=Path(stage).resolve(strict=True)
-    sbom.relative(inventory_relative)
-    if not re.fullmatch("[a-zA-Z0-9_-]+",label):raise ValueError("SQLite inventory label is invalid")
-    if files is None:
-        target=sbom.relative(target)
-        files=[{"path":target,"sha256":sha(stage/target),"archive_entry":None}]
-    elif target is not None or not isinstance(files,list) or not files:
-        raise ValueError("SQLite needs an unambiguous actual runtime file binding")
-    for item in files:
-        sbom.fields(item,["path","sha256","archive_entry"])
-        sbom.relative(item["path"]);sbom.sha(item["sha256"])
-        if item["archive_entry"] is not None:sbom.relative(item["archive_entry"])
+def record(source, stage):
+    source = Path(source).resolve(strict=True)
+    stage = Path(stage).resolve(strict=True)
+    files = [{'path': 'bin/ana-server', 'sha256': sha(stage / 'bin/ana-server'), 'archive_entry': None}]
     metadata=package.loads(bounded(source/'ana-cargo-metadata.json',32*1024*1024))
     selected=[item for item in metadata['packages'] if item['name']=='libsqlite3-sys']
     if len(selected)!=1:raise ValueError('bundled SQLite must resolve to exactly one source')
@@ -59,7 +50,7 @@ def record(source,stage,label,target=None,*,files=None,inventory_relative="share
     revision=vcs['git']['sha1'];prefix=vcs['path_in_vcs']
     if not re.fullmatch('[0-9a-f]{40}',revision) or prefix!='libsqlite3-sys':
         raise ValueError('SQLite upstream source revision is not bound')
-    directory=stage/inventory_relative/'build-inputs'/f'{label}-sqlite';directory.mkdir(parents=True)
+    directory=stage/'share/build-inputs/server-sqlite';directory.mkdir(parents=True)
     inputs=[]
     for path in (c,header):
         destination=directory/path.name;shutil.copyfile(path,destination);destination.chmod(0o644)
@@ -69,7 +60,7 @@ def record(source,stage,label,target=None,*,files=None,inventory_relative="share
               'upstream_revision':revision,'sqlite_version':versions[0],'inputs':inputs}
     evidence_path=directory/'source.json';evidence_path.write_text(json.dumps(evidence,sort_keys=True,indent=2)+'\n');evidence_path.chmod(0o644)
     inputs.append({'path':evidence_path.relative_to(stage).as_posix(),'sha256':sha(evidence_path)})
-    license_path=stage/inventory_relative/'licenses'/f'SQLite-{versions[0]}-COPYRIGHT.txt';license_path.parent.mkdir(parents=True,exist_ok=True)
+    license_path=stage/'share/licenses'/f'SQLite-{versions[0]}-COPYRIGHT.txt';license_path.parent.mkdir(parents=True,exist_ok=True)
     if license_path.exists() and bounded(license_path,1024*1024).decode()!=notice:
         raise ValueError('SQLite upstream notice conflicts with an existing component')
     license_path.write_text(notice);license_path.chmod(0o644)
@@ -80,28 +71,18 @@ def record(source,stage,label,target=None,*,files=None,inventory_relative="share
             'embedding':{'kind':'static-link','input_root':'stage','source_files':inputs,'target_files':files}}
 
 
-def merge(stage,components,boms):
-    path=stage/'share/external-components.json'
-    data=package.loads(bounded(path,32*1024*1024))
-    if set(data)!= {'format_version','runtime_roots','components'} or type(data['format_version'])is not int or data['format_version']!=1:
-        raise ValueError('external component receipt is missing or has a different format')
-    for bom,target in boms:
-        root=package.loads(bounded(bom,32*1024*1024))['metadata']['component']['bom-ref']
-        binding={'ref':root,'files':[{'path':target,'sha256':sha(stage/target),'archive_entry':None}]}
-        existing=[item for item in data['runtime_roots'] if item['ref']==root]
-        if existing and existing!=[binding]:raise ValueError('runtime root binding conflicts with actual executable')
-        if not existing:data['runtime_roots'].append(binding)
-    for component in components:
-        existing=[item for item in data['components'] if item['ref']==component['ref']]
-        if len(existing)>1:raise ValueError('native component repeats')
-        if not existing:data['components'].append(component)
-        else:
-            item=existing[0]
-            for key in ('type','name','version','source','licenses','delivery','dependencies'):
-                if item[key]!=component[key]:raise ValueError('native SQLite sources or licenses conflict')
-            for value in component['files']:
-                if value not in item['files']:item['files'].append(value)
-            for value in component['embedding']['source_files']:
-                if value not in item['embedding']['source_files']:item['embedding']['source_files'].append(value)
-            item['embedding']['target_files']=item['files']
-    path.write_text(json.dumps(data,sort_keys=True,indent=2)+'\n');path.chmod(0o644)
+def generate(source, stage, dependency_bom):
+    """Start the sole native component receipt, bound to the actual server."""
+    component = record(source, stage)
+    root = sbom.load(dependency_bom)['metadata']['component']['bom-ref']
+    receipt = {
+        'format_version': 1,
+        'runtime_roots': [{'ref': root, 'files': component['files']}],
+        'components': [component],
+    }
+    path = stage / 'share/external-components.json'
+    with path.open('x', encoding='utf-8') as output:
+        json.dump(receipt, output, sort_keys=True, indent=2)
+        output.write('\n')
+    path.chmod(0o644)
+    return path

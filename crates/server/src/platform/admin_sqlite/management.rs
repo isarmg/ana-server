@@ -1,10 +1,8 @@
 use super::*;
-use crate::platform::admin_core::{
-    AdministratorManagementContext, AdministratorMutation, AuditOutcome, ManagementError,
-};
+use crate::platform::admin_core::{AdministratorManagementContext, AuditOutcome, ManagementError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-type Failure = ManagementError<Error>;
+type Failure = ManagementError;
 
 fn storage_error(error: sqlx::Error) -> Failure {
     if error
@@ -17,79 +15,74 @@ fn storage_error(error: sqlx::Error) -> Failure {
     }
 }
 
-pub(super) async fn execute(
-    store: &SqliteAdministratorStore,
-    context: &AdministratorManagementContext,
-    mutation: AdministratorMutation,
-) -> Result<(), Failure> {
-    context
-        .validate()
-        .map_err(|_| ManagementError::InvalidInput)?;
-    // Serialize authorization, account checks, data and audit writes.
-    // Read the clock AFTER waiting for the writer lock and password hashing.
-    let mut transaction = store
-        .pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(storage_error)?;
-    let wall_now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| ManagementError::Store(Error::IntegerRange))?
-        .as_micros();
-    let now = u64::try_from(wall_now)
-        .map_err(|_| ManagementError::Store(Error::IntegerRange))?
-        .max(context.now_micros);
-    let timestamp = to_i64(now).map_err(ManagementError::Store)?;
-    let authorized: bool = sqlx::query_scalar(
+impl SqliteAdministratorStore {
+    pub(crate) async fn update_own_credentials(
+        &self,
+        context: &AdministratorManagementContext,
+        username: &str,
+        expected_hash: &str,
+        replacement: Option<&str>,
+    ) -> Result<(), Failure> {
+        use crate::platform::admin_auth as auth;
+        auth::require_canonical_administrator_username(username)
+            .map_err(|_| Failure::InvalidInput)?;
+        if let Some(hash) = replacement {
+            auth::require_current_password_hash(hash).map_err(|_| Failure::InvalidInput)?;
+        }
+        context
+            .validate()
+            .map_err(|_| ManagementError::InvalidInput)?;
+        // Serialize authorization, account checks, data and audit writes.
+        // Read the clock AFTER waiting for the writer lock and password hashing.
+        let mut transaction = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage_error)?;
+        let wall_now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| ManagementError::Store(Error::IntegerRange))?
+            .as_micros();
+        let now = u64::try_from(wall_now)
+            .map_err(|_| ManagementError::Store(Error::IntegerRange))?
+            .max(context.now_micros);
+        let timestamp = to_i64(now).map_err(ManagementError::Store)?;
+        let authorized: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM _common_admin_sessions s JOIN _common_administrators a ON a.administrator_id=s.administrator_id WHERE s.session_id=? AND s.administrator_id=? AND s.csrf_hash=? AND s.revoked_at_micros IS NULL AND s.idle_expires_at_micros>? AND s.absolute_expires_at_micros>? AND a.active=1 AND a.session_version=s.administrator_session_version)"
     ).bind(context.identity.session_id.as_str()).bind(context.identity.administrator_id.as_str())
         .bind(context.identity.csrf_hash.as_slice()).bind(timestamp).bind(timestamp)
         .fetch_one(&mut *transaction).await.map_err(storage_error)?;
-    if !authorized {
-        return Err(ManagementError::Unauthorized);
-    }
-
-    let (subject, action, revokes_sessions) = match mutation {
-        AdministratorMutation::UpdateOwnAccount {
-            username,
-            expected_password_hash,
-            password_hash,
-        } => {
-            crate::platform::admin_auth::require_canonical_administrator_username(&username)
-                .map_err(|_| ManagementError::InvalidInput)?;
-            if let Some(hash) = &password_hash {
-                crate::platform::admin_auth::require_current_password_hash(hash)
-                    .map_err(|_| ManagementError::InvalidInput)?;
-            }
-            let id = &context.identity.administrator_id;
-            let changed = sqlx::query("UPDATE _common_administrators SET username=?, password_hash=COALESCE(?, password_hash), session_version=session_version+1, updated_at_micros=? WHERE administrator_id=? AND active=1 AND password_hash=?")
-                .bind(&username).bind(password_hash).bind(timestamp).bind(id.as_str()).bind(expected_password_hash)
-                .execute(&mut *transaction).await.map_err(storage_error)?.rows_affected();
-            if changed != 1 {
-                return Err(ManagementError::Unauthorized);
-            }
-            revoke_administrator_sessions(&mut transaction, id, now)
-                .await
-                .map_err(ManagementError::Store)?;
-            (username, SecurityAction::AdministratorAccountUpdated, true)
+        if !authorized {
+            return Err(ManagementError::Unauthorized);
         }
-    };
-    let primary_event = event(context, &subject, action, now)?;
-    insert_audit(&mut transaction, &primary_event)
-        .await
-        .map_err(ManagementError::Store)?;
-    if revokes_sessions {
-        let event = event(
-            context,
-            &subject,
-            SecurityAction::AdministratorSessionsRevoked,
-            now,
-        )?;
-        insert_audit(&mut transaction, &event)
+
+        let id = &context.identity.administrator_id;
+        let result=sqlx::query(
+        "UPDATE _common_administrators SET username=?, password_hash=COALESCE(?, password_hash), \
+         session_version=session_version+1, updated_at_micros=? \
+         WHERE administrator_id=? AND active=1 AND password_hash=?"
+    ).bind(username).bind(replacement).bind(timestamp).bind(id.as_str()).bind(expected_hash)
+        .execute(&mut *transaction).await.map_err(storage_error)?;
+        if result.rows_affected() != 1 {
+            return Err(Failure::Unauthorized);
+        }
+        revoke_administrator_sessions(&mut transaction, id, now)
             .await
-            .map_err(ManagementError::Store)?;
+            .map_err(Failure::Store)?;
+
+        // Even a username-only edit expires the old identity. Commit the two
+        // security events in the same transaction as the session-version change.
+        for action in [
+            SecurityAction::AdministratorAccountUpdated,
+            SecurityAction::AdministratorSessionsRevoked,
+        ] {
+            let entry = event(context, username, action, now)?;
+            insert_audit(&mut transaction, &entry)
+                .await
+                .map_err(Failure::Store)?;
+        }
+        transaction.commit().await.map_err(storage_error)
     }
-    transaction.commit().await.map_err(storage_error)
 }
 
 fn event(
@@ -120,7 +113,7 @@ mod tests {
 
     struct Fixture {
         _directory: tempfile::TempDir,
-        service: AdministratorService<SqliteAdministratorStore>,
+        service: AdministratorService,
         context: AdministratorManagementContext,
     }
 
@@ -212,7 +205,7 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join(",")
             );
-            // Test-owned schema initialized from the fixed xcss DDL;
+            // Test-owned schema initialized from the fixed administrator DDL;
             // table and identifier names cannot come from a submitted value.
             let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .fetch_all(pool)

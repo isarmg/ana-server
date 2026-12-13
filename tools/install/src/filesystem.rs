@@ -1,134 +1,16 @@
-//! Descriptor-bound private writes and explicit inheritance of the tool lock.
+//! The same three Ana locks protect both the service and offline commands.
 use crate::media::Media;
 use anyhow::{Context, ensure};
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::Write,
     os::{
-        fd::{AsFd, FromRawFd},
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fd::{AsFd, AsRawFd},
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
 };
 
-#[allow(unsafe_code)] // F_DUPFD_CLOEXEC atomically returns a new owned valid FD.
-pub fn inherited(descriptor: i32) -> anyhow::Result<File> {
-    ensure!(
-        (3..1_048_576).contains(&descriptor),
-        "invalid inherited tool lock descriptor"
-    );
-    let duplicate = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 64) };
-    if duplicate < 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(unsafe { File::from_raw_fd(duplicate) })
-}
-
-pub fn tool_lock(root: &Path, descriptor: i32) -> anyhow::Result<File> {
-    let lock = inherited(descriptor)?;
-    let path = root.join("maintenance/tool.lock");
-    crate::contracts::normalized(&path)?;
-    let expected = fs::symlink_metadata(path)?;
-    let held = lock.metadata()?;
-    ensure!(
-        held.is_file()
-            && held.nlink() == 1
-            && held.uid() == 0
-            && held.mode() & 0o7777 == 0o600
-            && held.dev() == expected.dev()
-            && held.ino() == expected.ino(),
-        "inherited tool lock differs from administrator-owned named inode"
-    );
-    rustix::fs::flock(
-        lock.as_fd(),
-        rustix::fs::FlockOperation::NonBlockingLockExclusive,
-    )?;
-    Ok(lock)
-}
-
-pub fn private_directory(path: &Path) -> anyhow::Result<()> {
-    crate::contracts::normalized(path)?;
-    if !path.try_exists()? {
-        let parent = path.parent().context("private directory has no parent")?;
-        if !parent.try_exists()? {
-            private_directory(parent)?;
-        }
-        fs::DirBuilder::new().mode(0o700).create(path)?;
-        crate::creation::record(path, &fs::symlink_metadata(path)?)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-        File::open(parent)?.sync_all()?;
-    }
-    let info = fs::symlink_metadata(path)?;
-    ensure!(
-        info.is_dir() && info.mode() & 0o7777 == 0o700,
-        "private directory mode differs"
-    );
-    Ok(())
-}
-
-#[cfg(test)]
-pub fn create(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    private_directory(path.parent().context("private file parent missing")?)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path)?;
-    crate::creation::record(path, &file.metadata()?)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    File::open(path.parent().context("file parent missing")?)?.sync_all()?;
-    Ok(())
-}
-
-pub fn assign(path: &Path, uid: u32, gid: u32, directory: bool) -> anyhow::Result<()> {
-    crate::contracts::normalized(path)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(path)?;
-    let info = file.metadata()?;
-    ensure!(
-        info.is_dir() == directory
-            && (info.is_file() || info.is_dir())
-            && (directory || info.nlink() == 1),
-        "assignment resource type differs"
-    );
-    rustix::fs::fchown(
-        &file,
-        Some(rustix::process::Uid::from_raw(uid)),
-        Some(rustix::process::Gid::from_raw(gid)),
-    )?;
-    file.set_permissions(fs::Permissions::from_mode(if directory {
-        0o700
-    } else {
-        0o600
-    }))?;
-    file.sync_all()?;
-    Ok(())
-}
-
-pub fn new_database(path: &Path) -> anyhow::Result<()> {
-    private_directory(path.parent().context("database parent missing")?)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path)?;
-    crate::creation::record(path, &file.metadata()?)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    file.flush()?;
-    file.sync_all()?;
-    File::open(path.parent().context("database parent missing")?)?.sync_all()?;
-    Ok(())
-}
-
-/// Keep all declared current runtime locks held. Inherited descriptors retain
-/// the same open-file description; products never participate in this protocol.
 struct HeldInstance {
     path: PathBuf,
     file: File,
@@ -140,12 +22,6 @@ pub struct InstanceLocks {
     media: Option<Media>,
 }
 impl InstanceLocks {
-    pub fn empty() -> Self {
-        Self {
-            held: Vec::new(),
-            media: None,
-        }
-    }
     pub fn verify(&self) -> anyhow::Result<()> {
         for held in &self.held {
             verify_instance(
@@ -186,40 +62,12 @@ pub fn instances(
     context: &crate::contracts::ContextData,
     uid: u32,
     gid: u32,
-    arguments: &[String],
+    layout: &crate::products::Layout,
     initialize: bool,
 ) -> anyhow::Result<InstanceLocks> {
     let media = Media::declared(context, uid, gid)?;
-    let paths = context
-        .contract
-        .resources
-        .runtime_locks
-        .iter()
-        .map(|spec| context.path(&spec.path))
-        .collect::<anyhow::Result<BTreeSet<_>>>()?;
-    ensure!(
-        !paths.is_empty() && paths.len() == context.contract.resources.runtime_locks.len(),
-        "runtime lock declarations repeat or are missing"
-    );
-    let mut inherited_descriptors = BTreeMap::new();
-    for argument in arguments {
-        let (path, descriptor) = argument
-            .rsplit_once('=')
-            .context("instance descriptor mapping must be PATH=FD")?;
-        let path = PathBuf::from(path);
-        crate::contracts::normalized(&path)?;
-        ensure!(
-            paths.contains(&path)
-                && inherited_descriptors
-                    .insert(path, descriptor.parse::<i32>()?)
-                    .is_none(),
-            "instance descriptor names an extra or repeated path"
-        );
-    }
-    ensure!(
-        inherited_descriptors.is_empty() || inherited_descriptors.len() == paths.len(),
-        "inherited instance descriptors must cover the complete declared set"
-    );
+    let mut paths = layout.locks.clone();
+    paths.sort();
     // Inspect every existing identity before creating the first missing lock.
     for path in &paths {
         if path.try_exists()? {
@@ -237,25 +85,9 @@ pub fn instances(
     let mut locks = Vec::with_capacity(paths.len());
     for path in paths {
         crate::contracts::normalized(&path)?;
-        let file = if let Some(descriptor) = inherited_descriptors.get(&path) {
-            inherited(*descriptor)?
-        } else if initialize && !path.try_exists()? {
+        let file = if initialize && !path.try_exists()? {
             let parent = path.parent().context("instance lock parent missing")?;
             crate::contracts::normalized(parent)?;
-            if !parent.try_exists()? {
-                ensure!(
-                    context
-                        .contract
-                        .resources
-                        .private_directories
-                        .iter()
-                        .any(|spec| context
-                            .path(spec)
-                            .is_ok_and(|private| parent == private || parent.starts_with(private))),
-                    "uncreated external instance lock parent is not a private directory"
-                );
-                private_directory(parent)?;
-            }
             ensure!(
                 fs::symlink_metadata(parent)?.is_dir(),
                 "instance lock parent is not a physical directory"
@@ -268,14 +100,8 @@ pub fn instances(
                 .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
                 .open(&path)?;
             let info = file.metadata()?;
-            crate::creation::record(&path, &info)?;
             if !Media::fixed(media.as_ref(), &path, &info)? {
                 file.set_permissions(fs::Permissions::from_mode(0o600))?;
-                rustix::fs::fchown(
-                    &file,
-                    Some(rustix::process::Uid::from_raw(uid)),
-                    Some(rustix::process::Gid::from_raw(gid)),
-                )?;
             }
             file.sync_all()?;
             File::open(parent)?.sync_all()?;
@@ -293,7 +119,8 @@ pub fn instances(
         rustix::fs::flock(
             file.as_fd(),
             rustix::fs::FlockOperation::NonBlockingLockExclusive,
-        )?;
+        )
+        .context("another Ana instance or offline command holds the database or media lock")?;
         locks.push(HeldInstance {
             path,
             file,
@@ -306,29 +133,100 @@ pub fn instances(
     Ok(locks)
 }
 
-pub fn business_directory(
-    path: &Path,
-    uid: u32,
-    gid: u32,
-    media: Option<&Media>,
-) -> anyhow::Result<()> {
+pub fn publish_database(path: &Path, image: &[u8], uid: u32, gid: u32) -> anyhow::Result<()> {
+    use rustix::fs::{
+        AtFlags, CWD, Mode, OFlags, ResolveFlags, linkat, open, openat, openat2, statat,
+    };
     crate::contracts::normalized(path)?;
-    if path.try_exists()? {
-        let info = fs::symlink_metadata(path)?;
-        ensure!(info.is_dir(), "business layout path is not a directory");
-        Media::fixed(media, path, &info)?;
-        return Ok(());
-    }
+    let parent = path.parent().context("database parent missing")?;
+    let root = open(
+        "/",
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let dir = File::from(openat2(
+        root,
+        parent.strip_prefix("/")?,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_SYMLINKS,
+    )?);
+    let stat = dir.metadata()?;
     ensure!(
-        fs::symlink_metadata(path.parent().context("business parent missing")?)?.is_dir(),
-        "business layout parent is missing"
+        (stat.uid(), stat.gid()) == (uid, gid) && stat.mode() & 0o7777 == 0o700,
+        "database directory is not private to this service account"
     );
-    fs::DirBuilder::new().mode(0o700).create(path)?;
-    let info = fs::symlink_metadata(path)?;
-    crate::creation::record(path, &info)?;
-    if !Media::fixed(media, path, &info)? {
-        assign(path, uid, gid, true)?;
+    // An interrupted first run leaves no named partial database. The only
+    // publication operation is a non-replacing link on the *state* volume;
+    // no hard links, chmod or ownership changes are required on media.
+    let mut file=File::from(openat(&dir,".",OFlags::TMPFILE|OFlags::RDWR|OFlags::CLOEXEC,Mode::from_raw_mode(0o600))
+        .context("Ana private state needs a local filesystem with Linux anonymous files (for example ext4)")?);
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(image)?;
+    file.sync_all()?;
+    let written = file.metadata()?;
+    ensure!(
+        written.is_file()
+            && written.nlink() == 0
+            && written.uid() == uid
+            && written.gid() == gid
+            && written.mode() & 0o7777 == 0o600
+            && written.len() == image.len() as u64,
+        "new database must be an anonymous private file owned by the service account"
+    );
+    let name = path.file_name().context("missing database file name")?;
+    linkat(
+        CWD,
+        format!("/proc/self/fd/{}", file.as_raw_fd()),
+        &dir,
+        name,
+        AtFlags::SYMLINK_FOLLOW,
+    )
+    .context("publish the new Ana database without replacing existing state")?;
+    let named = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    ensure!(
+        named.st_nlink == 1 && (named.st_dev, named.st_ino) == (written.dev(), written.ino()),
+        "published database identity changed"
+    );
+    dir.sync_all()
+        .context("the database was published but directory sync failed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn publishes_once_without_any_named_partial_state() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+        let stat = fs::metadata(root.path())?;
+        let path = root.path().join("ana-server.sqlite3");
+        publish_database(&path, b"first", stat.uid(), stat.gid())?;
+        let before = fs::metadata(&path)?;
+        assert_eq!(before.mode() & 0o7777, 0o600);
+        assert_eq!(before.nlink(), 1);
+        assert!(publish_database(&path, b"second", stat.uid(), stat.gid()).is_err());
+        assert_eq!(before.ino(), fs::metadata(&path)?.ino());
+        assert_eq!(fs::read(path)?, b"first");
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        Ok(())
     }
-    File::open(path.parent().context("business parent missing")?)?.sync_all()?;
-    Ok(())
+
+    #[test]
+    fn lock_verification_detects_name_rebinding_and_private_mode_changes() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join(".state-instance.lock");
+        let file = File::create_new(&path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        let owner = file.metadata()?;
+        let verify = || verify_instance(&path, &file, owner.uid(), owner.gid(), None);
+        verify()?;
+        file.set_permissions(fs::Permissions::from_mode(0o660))?;
+        assert!(verify().is_err());
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        fs::rename(&path, tmp.path().join("old"))?;
+        File::create_new(&path)?;
+        assert!(verify().is_err());
+        Ok(())
+    }
 }

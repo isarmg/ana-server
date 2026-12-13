@@ -6,6 +6,76 @@ use argon2::{
     password_hash::{PasswordHash, PasswordHasher, SaltString},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use zeroize::Zeroizing;
+
+/// The setup channel is one bounded UTF-8 line, not a CLI argument. Neither
+/// the input buffer nor the validated password can be displayed or serialized.
+pub(crate) struct Password(Zeroizing<String>);
+
+impl Password {
+    pub fn prompt() -> anyhow::Result<Self> {
+        use rustix::termios::{self, LocalModes, OptionalActions, Termios};
+        use std::io::{self, BufRead, IsTerminal, Read, Write};
+        let stdin = io::stdin();
+        if !stdin.is_terminal() {
+            return Self::read(stdin.lock());
+        }
+        struct Echo(Termios);
+        impl Drop for Echo {
+            fn drop(&mut self) {
+                let _ = termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
+                eprintln!();
+            }
+        }
+        let original = termios::tcgetattr(&stdin)?;
+        let mut hidden = original.clone();
+        hidden
+            .local_modes
+            .remove(LocalModes::ECHO | LocalModes::ECHONL);
+        termios::tcsetattr(&stdin, OptionalActions::Now, &hidden)?;
+        let _restore = Echo(original);
+        eprint!("Administrator password: ");
+        io::stderr().flush()?;
+        let mut line = Zeroizing::new(Vec::with_capacity(4097));
+        stdin.lock().take(4097).read_until(b'\n', &mut line)?;
+        ensure!(
+            line.last() == Some(&b'\n'),
+            "incomplete or oversized password input"
+        );
+        Self::read(line.as_slice())
+    }
+
+    pub fn read(input: impl std::io::Read) -> anyhow::Result<Self> {
+        use std::io::Read;
+        const LIMIT: usize = 4096;
+        let mut bytes = Zeroizing::new(Vec::with_capacity(LIMIT + 1));
+        input.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= LIMIT, "password input exceeds its bound");
+        let line = std::str::from_utf8(&bytes).context("password input must be UTF-8")?;
+        let value = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        ensure!(!value.contains(['\r', '\n']), "password must be one line");
+        Ok(Self(Zeroizing::new(value.to_owned())))
+    }
+    pub fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+#[test]
+fn setup_input_is_one_bounded_line_without_trimming() {
+    for value in ["  sample ", "  sample \n", "  sample \r\n"] {
+        assert_eq!(
+            Password::read(value.as_bytes()).unwrap().expose(),
+            "  sample "
+        );
+    }
+    for invalid in [b"one\ntwo".as_slice(), b"\xff", b"sample\r", &[b'a'; 4097]] {
+        assert!(Password::read(invalid).is_err());
+    }
+}
 
 pub fn canonical_username(policy: &Credentials, value: &str) -> anyhow::Result<String> {
     let rule = &policy.username;
@@ -142,15 +212,4 @@ pub fn verify_examples(policy: &Credentials) -> anyhow::Result<()> {
         }
     }
     Ok(())
-}
-
-pub fn verify_password(hash: &str, password: &str) -> anyhow::Result<()> {
-    use argon2::{PasswordHash, PasswordVerifier};
-    let parsed = PasswordHash::new(hash)
-        .map_err(|_| anyhow::anyhow!("creation credential format is invalid"))?;
-    argon2::Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .map_err(|_| {
-            anyhow::anyhow!("initialization credential differs from the original operation")
-        })
 }

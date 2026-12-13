@@ -35,8 +35,9 @@ function LogScope({ userId, deviceId }) {
   const { scoped, instance, userError, page, error, visibleRange, cursor, reload, applyRange, move } = useLogView(userId, deviceId);
 
   return (
-    <section className="xcss-content-stack" aria-label={t("备份日志", "Backup logs")}>
-      <div className="xcss-content-panel xcss-content-stack">
+    <section className="stack" aria-label={t("备份日志", "Backup logs")}>
+      <h1>{t("备份日志", "Backup logs")}</h1>
+      <div className="panel">
         <p>{t("设备：", "Device: ")}{instance?.name ?? (scoped
           ? t("未选择设备", "No device selected")
           : t("全部设备", "All devices"))}</p>
@@ -44,7 +45,7 @@ function LogScope({ userId, deviceId }) {
           label={t("日志日期范围（UTC）", "Log date range (UTC)")}
           submitLabel={t("刷新日志", "Refresh logs")} onApply={applyRange}>
           {scoped && (
-            <button className="xcss-button" type="button" onClick={() => navigate(routes.logs())}>
+            <button type="button" onClick={() => navigate(routes.logs())}>
               {t("全部设备", "All devices")}
             </button>
           )}
@@ -56,8 +57,8 @@ function LogScope({ userId, deviceId }) {
           onRetry={reload} />
       )}
       {page && !error && (
-        <div className="xcss-table-scroll">
-          <table className="xcss-table" aria-label={t("备份日志记录", "Backup log records")}>
+        <section className="records" tabIndex={0} aria-label={t("日志明细", "Log details")}>
+          <table aria-label={t("备份日志记录", "Backup log records")}>
             <thead>
               <tr>
                 <th scope="col">{t("时间（UTC）", "Time (UTC)")}</th>
@@ -76,7 +77,8 @@ function LogScope({ userId, deviceId }) {
               ))}
             </tbody>
           </table>
-        </div>
+          {!page.logs.length && <p>{t("所选日期范围内没有日志。", "No log entries for these dates.")}</p>}
+        </section>
       )}
       <Pagination page={page} cursor={cursor} onCursor={move}
         label={t("日志分页", "Log pages")} />

@@ -1,26 +1,225 @@
-/* Stretch the SVG's straight center strips and keep each corner at its own size. */
-@media (forced-colors: none) {
-  html[data-ana-server-corners][data-xcss-appearance="content-blocks"] {
-    :is(.xcss-content-panel, .xcss-table-scroll, .xcss-dialog, .xcss-toast, .xcss-error, .xcss-auth-card) {
-      background-color: transparent;
-      border-image: var(--ana-panel-corners);
-    }
-    .xcss-input:not(.xcss-auth-card *) {
-      border-color: transparent;
-      border-image: var(--ana-input-corners);
-    }
+@font-face {
+  font-family: "Ana Maple";
+  font-weight: 400;
+  src: url("../styles/web-fonts/MapleMonoFull-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Ana Maple";
+  font-weight: 700;
+  src: url("../styles/web-fonts/MapleMonoFull-Bold.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light dark;
+  --gutter: clamp(.75rem, 2.5vw, 1.5rem);
+  --panel: #f2f2f2;
+  --field-edge: #e3e3e3;
+  --page: #fff;
+  --ink: #18272b;
+  --muted: #47575c;
+  --accent: #00665b;
+  --on-accent: white;
+  --rule: #cbd4d3;
+  --danger: #a52a30;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --panel: #252c31;
+  --field-edge: #354047;
+  --page: #151a1d;
+  --ink: #f0f5f6;
+  --muted: #b5c4c8;
+  --accent: #76e3c3;
+  --on-accent: #0e2926;
+  --rule: #465459;
+  --danger: #ff999d;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body, h1, h2, p, dl, dd { margin: 0; }
+body { font: 1rem/1.55 system-ui, sans-serif; overflow-wrap: anywhere; }
+:root[data-theme] body { background: var(--page); color: var(--ink); }
+#root {
+  font-family: "Ana Maple", monospace;
+  font-synthesis: none;
+  font-variant-ligatures: none;
+}
+code { font-family: inherit; }
+h1 { font-size: clamp(1.1rem, 5.5vw, 1.4rem); text-wrap: balance; }
+h2 { font-size: 1.1rem; }
+a { color: var(--accent); text-underline-offset: .25em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Feedback and the static reload link must be legible without either webfont. */
+#recovery { max-width: 38rem; margin: 12vh auto; padding: 2rem; }
+#recovery p { margin: 1rem 0; }
+#recovery a { color: LinkText; display: inline-block; padding-block: .75rem; }
+.waiting { min-height: 100dvh; display: grid; place-items: center; padding: 1rem; }
+.skip { position: absolute; inset-inline-start: 1rem; top: -10rem; padding: 1rem; background: var(--page); }
+.skip:focus { top: .5rem; z-index: 1; }
+
+.console, .stack, .panel, form, .profile, .failure, dialog[open] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1rem;
+}
+.console { max-width: 90rem; margin-inline: auto; padding: 0 var(--gutter) 2rem; }
+.topbar, .sign-in header, .brand, nav, .tools, .actions, .dialog-heading, .notice, .dates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+.topbar, .sign-in header, .dialog-heading, .notice { justify-content: space-between; }
+.topbar { padding-block: .65rem; border-bottom: 1px solid var(--rule); }
+.brand { flex-wrap: nowrap; font-size: 1.1rem; }
+.brand svg, .online { color: var(--accent); }
+.tools { gap: .25rem; }
+.tools svg { width: 1.2rem; height: 1.2rem; }
+.topbar nav { margin-inline-end: auto; }
+.pager, dialog .actions { justify-content: flex-end; }
+.sign-in { display: grid; place-items: center; min-height: 100dvh; padding: var(--gutter); }
+.sign-in .panel { width: min(26rem, 100%); padding: clamp(1rem, 4vw, 2rem); }
+.sign-in header { padding-bottom: 1rem; border-bottom: 1px solid var(--rule); }
+#content > .panel:has(> form) { width: min(100%, 38rem); justify-self: center; }
+
+.panel, .records, dialog {
+  border: 0;
+  border-image: var(--ana-panel-corners);
+  padding: var(--gutter);
+  color: inherit;
+}
+dialog {
+  width: min(32rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  background: transparent;
+  overflow: auto;
+}
+dialog::backdrop { background: rgb(0 8 12 / .62); }
+.notice { color: var(--accent); border-inline-start: 3px solid; padding-inline-start: .75rem; }
+.failure { color: var(--danger); border-inline-start: 3px solid; padding-inline-start: .75rem; gap: .5rem; }
+.request-id { font-size: .875rem; }
+.request-id code { user-select: all; }
+
+button, input { font: inherit; color: inherit; }
+button, .device-log {
+  display: inline-grid;
+  place-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: .4rem .7rem;
+  border: 0;
+  border-radius: .55rem;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+.tools button { padding: 0; color: var(--ink); }
+button:not(:disabled):hover, .device-log:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+button[aria-pressed="true"] { font-weight: 700; text-decoration: underline; text-underline-offset: .4em; }
+button.destructive { color: var(--danger); }
+form:not(.date-filter) button[type="submit"] {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+  padding-inline: 1.25rem;
+}
+form:not(.date-filter) button[type="submit"]:enabled:hover { text-decoration: underline; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+form > label { display: grid; gap: .375rem; color: var(--muted); }
+form > label input {
+  min-width: 0;
+  width: 100%;
+  padding: .6rem .75rem;
+  border: 1px solid transparent;
+  border-image: var(--ana-input-corners);
+  background: var(--page);
+  color: var(--ink);
+  border-radius: 10px;
+}
+.failure button, .profile form > button { justify-self: start; }
+
+.records { overflow-x: auto; border-radius: 16px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; vertical-align: top; padding: .8rem .5rem; }
+th, dt, .identity span { color: var(--muted); font-weight: 400; }
+.records table { min-width: 41rem; }
+.records th:first-child { min-width: 9rem; }
+.records td, .records tbody th { border-top: 1px solid var(--rule); }
+.records tbody th { color: var(--accent); font-weight: 700; }
+.records th a { color: inherit; text-decoration: none; }
+.records th a:is(:focus-visible, :hover) { text-decoration: underline; }
+.records tbody tr:is(:hover, :focus-within) { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.records code { display: block; color: var(--muted); font-size: .875rem; }
+.records p { text-align: center; padding-block: 1rem; color: var(--muted); }
+.totals { display: block; }
+.totals thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.totals tbody { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .7rem 1.5rem; }
+.totals tr { display: flex; gap: .5rem; justify-content: space-between; }
+.totals th, .totals td { padding: 0; }
+.totals td { font-weight: 700; text-align: right; text-wrap: balance; }
+
+.identity, .devices { grid-column: 1 / -1; }
+.identity { display: flex; flex-wrap: wrap; align-items: center; }
+.devices { grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); }
+.devices h2 { grid-column: 1 / -1; }
+.devices section { border-top: 1px solid var(--rule); padding-top: 1rem; }
+dl { display: grid; grid-template-columns: minmax(0, max-content) minmax(50%, 1fr); gap: .5rem 1rem; }
+@media (min-width: 54rem) {
+  .profile { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .topbar { gap: 2rem; }
+}
+@media (width > 76rem) {
+  .totals tr + tr { border-inline-start: 1px solid var(--rule); padding-inline-start: 1.5rem; }
+}
+@media (max-width: 76rem) {
+  .totals tbody { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 48rem) {
+  .topbar nav, .topbar .tools { justify-content: space-between; }
+  .topbar .tools { width: 100%; }
+  .topbar nav { margin-inline-end: 0; }
+  .totals tbody { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 30rem) {
+  .topbar nav { width: 100%; }
+  .topbar { gap: .25rem; }
+  .topbar button, .pager button { padding-inline: .25rem; }
+}
+
+/* The date editor can wrap between complete dates, not between year and day. */
+.date-filter { grid-template-columns: minmax(0, 1fr) auto; gap: .5rem 1rem; }
+.date-filter > label, .date-filter button { line-height: 44px; padding: 0; }
+.date-filter button { display: block; }
+.range { grid-column: 1 / -1; }
+.date { display: inline-flex; align-items: center; }
+.date input {
+  width: 3ch;
+  height: 44px;
+  text-align: center;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid currentColor;
+}
+.date input[size="4"] { width: 5ch; }
+.date input[aria-invalid="true"] { color: var(--danger); border-bottom: 3px double; }
+.date-error { color: var(--danger); padding-top: .5rem; }
+@media (max-width: 36rem) {
+  .date-filter { grid-template-columns: minmax(0, 1fr) fit-content(50%); column-gap: .5rem; }
+  .date-filter > label, .date-filter button { font-size: .875rem; line-height: 1.5; padding-block: .75rem; }
+  .date input { width: 2.6ch; }
+  .date-filter .actions { align-content: start; justify-content: end; gap: .25rem; }
+}
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+  .panel, .records, dialog, form > label input, button {
+    border-image: none;
+    border: 1px solid CanvasText;
+    background: Canvas;
   }
+  button:disabled { color: GrayText; opacity: 1; }
 }
-
-html[data-xcss-appearance="content-blocks"] .xcss-input:not(.xcss-auth-card *):focus-visible {
-  outline: 2px solid var(--xcss-focus);
-  outline-offset: 2px;
-  @media (forced-colors: active) { outline-color: Highlight; }
-}
-
-.media-business { min-width: 0; }
-.media-sections { grid-template-columns: minmax(0, 1fr); display: grid; gap: var(--xcss-content-spacing, 16px); }
-.media-detail-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .55rem 1.25rem; margin: 0; }
-.media-detail-list dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
-.ana-account-link, .ana-account-link:visited { color: inherit; text-decoration: none; }
-.ana-account-link:hover, .ana-account-link:focus-visible { text-decoration: underline; }

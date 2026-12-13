@@ -1,8 +1,5 @@
-//! Framework- and database-independent administrator authentication primitives.
-//!
-//! This crate defines the current primitive policy. xcss Core, Stores and
-//! HTTP adapters own admission, persistence, cookies, expiry and security audit;
-//! products compose those capabilities without a second credential algorithm.
+//! Credentials shared by Ana administrator and account authentication.
+//! Admission, persistent sessions, cookies and audit remain in their callers.
 
 use argon2::{
     Algorithm, Argon2, Params, Version,

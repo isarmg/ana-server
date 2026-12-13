@@ -32,7 +32,18 @@ export async function checkOverview(page, state, adminUrl) {
   const statistics = page.getByRole("table", { name: "账号统计" });
   await expect(page.locator("h2").filter({ hasText: /^(账号|账号列表|统计)$/ })).toHaveCount(0);
   await expect(statistics).toBeVisible();
+  await page.keyboard.press("Tab");
+  const skip = page.getByRole("link", { name: "跳至正文" });
+  await expect(skip).toBeFocused();
+  await skip.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+  assert.equal(page.url(), adminUrl.href, "Skipping navigation must not change the account route");
   await page.setViewportSize({ width: 1838, height: 900 });
+  const widths = await page.getByRole("main").evaluate(main => ({
+    summary: main.querySelector("table").parentElement.clientWidth,
+    records: main.querySelector(".records").clientWidth,
+  }));
+  assert.equal(widths.summary, widths.records, "All four totals have the full records width");
   const statisticPositions = await statistics.locator("tbody tr").evaluateAll(rows => rows.map(row => ({ label: row.querySelector("th").getBoundingClientRect().top, value: row.querySelector("td").getBoundingClientRect().top })));
   assert.equal(statisticPositions.length, 4);
   assert.ok(statisticPositions.every(row => Math.abs(row.label - statisticPositions[0].label) < 1 && Math.abs(row.value - row.label) < 1), JSON.stringify(statisticPositions));

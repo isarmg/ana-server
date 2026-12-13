@@ -1,8 +1,5 @@
-//! Database-driver-independent SQLite schema identity primitives.
-//!
-//! Products own their exact current DDL and schema identity.
-//! This crate defines the current `product_metadata` contract and
-//! the byte-exact schema fingerprint shared by products and offline tooling.
+//! Ana's on-disk product stamp and canonical SQLite fingerprint.
+//! The runtime and offline initializer must agree on exact UTF-8 SQL bytes.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
@@ -194,82 +191,37 @@ impl SchemaRow {
         }
     }
 
-    fn key(&self) -> SchemaObjectKey {
-        SchemaObjectKey {
-            object_type: self.object_type.clone(),
-            name: self.name.clone(),
-            table_name: self.table_name.clone(),
-        }
+    fn key(&self) -> (&str, &str, &str) {
+        (&self.object_type, &self.name, &self.table_name)
     }
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct SchemaObjectKey {
-    pub object_type: String,
-    pub name: String,
-    pub table_name: String,
-}
-
-/// Compute fingerprint version 1 over already-filtered, canonically ordered
-/// `sqlite_schema` rows.
-///
-/// Each of the four UTF-8 fields is framed by its byte length as an unsigned
-/// 64-bit big-endian integer. SQL is hashed byte-for-byte. The function
-/// deliberately rejects internal/metadata rows and non-strict ordering so
-/// different database adapters cannot silently produce different inputs.
+/// Version 1 uses raw SQLite text in strict BINARY key order. Borrow the
+/// previous key rather than copying potentially large SQL identifiers for
+/// every readiness check. Never log malformed schema text.
 pub fn schema_fingerprint(rows: &[SchemaRow]) -> Result<String, Error> {
+    use std::cmp::Ordering;
     let mut digest = Sha256::new();
-    let mut previous: Option<SchemaObjectKey> = None;
-
-    for row in rows {
-        if row.name == "product_metadata" {
-            return Err(Error::ExcludedSchemaObjectIncluded {
-                name: row.name.clone(),
-            });
+    for (index, row) in rows.iter().enumerate() {
+        if row.name == "product_metadata" || row.name.starts_with("sqlite_") {
+            return Err(Error::ExcludedSchemaObjectIncluded { index });
         }
-        if row.name.starts_with("sqlite_") {
-            return Err(Error::ExcludedSchemaObjectIncluded {
-                name: row.name.clone(),
-            });
-        }
-
-        let key = row.key();
-        if let Some(previous_key) = previous.as_ref() {
-            match key.cmp(previous_key) {
-                std::cmp::Ordering::Less => {
-                    return Err(Error::SchemaRowsNotCanonical {
-                        previous: Box::new(previous_key.clone()),
-                        current: Box::new(key),
-                    });
-                }
-                std::cmp::Ordering::Equal => {
-                    return Err(Error::DuplicateSchemaObject { key });
-                }
-                std::cmp::Ordering::Greater => {}
+        if index > 0 {
+            match row.key().cmp(&rows[index - 1].key()) {
+                Ordering::Equal => return Err(Error::DuplicateSchemaObject { index }),
+                Ordering::Less => return Err(Error::SchemaRowsNotCanonical { index }),
+                Ordering::Greater => {}
             }
         }
-
-        for (field, value) in [
-            ("type", row.object_type.as_str()),
-            ("name", row.name.as_str()),
-            ("tbl_name", row.table_name.as_str()),
-            ("sql", row.sql.as_str()),
-        ] {
-            let bytes = value.as_bytes();
-            let length = u64::try_from(bytes.len()).map_err(|_| Error::SchemaFieldTooLarge {
-                object: key.clone(),
-                field,
-                bytes: bytes.len(),
-            })?;
-            digest.update(length.to_be_bytes());
-            digest.update(bytes);
+        for field in [&row.object_type, &row.name, &row.table_name, &row.sql] {
+            digest.update((field.len() as u64).to_be_bytes());
+            digest.update(field.as_bytes());
         }
-        previous = Some(key);
     }
-
     Ok(lower_hex(&digest.finalize()))
 }
 
+#[cfg(test)]
 /// Validate metadata, its exact-current expectation and the actual schema in
 /// one driver-independent operation.
 pub fn verify_current_schema(
@@ -385,23 +337,12 @@ pub enum Error {
     },
     #[error("declared schema fingerprint {declared} does not match actual fingerprint {actual}")]
     SchemaFingerprintMismatch { declared: String, actual: String },
-    #[error("schema fingerprint input unexpectedly contains excluded object {name:?}")]
-    ExcludedSchemaObjectIncluded { name: String },
-    #[error("schema fingerprint input contains duplicate object {key:?}")]
-    DuplicateSchemaObject { key: SchemaObjectKey },
-    #[error(
-        "schema fingerprint rows are not canonically ordered: {current:?} follows {previous:?}"
-    )]
-    SchemaRowsNotCanonical {
-        previous: Box<SchemaObjectKey>,
-        current: Box<SchemaObjectKey>,
-    },
-    #[error("schema field {field} for {object:?} is too large ({bytes} bytes)")]
-    SchemaFieldTooLarge {
-        object: SchemaObjectKey,
-        field: &'static str,
-        bytes: usize,
-    },
+    #[error("excluded SQLite object at schema row {index}")]
+    ExcludedSchemaObjectIncluded { index: usize },
+    #[error("duplicate SQLite object at schema row {index}")]
+    DuplicateSchemaObject { index: usize },
+    #[error("non-canonical SQLite object order at schema row {index}")]
+    SchemaRowsNotCanonical { index: usize },
     #[error("product_metadata DDL does not match the five-column current contract")]
     ProductMetadataDdlMismatch,
     #[error("product_metadata must contain exactly five columns, found {actual}")]

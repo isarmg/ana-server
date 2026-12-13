@@ -1,10 +1,10 @@
-//! Axum wire adapter for the xcss-owned administrator endpoints.
+//! Ana administrator login, session restore, logout and own-account mutation.
 
 mod body;
 mod management;
 
 use crate::platform::admin_auth::AdministratorOriginMode;
-use crate::platform::admin_core::{AdministratorService, AdministratorStore, ServiceError};
+use crate::platform::admin_core::{AdministratorService, ServiceError};
 use crate::platform::contracts::{
     ADMIN_LOGIN_PATH, ADMIN_LOGOUT_PATH, ADMIN_SESSION_PATH, AdministratorLoginRequest, ErrorCode,
     ErrorEnvelope, RequestId,
@@ -55,12 +55,7 @@ impl From<AdministratorOriginMode> for AdministratorOriginPolicy {
 }
 
 impl AdministratorOriginPolicy {
-    fn mode_for(
-        self,
-        headers: &HeaderMap,
-        method: &Method,
-        product_id: &str,
-    ) -> AdministratorOriginMode {
+    fn mode_for(self, headers: &HeaderMap, method: &Method) -> AdministratorOriginMode {
         use AdministratorOriginMode::{PrivateNetworkHttp, ProductionHttps};
         if let Self::Fixed(mode) = self {
             return mode;
@@ -89,11 +84,7 @@ impl AdministratorOriginPolicy {
 
         // Preserve session restore for non-browser clients that omit both headers.
         // When a browser supplies Fetch Metadata, default to the Secure cookie.
-        let Ok(secure_cookie) =
-            crate::platform::admin_core::session_cookie_name(product_id, ProductionHttps)
-        else {
-            return ProductionHttps;
-        };
+        let secure_cookie = crate::platform::admin_core::session_cookie_name(ProductionHttps);
         let sent_secure_cookie = headers
             .get_all(header::COOKIE)
             .iter()
@@ -109,79 +100,51 @@ impl AdministratorOriginPolicy {
     }
 }
 
-struct AdapterState<Store> {
-    product_id: String,
+#[derive(Clone)]
+struct AdapterState {
     policy: AdministratorOriginPolicy,
-    service: Arc<AdministratorService<Store>>,
+    service: Arc<AdministratorService>,
     body_admission: body::BodyAdmission,
 }
 
-impl<Store> Clone for AdapterState<Store> {
-    fn clone(&self) -> Self {
-        Self {
-            product_id: self.product_id.clone(),
-            policy: self.policy,
-            service: Arc::clone(&self.service),
-            body_admission: self.body_admission.clone(),
-        }
-    }
-}
-
-pub fn administrator_router<Store>(
-    product_id: impl Into<String>,
+pub fn administrator_router(
     policy: impl Into<AdministratorOriginPolicy>,
-    service: Arc<AdministratorService<Store>>,
-) -> Result<Router, crate::platform::admin_core::Error>
-where
-    Store: AdministratorStore + 'static,
-{
-    let product_id = product_id.into();
-    crate::platform::admin_core::session_cookie_name(
-        &product_id,
-        AdministratorOriginMode::ProductionHttps,
-    )?;
+    service: Arc<AdministratorService>,
+) -> Router {
     let state = AdapterState {
-        product_id,
         policy: policy.into(),
         service,
         body_admission: body::BodyAdmission::default(),
     };
     let router = Router::new()
-        .route(ADMIN_LOGIN_PATH, post(login::<Store>))
-        .route(ADMIN_SESSION_PATH, get(session::<Store>))
-        .route(ADMIN_LOGOUT_PATH, post(logout::<Store>));
-    Ok(management::account_routes(router).with_state(state))
+        .route(ADMIN_LOGIN_PATH, post(login))
+        .route(ADMIN_SESSION_PATH, get(session))
+        .route(ADMIN_LOGOUT_PATH, post(logout));
+    management::account_routes(router).with_state(state)
 }
 
-pub async fn authenticate_request<Store>(
-    service: &AdministratorService<Store>,
+pub async fn authenticate_request(
+    service: &AdministratorService,
     headers: &HeaderMap,
     uri: &Uri,
     method: &Method,
-    product_id: &str,
     policy: impl Into<AdministratorOriginPolicy>,
-) -> Result<crate::platform::admin_core::AuthenticatedIdentity, Box<Response>>
-where
-    Store: AdministratorStore + 'static,
-{
+) -> Result<crate::platform::admin_core::AuthenticatedIdentity, Box<Response>> {
     let id = request_id(headers)?;
-    let mode = policy.into().mode_for(headers, method, product_id);
-    let token = session_cookie(headers, product_id, mode, id.as_ref())?;
+    let mode = policy.into().mode_for(headers, method);
+    let token = session_cookie(headers, mode, id.as_ref())?;
     authenticate_token(service, headers, uri, method, mode, &token, id.as_ref()).await
 }
 
-async fn authenticate_token<Store>(
-    service: &AdministratorService<Store>,
+async fn authenticate_token(
+    service: &AdministratorService,
     headers: &HeaderMap,
     uri: &Uri,
     method: &Method,
     mode: AdministratorOriginMode,
     token: &str,
     request_id: Option<&RequestId>,
-) -> Result<crate::platform::admin_core::AuthenticatedIdentity, Box<Response>>
-where
-    Store: AdministratorStore + 'static,
-{
+) -> Result<crate::platform::admin_core::AuthenticatedIdentity, Box<Response>> {
     let now = now_micros()?;
     let identity = service
         .authenticate_session(token, now)
@@ -203,26 +166,19 @@ where
     Ok(identity)
 }
 
-async fn login<Store>(State(state): State<AdapterState<Store>>, request: Request) -> Response
-where
-    Store: AdministratorStore + 'static,
-{
+async fn login(State(state): State<AdapterState>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let request_id = match request_id(&parts.headers) {
         Ok(value) => value,
         Err(response) => return *response,
     };
-    let mode = state
-        .policy
-        .mode_for(&parts.headers, &parts.method, &state.product_id);
+    let mode = state.policy.mode_for(&parts.headers, &parts.method);
     if let Err(response) =
         require_same_origin_with_uri(mode, &parts.headers, &parts.uri, request_id.as_ref())
     {
         return *response;
     }
-    if let Err(response) =
-        validate_login_cookie(&parts.headers, &state.product_id, mode, request_id.as_ref())
-    {
+    if let Err(response) = validate_login_cookie(&parts.headers, mode, request_id.as_ref()) {
         return *response;
     }
     let bytes = match state
@@ -264,7 +220,6 @@ where
     {
         Ok(authenticated) => {
             let cookie = match crate::platform::admin_core::session_set_cookie(
-                &state.product_id,
                 mode,
                 &authenticated.session_token,
             ) {
@@ -287,20 +242,14 @@ where
     }
 }
 
-async fn session<Store>(State(state): State<AdapterState<Store>>, request: Request) -> Response
-where
-    Store: AdministratorStore + 'static,
-{
+async fn session(State(state): State<AdapterState>, request: Request) -> Response {
     let request_id = match request_id(request.headers()) {
         Ok(value) => value,
         Err(response) => return *response,
     };
     let token = match session_cookie(
         request.headers(),
-        &state.product_id,
-        state
-            .policy
-            .mode_for(request.headers(), request.method(), &state.product_id),
+        state.policy.mode_for(request.headers(), request.method()),
         request_id.as_ref(),
     ) {
         Ok(value) => value,
@@ -319,23 +268,13 @@ where
     }
 }
 
-async fn logout<Store>(State(state): State<AdapterState<Store>>, request: Request) -> Response
-where
-    Store: AdministratorStore + 'static,
-{
+async fn logout(State(state): State<AdapterState>, request: Request) -> Response {
     let request_id = match request_id(request.headers()) {
         Ok(value) => value,
         Err(response) => return *response,
     };
-    let mode = state
-        .policy
-        .mode_for(request.headers(), request.method(), &state.product_id);
-    let token = match session_cookie(
-        request.headers(),
-        &state.product_id,
-        mode,
-        request_id.as_ref(),
-    ) {
+    let mode = state.policy.mode_for(request.headers(), request.method());
+    let token = match session_cookie(request.headers(), mode, request_id.as_ref()) {
         Ok(value) => value,
         Err(response) => return *response,
     };
@@ -363,18 +302,7 @@ where
         .await
     {
         Ok(()) => {
-            let cookie =
-                match crate::platform::admin_core::session_clear_cookie(&state.product_id, mode) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        return error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "platform.cookie_failed",
-                            false,
-                            request_id.as_ref(),
-                        );
-                    }
-                };
+            let cookie = crate::platform::admin_core::session_clear_cookie(mode);
             let mut response = StatusCode::NO_CONTENT.into_response();
             match HeaderValue::from_str(&cookie) {
                 Ok(value) => {
@@ -470,7 +398,6 @@ fn header_values(headers: &HeaderMap, name: &'static str) -> Vec<Vec<u8>> {
 
 fn validate_login_cookie(
     headers: &HeaderMap,
-    product_id: &str,
     mode: AdministratorOriginMode,
     request_id: Option<&RequestId>,
 ) -> Result<(), Box<Response>> {
@@ -490,15 +417,7 @@ fn validate_login_cookie(
         return Err(invalid());
     };
     let header = value.to_str().map_err(|_| invalid())?;
-    let name =
-        crate::platform::admin_core::session_cookie_name(product_id, mode).map_err(|_| {
-            Box::new(error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "platform.cookie_failed",
-                false,
-                request_id,
-            ))
-        })?;
+    let name = crate::platform::admin_core::session_cookie_name(mode);
     let mut found = false;
     for part in header.split(';') {
         let (key, token) = part.trim().split_once('=').ok_or_else(invalid)?;
@@ -514,7 +433,6 @@ fn validate_login_cookie(
 
 fn session_cookie(
     headers: &HeaderMap,
-    product_id: &str,
     mode: AdministratorOriginMode,
     request_id: Option<&RequestId>,
 ) -> Result<String, Box<Response>> {
@@ -535,16 +453,8 @@ fn session_cookie(
             request_id,
         ))
     })?;
-    let name =
-        crate::platform::admin_core::session_cookie_name(product_id, mode).map_err(|_| {
-            Box::new(error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "platform.cookie_failed",
-                false,
-                request_id,
-            ))
-        })?;
-    let token = crate::platform::admin_auth::parse_cookie_value(header, &name)
+    let name = crate::platform::admin_core::session_cookie_name(mode);
+    let token = crate::platform::admin_auth::parse_cookie_value(header, name)
         .filter(|value| crate::platform::admin_auth::is_token_shape(value))
         .ok_or_else(|| {
             Box::new(error(
@@ -576,13 +486,7 @@ fn now_micros() -> Result<u64, Box<Response>> {
     })
 }
 
-fn service_error<StoreError>(
-    failure: ServiceError<StoreError>,
-    request_id: Option<&RequestId>,
-) -> Response
-where
-    StoreError: std::error::Error + Send + Sync + 'static,
-{
+fn service_error(failure: ServiceError, request_id: Option<&RequestId>) -> Response {
     match failure {
         ServiceError::LoginAttemptsExceeded {
             retry_after_seconds,
@@ -717,16 +621,14 @@ mod tests {
         )
         .await;
         administrator_router(
-            "example-product",
             AdministratorOriginMode::LoopbackDevelopmentHttp,
             Arc::new(AdministratorService::new(store)),
         )
-        .unwrap()
     }
 
     #[tokio::test]
     async fn login_attempts_return_429_and_recover_without_success_reset() {
-        use crate::platform::admin_core::{AdministratorStore, LOGIN_ATTEMPTS_MAX};
+        use crate::platform::admin_core::LOGIN_ATTEMPTS_MAX;
         let store = crate::platform::testkit::administrator_fixture(
             "admin@example.test",
             "correct-horse-battery",
@@ -734,12 +636,8 @@ mod tests {
         .await;
         let state = store.authentication_state().await.unwrap();
         let service = Arc::new(AdministratorService::new(store));
-        let router = administrator_router(
-            "example-product",
-            AdministratorOriginMode::LoopbackDevelopmentHttp,
-            service,
-        )
-        .unwrap();
+        let router =
+            administrator_router(AdministratorOriginMode::LoopbackDevelopmentHttp, service);
         for _ in 0..LOGIN_ATTEMPTS_MAX - 2 {
             state.admit_login_attempt().unwrap();
         }
@@ -896,12 +794,8 @@ mod tests {
             1,
         )
         .await;
-        let router = administrator_router(
-            "example-product",
-            AdministratorOriginMode::LoopbackDevelopmentHttp,
-            service,
-        )
-        .unwrap();
+        let router =
+            administrator_router(AdministratorOriginMode::LoopbackDevelopmentHttp, service);
         crate::platform::testkit::assert_administrator_management_http_contract(|mut request| {
             let router = router.clone();
             request
@@ -962,7 +856,7 @@ mod tests {
                     .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))));
                 async move { application.oneshot(request).await.unwrap() }
             },
-            "example-product",
+            "ana-server",
         )
         .await;
     }
@@ -1030,7 +924,7 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap();
-        assert!(cookie.starts_with("admin-example-product-session="));
+        assert!(cookie.starts_with("admin-ana-server-session="));
         assert!(cookie.ends_with("; Path=/; HttpOnly; SameSite=Strict"));
         let body = to_bytes(response.into_body(), 8 * 1024).await.unwrap();
         let session: crate::platform::contracts::AdministratorSession =

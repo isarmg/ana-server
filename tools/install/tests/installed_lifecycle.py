@@ -35,7 +35,6 @@ SERVICES = ()
 ACCOUNT = None
 SECRETS = []
 STAGE = 'preflight'
-INSTALL_ROOT = None
 FIXTURE_IDENTITY = None
 
 
@@ -81,21 +80,6 @@ def verify_config_permissions(root, service_gid):
         require(kind(info.st_mode) and info.st_uid == 0
                 and info.st_gid == service_gid and stat.S_IMODE(info.st_mode) == mode,
                 'Installed read-only configuration permissions differ')
-
-
-def installation_observation(root):
-    """Read only the fixed public journal fields, never credentials or state."""
-    journal = root / 'maintenance/install.json'
-    info = journal.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_size <= 1024 * 1024,
-            'Installation journal is not one bounded regular file')
-    document = json.loads(journal.read_text())
-    allowed_phases = {'staging', 'configuration-validated', 'initialize-intent',
-                      'initialized', 'publish-intent', 'published', 'units-intent',
-                      'units-installed', 'permissions-verified', 'startup-restored', 'complete'}
-    require(document.get('product') == PRODUCT and document.get('phase') in allowed_phases,
-            'Installation journal has an unknown public identity or phase')
-    return {'product': PRODUCT, 'installation_phase': document['phase']}
 
 
 def require(condition, message):
@@ -153,6 +137,11 @@ def verify_archive(archive, revision):
         prefix = archive.name.removesuffix('.tar.gz')
         require(prefix.startswith(PRODUCT + '-') and prefix.endswith('-linux-x86_64'), 'Wrong archive name')
         require(all(Path(member.name).parts[0] == prefix for member in members), 'Wrong package envelope')
+        require(all(len(Path(member.name).parts) == 1 or
+                    Path(member.name).parts[1] in ('bin', 'share') for member in members),
+                'New manual release must not ship legacy executable helpers or scripts')
+        executables = [member.name for member in members if member.isfile() and member.mode & 0o111]
+        require(executables == [prefix + '/bin/' + PRODUCT], 'New release must ship one executable')
         manifest = json.load(bundle.extractfile(prefix + '/share/package.json'))
         require(manifest['identity']['product'] == PRODUCT, 'Wrong product')
         require(manifest['identity']['source_revision'] == revision, 'Wrong candidate revision')
@@ -315,30 +304,32 @@ def verify_directory_unchanged(path, before):
             f'Existing directory identity, ownership or mode changed: {path.name}')
 
 
-def remove_recorded_units(root):
-    """Validate the complete exact unit authority before removing any file."""
-    journal = json.loads((root / 'maintenance/install.json').read_text())
-    require(journal['phase'] == 'complete' and journal['root'] == str(root)
-            and journal.get('product') == PRODUCT, 'Wrong installation authority')
-    allowed = {Path('/etc/systemd/system') / relative
-               for unit in SERVICES for relative in (unit, unit + '.d/state.conf')}
-    require({Path(path) for path in journal['unit_files']} == allowed, 'Unexpected installed units')
-    for name, record in journal['unit_files'].items():
-        path = Path(name)
-        info = path.lstat()
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
-                and (info.st_dev, info.st_ino) == (record['device'], record['inode'])
-                and hashlib.sha256(path.read_bytes()).hexdigest() == record['sha256'],
-                'Installed unit ownership changed; refusing cleanup')
-    # Verify every authority before removing any of the files.
-    for path in allowed:
-        path.unlink()
-    for unit in SERVICES:
-        (Path('/etc/systemd/system') / (unit + '.d')).rmdir()
+def register_admin_unit(root, shared, storage_lock):
+    # This is an explicit operator action, never performed by ana-server init.
+    unit = Path('/etc/systemd/system') / SERVICES[0]
+    template = root / 'share/systemd' / SERVICES[0]
+    text = template.read_text().replace('@ROOT@', str(root))
+    writable = [shared, storage_lock]
+    text = text.replace('[Service]\n', '[Service]\nReadWritePaths=' + ' '.join(map(str, writable)) + '\n', 1)
+    require('@ROOT@' not in text and f'{root}/bin/{PRODUCT}' in text,
+            'Unrendered administrator service definition')
+    with unit.open('x') as output:
+        output.write(text)
+    unit.chmod(0o644)
+    run('systemctl', 'daemon-reload')
+    return unit, unit.lstat(), archive_digest(unit)
+
+
+def remove_admin_unit(authority):
+    unit, original, digest = authority
+    verify_directory_unchanged(unit, original)
+    require(stat.S_ISREG(unit.lstat().st_mode) and archive_digest(unit) == digest,
+            'Administrator unit bytes changed; refusing cleanup')
+    unit.unlink()
 
 
 def main():
-    global INSTALL_ROOT, FIXTURE_IDENTITY, PRODUCT, SERVICES, ACCOUNT
+    global FIXTURE_IDENTITY, PRODUCT, SERVICES, ACCOUNT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--adapter', type=Path, required=True)
     parser.add_argument('archive', type=Path)
@@ -362,11 +353,11 @@ def main():
     root, package, shared = base / 'installed', base / 'package', storage_parent / 'media'
     shared_parent = storage_parent.lstat()
     storage_lock = shared.with_name(f'.{shared.name}.ana-server.lock')
-    INSTALL_ROOT = root
     package.mkdir(mode=0o700)
     package = extract_package(archive, package)
     require(archive_digest(archive) == digest, 'Archive changed during extraction')
-    run('python3', '-I', '-B', str(package / 'libexec/package.py'), 'verify', str(package))
+    verifier = Path(__file__).resolve().parent.parent / 'scripts/package.py'
+    run(sys.executable, '-I', '-B', str(verifier), 'verify', str(package))
     with socket.socket() as reservation:
         reservation.bind(('127.0.0.1', 0))
         port = reservation.getsockname()[1]
@@ -376,19 +367,31 @@ def main():
     config['storage_dir'] = str(shared)
     require(config.get('development') is False and config.get('bind') == f'127.0.0.1:{port}',
             'Adapter must use production mode on loopback')
-    config_path = base / 'input.json'
-    config_path.write_text(json.dumps(config))
-    config_path.chmod(0o600)
     password = secrets.token_urlsafe(32)
     SECRETS.append(password)
 
-    # The existing uploads fixture needs the actual service GID before installation.
+    phase('administrator-prepares-instance')
+    # The disposable runner's administrator prepares the account, immutable
+    # files, configuration and writable paths as in a manual deployment.
     run('useradd', '--system', '--user-group', '--home-dir', '/nonexistent',
         '--no-create-home', '--shell', '/usr/sbin/nologin', ACCOUNT)
     identity = FIXTURE_IDENTITY = pwd.getpwnam(ACCOUNT)
-    shared.mkdir(mode=0o700)
-    os.chown(shared, identity.pw_uid, identity.pw_gid)
-    shared.chmod(0o700)
+    package.rename(root)
+    config_dir = root / 'config'
+    config_dir.mkdir(mode=0o750)
+    os.chown(config_dir, 0, identity.pw_gid)
+    config_dir.chmod(0o750)
+    config_path = config_dir / 'config.json'
+    config_path.write_text(json.dumps(config))
+    os.chown(config_path, 0, identity.pw_gid)
+    config_path.chmod(0o640)
+    for path in (root / 'state', root / 'logs', root / 'run', shared, shared / 'blobs'):
+        path.mkdir(mode=0o700)
+        os.chown(path, identity.pw_uid, identity.pw_gid)
+        path.chmod(0o700)
+    storage_lock.touch(mode=0o600, exist_ok=False)
+    os.chown(storage_lock, identity.pw_uid, identity.pw_gid)
+    storage_lock.chmod(0o600)
     media_before = shared.lstat()
     uploads = shared / 'uploads'
     uploads.mkdir(mode=0o750)
@@ -408,39 +411,38 @@ def main():
         require(expected is None or inode == expected, 'External storage lock was replaced')
         return inode
 
-    installation = ('bash', str(package / 'install.sh'), '--package', str(package), '--root', str(root),
-                    '--config', str(config_path), '--username', 'admin@example.test', '--json')
+    native = ('runuser', '-u', ACCOUNT, '--', str(root / 'bin' / PRODUCT), '--root', str(root))
+    initialize = (*native, 'init', '--username', 'admin@example.test')
     install_password = (password + '\n').encode()
-    phase('reject-unwritable-existing-media')
-    failure = json.loads(run(*installation, input=install_password, expected_exit=1))
-    require(failure.get('error', {}).get('code') == 'INSTALLATION_FAILED'
-            and installation_observation(root)['installation_phase'] == 'initialized',
-            'Unwritable uploads must fail after state verification and before publishing')
-    require(all(not os.path.lexists(root / name) for name in ('bin', 'libexec', 'share')),
-            'Failed installation published executable payload')
-    units = Path('/etc/systemd/system')
-    for unit in SERVICES:
-        require(not os.path.lexists(units / unit) and not os.path.lexists(units / (unit + '.d/state.conf'))
-                and property_value('MainPID', unit) == '0', 'Failed installation published or started a service')
-    external_lock_inode = verify_external_storage_lock()
     database = root / adapter.DATABASE
-    initialized_database = database.lstat()
-
-    uploads.chmod(0o770)
-    expected_uploads = uploads.lstat()
-    phase('resume-after-external-permission-fix')
-    result = json.loads(run(*installation, input=install_password))
-    require(result['status'] == 'installed' and result['services_started'] is False
-            and result['state_checked'] is True and result['permissions_verified'] is True,
-            'Installer did not confirm initialized, verified, stopped installation')
-    require(os.path.samestat(database.lstat(), initialized_database), 'Installation retry replaced the verified database')
+    external_lock_inode = verify_external_storage_lock()
+    phase('reject-unwritable-existing-media')
+    run(*initialize, input=install_password, expected_exit=1)
+    require(not os.path.lexists(database), 'Failed initialization published a database')
     verify_external_storage_lock(external_lock_inode)
-    require(all(property_value('ActiveState', unit) == 'inactive' and property_value('MainPID', unit) == '0' for unit in SERVICES),
-            'Fresh install unexpectedly started')
-    require(identity.pw_uid != 0 and pwd.getpwnam(ACCOUNT) == identity
-            and all(property_value('User', unit) == ACCOUNT for unit in SERVICES), 'Service identity is incorrect')
+
+    os.chown(uploads, identity.pw_uid, identity.pw_gid)
+    uploads.chmod(0o700)
+    expected_uploads = uploads.lstat()
+    phase('initialize-after-external-permission-fix')
+    result = json.loads(run(*initialize, input=install_password))
+    require(result.get('initialized') is True and result.get('root') == str(root),
+            'Native init did not report initialized state')
+    require(property_value('LoadState') == 'not-found' and property_value('MainPID') == '0',
+            'Native init registered or started a service')
+    standalone = base / 'ana-server'
+    shutil.copy2(root / 'bin' / PRODUCT, standalone)
+    checked = json.loads(run('runuser', '-u', ACCOUNT, '--', str(standalone), '--root', str(root), 'verify'))
+    require(checked.get('initialized') is True and checked.get('data_dir') == str(root / 'state'),
+            'Native verify did not verify the manually prepared state')
+    verify_external_storage_lock(external_lock_inode)
+    require(identity.pw_uid != 0 and pwd.getpwnam(ACCOUNT) == identity, 'Service identity is incorrect')
     verify_config_permissions(root, identity.pw_gid)
-    print('PASS: real installer rejected unwritable external uploads before publication and resumed with the same state', flush=True)
+    phase('administrator-configures-systemd')
+    unit_authority = register_admin_unit(root, shared, storage_lock)
+    require(property_value('User') == ACCOUNT and property_value('ActiveState') == 'inactive',
+            'Administrator unit did not register in the stopped state')
+    print('PASS: native init rejected unwritable external uploads before publishing and did not configure systemd', flush=True)
     proxy, client_tls = tls_frontend(base, port)
     origin = f'https://127.0.0.1:{proxy.server_port}'
     # Disable proxy use explicitly; every HTTP request stays on loopback.
@@ -496,6 +498,7 @@ def main():
     phase('administrator-login-and-business')
     session = login(password)
     state = adapter.exercise(request, session, SECRETS, require)
+    run(*native, 'verify', expected_exit=1)  # Live runtime locks exclude an offline check.
     phase('restart-and-persistence')
     run('systemctl', 'restart', *SERVICES)
     ready()
@@ -510,7 +513,7 @@ def main():
     run('systemctl', 'disable', '--now', *SERVICES)
     require(all(property_value('MainPID', unit) == '0' for unit in SERVICES), 'Writer still running after stop')
     adapter.verify_shutdown(root, require)
-    checked = json.loads(run('bash', str(root / 'maintenance.sh'), '--root', str(root), '--json', 'check'))
+    checked = json.loads(run(*native, 'verify'))
     require(checked.get('initialized') is True and checked.get('data_dir') == str(root / 'state')
             and {'path': str(storage_lock), 'kind': 'file'} in checked['runtime_locks']
             and {str(shared), str(storage_lock)}.issubset(checked['writable_paths'])
@@ -521,8 +524,8 @@ def main():
     phase('offline-administrator-reset')
     replacement = secrets.token_urlsafe(32)
     SECRETS.append(replacement)
-    reset = json.loads(run('bash', str(root / 'maintenance.sh'), '--root', str(root), '--json',
-                           'admin-reset', '--username', 'admin@example.test', input=(replacement + '\n').encode()))
+    reset = json.loads(run(*native, 'reset-password', '--username', 'admin@example.test',
+                           input=(replacement + '\n').encode()))
     require(reset.get('product') == PRODUCT and reset.get('root') == str(root)
             and reset.get('initialized') is True, 'Packaged password reset failed to verify installed state')
     require(all(property_value('ActiveState', unit) == 'inactive' and property_value('MainPID', unit) == '0'
@@ -557,10 +560,10 @@ def main():
         require(stat.S_ISREG(path.lstat().st_mode), 'Retained state must be a regular file')
         retained[path] = archive_digest(path)
     require(retained, 'Adapter must declare retained state files')
-    remove_recorded_units(root)
+    remove_admin_unit(unit_authority)
     run('systemctl', 'daemon-reload')
     require(all(property_value('LoadState', unit) == 'not-found' for unit in SERVICES), 'Service registration still exists')
-    for name in ('bin', 'libexec', 'share'):
+    for name in ('bin', 'share'):
         shutil.rmtree(root / name)
     require(all(stat.S_ISREG(path.lstat().st_mode) and archive_digest(path) == digest
                 for path, digest in retained.items()), 'Operator uninstall changed retained state')
@@ -580,11 +583,6 @@ if __name__ == '__main__':
     except Exception as error:
         # Do not print response bodies, subprocess output, passwords or tokens.
         diagnostic('failed', error_type=type(error).__name__, message=str(error))
-        if INSTALL_ROOT is not None:
-            try:
-                diagnostic('installation_journal', **installation_observation(INSTALL_ROOT))
-            except (OSError, ValueError, RuntimeError):
-                diagnostic('installation_journal_unavailable')
         print(f'Installed lifecycle FAILED: {type(error).__name__}: {error}', file=sys.stderr)
         sys.exit(1)
     finally:

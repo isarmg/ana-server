@@ -3,12 +3,11 @@ members = [
     "crates/protocol",
     "crates/server",
 ]
-default-members = ["crates/protocol", "crates/server"]
+default-members = ["crates/protocol", "crates/server", "tools/install"]
 resolver = "3"
-exclude = ["tools/install"]
 
 [workspace.package]
-version = "2.0.5"
+version = "3.0.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["sarmg <isarmg@163.com>"]
@@ -28,8 +27,8 @@ hex = { version = "0.4.3" }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif"] }
 ana-protocol = { path = "crates/protocol" }
 rustix = { version = "1.1.6", features = ["fs", "system"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.151" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157" }
 sha2 = { version = "0.11.0" }
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "uuid", "json", "derive"] }
 tempfile = { version = "3.27.0" }

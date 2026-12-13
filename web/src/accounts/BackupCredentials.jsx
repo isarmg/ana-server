@@ -45,19 +45,20 @@ function CredentialsForm({ user, mutation, blocked = false }) {
   }
 
   return (
-    <section className="xcss-content-panel xcss-content-stack">
-      <h2>{creating ? t("新建备份账号", "Create backup account") : t("重设账号密码", "Reset account password")}</h2>
+    <section className="panel">
+      {creating
+        ? <h1>{t("新建备份账号", "Create backup account")}</h1>
+        : <h2>{t("重设账号密码", "Reset account password")}</h2>}
       {!creating && (
         <p>{t(
           "重设密码后，设备需重新登录，现有 API 密钥会失效。",
           "Resetting the password signs devices out and revokes existing API keys.",
         )}</p>
       )}
-      <form className="xcss-content-stack" onSubmit={submit}>
-        <label className="xcss-form-field">
+      <form onSubmit={submit}>
+        <label>
           <span>{t("邮箱", "Email")}</span>
           <input
-            className="xcss-input"
             name="username"
             defaultValue={user?.username ?? ""}
             autoComplete="username"
@@ -70,10 +71,9 @@ function CredentialsForm({ user, mutation, blocked = false }) {
           />
         </label>
         {creating && (
-          <label className="xcss-form-field">
+          <label>
             <span>{t("显示名称", "Display name")}</span>
             <input
-              className="xcss-input"
               name="display_name"
               required
               pattern={displayNamePattern}
@@ -82,10 +82,9 @@ function CredentialsForm({ user, mutation, blocked = false }) {
             />
           </label>
         )}
-        <label className="xcss-form-field">
+        <label>
           <span>{t("密码（至少 12 字节）", "Password (at least 12 bytes)")}</span>
           <input
-            className="xcss-input"
             type="password"
             name="password"
             autoComplete="new-password"
@@ -102,7 +101,7 @@ function CredentialsForm({ user, mutation, blocked = false }) {
             "Unable to save the account. Check the email and password and try again.",
           )}
         />
-        <button className="xcss-button" type="submit" disabled={busy}>
+        <button type="submit" disabled={busy}>
           {creating ? t("创建账号", "Create account") : t("保存密码", "Save password")}
         </button>
       </form>

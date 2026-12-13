@@ -11,10 +11,9 @@ npm run check:dependencies --prefix web
 
 ./scripts/check-workflow-supply-chain.sh
 python3 -I -B .github/scripts/test-release-workflow.py
+python3 -I -B scripts/test-ana-build-evidence.py
 python3 -I -B scripts/test-package-boundary.py
 python3 -I -B scripts/test-installed-lifecycle-adapter.py
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --manifest-path tools/install/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --workspace --locked -- --test-threads=2
-cargo test --manifest-path tools/install/Cargo.toml --locked -- --test-threads=2

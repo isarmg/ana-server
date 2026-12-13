@@ -17,10 +17,7 @@ pub async fn request_context_middleware(
     next: axum::middleware::Next,
 ) -> Response {
     use tower::ServiceExt;
-    match crate::platform::server_runtime::request_service(next)
-        .oneshot(request)
-        .await
-    {
+    match super::request_service(next).oneshot(request).await {
         Ok(response) => response,
         Err(never) => match never {},
     }

@@ -1,4 +1,4 @@
-"""Bind rendered npm and Ana Server style inputs to the compiled payload."""
+"""Bind the Ana bundle to rendered npm modules and the licensed Maple fonts."""
 import base64
 import hashlib
 import io
@@ -19,8 +19,10 @@ MAX_MODULES=16384
 MAX_OUTPUTS=16384
 MAX_CODE=4*1024*1024
 MAX_EDGES=131072
-STYLES = 'src/styles'
-FONTS = 'web-fonts'
+FONT_ROOT = 'src/styles/web-fonts'
+FONT_MANIFEST = '2e58d3ff2352a7f95117ba6faaf0262ed7d75535876de2480e1d547ba742f477'
+FONT_BINARIES = ('MapleMonoFull-Regular.woff2', 'MapleMonoFull-Bold.woff2')
+FONT_NOTICES = ('OFL.txt', 'CJK-LICENSE.txt', 'NORMAL-LICENSE.txt')
 
 
 def retain(stage,path,contents):
@@ -123,75 +125,46 @@ def verified_outputs(distribution, receipt, compiled):
     return recorded
 
 
-def style_inventory(root):
-    """Source inventories have no release-control filename exclusions."""
-    root=sbom.physical_directory(root)
-    result={};total=0
-    def walk_error(error):raise error
-    for directory,directories,names in os.walk(root,followlinks=False,onerror=walk_error):
-        sbom.physical_directory(directory)
-        for name in directories:
-            sbom.physical_directory(Path(directory)/name)
-        for name in names:
-            path=Path(directory)/name
-            total+=path.lstat().st_size
-            if len(result)>=MAX_MODULES or total>MAX_ARCHIVE:
-                raise ValueError('style sources exceed their aggregate bound')
-            result[sbom.relative(path.relative_to(root).as_posix())]=sbom.digest(path)
-    return result
+def font_snapshot(web, outputs):
+    """Only the two compiled font files and their three license texts are external.
+    Ana CSS is a first-party build input, not an npm package or an imported theme.
+    """
+    directory = sbom.physical_directory(web / FONT_ROOT)
+    expected_names = {'provenance.json', *FONT_BINARIES, *FONT_NOTICES}
+    seen = set()
+    for entry in directory.iterdir():
+        if entry.name not in expected_names or not stat.S_ISREG(entry.lstat().st_mode):
+            raise ValueError('unexpected or aliased Maple font source')
+        seen.add(entry.name)
+    if seen != expected_names:
+        raise ValueError('Maple font input or license is missing')
+    raw = bounded(directory / 'provenance.json', 64 * 1024)
+    if hashlib.sha256(raw).hexdigest() != FONT_MANIFEST:
+        raise ValueError('Maple font provenance differs from the reviewed source')
+    provenance = json.loads(raw, object_pairs_hook=unique_fields)
+    assets = provenance['assets']
+    if set(assets) != {*FONT_BINARIES, *FONT_NOTICES}:
+        raise ValueError('Maple font asset list differs')
+    for filename, digest in assets.items():
+        if sbom.digest(directory / filename) != sbom.sha(digest):
+            raise ValueError('font or license differs from its recorded source')
+    compiled = sorted(value for path, value in outputs.items() if path.lower().endswith('.woff2'))
+    if compiled != sorted(assets[filename] for filename in FONT_BINARIES):
+        raise ValueError('compiled font files differ from the reviewed Maple pair')
+    return provenance, raw
 
 
 class Packages:
-    def __init__(self,root,source_root,source_revision):
-        self.root=root
-        self.source_root=source_root
-        self.source_revision=source_revision
+    def __init__(self, root):
+        self.root = root
         lock=sbom.load(root/'package-lock.json') if (root/'package-lock.json').exists() else {'lockfileVersion':3,'packages':{}}
         if lock.get('lockfileVersion')!=3 or not isinstance(lock.get('packages'),dict):
             raise ValueError('runtime npm graph requires the exact current lock format')
         self.lock=lock['packages'];self.loaded={};self.archive_bytes=0;self.expanded_bytes=0
 
-    def style_archive(self):
-        directory = self.root / STYLES
-        source = sbom.load(directory / 'SOURCE.json')
-        sbom.fields(source,['format','package','version','origin','base_revision','source_directory','files'])
-        revision=source['base_revision']
-        if (type(source['format'])is not int or source['format']!=1
-                or source['origin']!='https://github.com/isarmg/xcss'
-                or directory!=self.source_root/'web'/STYLES
-                or source['package']!='@xcss/web' or source['source_directory']!='web'
-                or not isinstance(revision,str) or not re.fullmatch('[0-9a-f]{40}',revision)):
-            raise ValueError('styles differ from the integrated source contract')
-        sbom.text(source['version'])
-        if not isinstance(source['files'],dict) or not 1<=len(source['files'])<=MAX_MODULES:
-            raise ValueError('styles require a bounded exact source inventory')
-        expected={sbom.relative(name):sbom.sha(value) for name,value in source['files'].items()}
-        if not {'LICENSE','web-fonts/provenance.json'}<=expected.keys():
-            raise ValueError('styles lack their font provenance or original license')
-        actual=style_inventory(directory);actual.pop('SOURCE.json',None)
-        if actual!=expected:
-            raise ValueError('styles differ from their exact source inventory')
-        files={name: bounded(directory/name,MAX_ARCHIVE) for name in sorted(expected)}
-        total=sum(map(len,files.values()))
-        self.expanded_bytes+=total
-        if self.expanded_bytes>MAX_ARCHIVE:
-            raise ValueError('runtime source snapshots exceed their aggregate bound')
-        if any(hashlib.sha256(content).hexdigest()!=expected[name] for name,content in files.items()):
-            raise ValueError('runtime source snapshot changed while reading')
-        if not isinstance(self.source_revision,str) or not re.fullmatch('[0-9a-f]{40}',self.source_revision):
-            raise ValueError('integrated styles require the exact product source revision')
-        package={'name':'@xcss/web','version':source['version'],'license':'Apache-2.0'}
-        source_url=f'https://github.com/isarmg/ana-server/tree/{self.source_revision}/web/{STYLES}'
-        inventory=json.dumps(expected,sort_keys=True,separators=(',',':')).encode()
-        return {'package':package,'files':files,'kind':'integrated',
-                'source':{'url':source_url,'sha256':hashlib.sha256(inventory).hexdigest()}}
-
     def archive(self,path):
         path=sbom.relative(path)
         if path in self.loaded:return self.loaded[path]
-        if path == STYLES:
-            self.loaded[path] = self.style_archive()
-            return self.loaded[path]
         if not path.startswith('node_modules/') or path not in self.lock:
             raise ValueError('rendered npm package has no exact lock owner')
         package=sbom.load(self.root/path/'package.json');lock=self.lock[path]
@@ -239,8 +212,8 @@ class Packages:
 
     def owner(self,path):
         current = Path(path).parent
-        if current.is_relative_to(STYLES):
-            return STYLES
+        if current.is_relative_to('src/styles') and not (current == Path(FONT_ROOT) and Path(path).name in FONT_BINARIES):
+            raise ValueError('unreviewed external style input')
         if not path.startswith('node_modules/'):
             if 'vendor' in current.parts:
                 raise ValueError('rendered vendored input has no exact source owner')
@@ -280,8 +253,8 @@ def unique_fields(pairs):
     return result
 
 
-def rendered_components(source_root,root,stage,data,recorded,target_files,source_revision):
-    packages=Packages(root,source_root,source_revision);owners={};sources={};outputs={};aliases={}
+def rendered_components(source_root,root,stage,data,recorded,target_files):
+    packages=Packages(root);owners={};sources={};outputs={};aliases={}
     if not isinstance(data['modules'],list) or not 1<=len(data['modules'])<=MAX_MODULES:
         raise ValueError('rendered module graph is empty or exceeds its bound')
     covered_outputs=set();edge_count=0
@@ -342,7 +315,7 @@ def rendered_components(source_root,root,stage,data,recorded,target_files,source
     for owner in sources:
         package=packages.archive(owner.split('#',1)[0])
         name=package['package']['name'];version=package['package']['version']
-        ref='urn:rendered-'+package.get('kind','npm')+':'+name+':'+version+(':'+owner.split('#',1)[1] if '#' in owner else '')
+        ref='urn:rendered-npm:'+name+':'+version+(':'+owner.split('#',1)[1] if '#' in owner else '')
         refs[owner]=ref
         notice=packages.archive(aliases.get(owner,owner.split('#',1)[0]))
         licenses=original_notices(notice,stage,name.replace('/','-'))
@@ -363,7 +336,7 @@ def rendered_components(source_root,root,stage,data,recorded,target_files,source
             else:
                 pending.extend(data['modules'][child]['imports'])
         by_ref[refs[owner]]['dependencies']=sorted(set(by_ref[refs[owner]]['dependencies'])|dependencies)
-    return components,packages
+    return components
 
 
 def generate(source_root,stage,metadata,binary):
@@ -372,36 +345,22 @@ def generate(source_root,stage,metadata,binary):
     data=sbom.load(metadata)
     compiled=sbom.load(stage/'share/web-assets.json')
     recorded=verified_outputs(root/'dist',data,compiled)
-    compiled_hashes=set(recorded.values())
-    target={'path':sbom.relative(binary),'sha256':sbom.digest(stage/binary),'archive_entry':None}
-    source_revision=sbom.load(stage/'share/contracts/install.json')['identity']['source_revision']
-    components,packages=rendered_components(source_root,root,stage,data,recorded,lambda names:[target],source_revision)
-    font_directory=root/STYLES/FONTS
-    styles=packages.archive(STYLES)
-    provenance_raw=styles['files'][FONTS+'/provenance.json']
-    provenance=json.loads(provenance_raw,object_pairs_hook=unique_fields)
-    provenance_path=font_directory/'provenance.json'
-    if sbom.digest(provenance_path)!=hashlib.sha256(provenance_raw).hexdigest():
-        raise ValueError('font source provenance differs from its integrated font sources')
-    retain(stage,'share/build-inputs/frontend/font-provenance.json',provenance_raw)
-    font_files=[]
-    for name,expected in provenance['assets'].items():
-        if not name.endswith('.woff2'):continue
-        original=styles['files'][FONTS+'/'+name]
-        if hashlib.sha256(original).hexdigest()!=expected or expected not in compiled_hashes:
-            raise ValueError('current complete font differs from its original source or compiled resource')
-        path=font_directory/name
-        if sbom.digest(path)!=expected:raise ValueError('compiled font input differs from its provenance')
-        font_files.append({'path':path.relative_to(source_root).as_posix(),'sha256':expected})
-    licenses=[]
-    for name in ('OFL.txt','CJK-LICENSE.txt','NORMAL-LICENSE.txt'):
-        content=styles['files'][FONTS+'/'+name]
-        if hashlib.sha256(content).hexdigest()!=provenance['assets'][name]:raise ValueError('font license differs from its provenance')
-        path='share/licenses/frontend/maple-font/'+name;destination=retain(stage,path,content)
-        licenses.append({'name':'SIL Open Font License 1.1','path':path,'sha256':sbom.digest(destination)})
-    if not font_files:
-        raise ValueError('complete font component has no actual compiled font inputs')
-    font_files.append({'path':provenance_path.relative_to(source_root).as_posix(),'sha256':sbom.digest(provenance_path)})
+    target = {'path': sbom.relative(binary), 'sha256': sbom.digest(stage / binary), 'archive_entry': None}
+    components = rendered_components(source_root, root, stage, data, recorded, lambda _: [target])
+    provenance, raw = font_snapshot(root, recorded)
+    retain(stage, 'share/build-inputs/frontend/font-provenance.json', raw)
+    font_files = [{'path': f'web/{FONT_ROOT}/{name}', 'sha256': provenance['assets'][name]}
+                  for name in FONT_BINARIES]
+    font_files.append({'path': f'web/{FONT_ROOT}/provenance.json', 'sha256': FONT_MANIFEST})
+    licenses = []
+    for name in FONT_NOTICES:
+        content = bounded(root / FONT_ROOT / name, 128 * 1024)
+        if hashlib.sha256(content).hexdigest() != provenance['assets'][name]:
+            raise ValueError('Maple font license changed during publication')
+        path = 'share/licenses/frontend/maple-font/' + name
+        destination = retain(stage, path, content)
+        licenses.append({'name': 'SIL Open Font License 1.1', 'path': path,
+                         'sha256': sbom.digest(destination)})
     cjk_source={'url':provenance['cjk']['upstream'].replace('/tag/','/download/')+'/'+provenance['cjk']['archive'],'sha256':provenance['cjk']['sha256']}
     for original in (provenance['latin'],cjk_source):
         download(original['url'],original['sha256'])

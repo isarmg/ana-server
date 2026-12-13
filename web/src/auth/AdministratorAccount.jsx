@@ -62,12 +62,12 @@ export function AdministratorAccount() {
   }
 
   const title = t("账号设置", "Account settings");
-  return <section className="xcss-content-panel xcss-content-stack" aria-label={title}>
-    <h1 className="xcss-visually-hidden">{title}</h1>
-    <form className="xcss-content-stack" aria-busy={busy} onSubmit={submit} onInput={() => setFailure(null)} noValidate>
-      <label className="xcss-form-field">
+  return <section className="panel" aria-label={title}>
+    <h1>{title}</h1>
+    <form aria-busy={busy} onSubmit={submit} onInput={() => setFailure(null)} noValidate>
+      <label>
         <span>{t("邮箱", "Email")}</span>
-        <input className="xcss-input" name="username" defaultValue={auth.session.username} inputMode="email"
+        <input name="username" defaultValue={auth.session.username} inputMode="email"
           autoCapitalize="none" autoComplete="username" required readOnly={busy} />
       </label>
       {[
@@ -75,14 +75,14 @@ export function AdministratorAccount() {
         ["new_password", t("新密码", "New password"), "new-password"],
         ["confirm_password", t("确认新密码", "Confirm new password"), "new-password"],
       ].map(([name, label, autocomplete]) => (
-        <label className="xcss-form-field" key={name}>
+        <label key={name}>
           <span>{label}</span>
-          <input className="xcss-input" type="password" name={name} autoComplete={autocomplete}
+          <input type="password" name={name} autoComplete={autocomplete}
             required={name === "current_password"} readOnly={busy} />
         </label>
       ))}
       {failure && <Failure error={failure.error ?? failure} message={t(...failure.message)} />}
-      <button className="xcss-button" type="submit" disabled={busy}>
+      <button type="submit" disabled={busy}>
         {busy ? t("正在保存…", "Saving…") : t("保存", "Save")}
       </button>
     </form>

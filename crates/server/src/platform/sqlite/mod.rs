@@ -1,21 +1,19 @@
-//! Strict SQLx adapters for the Xcss SQLite baseline.
-//!
-//! This crate does not own product DDL, migrations, locking, backup, restore or
-//! file-permission policy. Opening an existing database and allowing SQLite to
-//! create a missing file are deliberately separate operations.
+//! Bounded schema and integrity checks for Ana's live and snapshot databases.
+//! Only the test fixtures can opt into creating a missing database; the server
+//! opens the validated descriptor-rooted location in database.rs.
 
 use crate::platform::schema_identity::{
     schema_fingerprint as fingerprint_rows, schema_identity_from_metadata_rows,
     validate_product_metadata_columns, validate_product_metadata_ddl,
 };
-use sqlx::{
-    Executor, Row, Sqlite, SqliteConnection, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
-};
-use std::{io, path::Path, path::PathBuf, time::Duration};
+use sqlx::{Executor, Row, Sqlite, SqliteConnection, SqlitePool};
+#[cfg(test)]
+use std::{io, path::PathBuf};
 use thiserror::Error;
 
+#[cfg(test)]
 mod blocking;
+#[cfg(test)]
 pub use blocking::block_on_sqlite_connection;
 mod native_limits;
 pub use native_limits::{
@@ -23,7 +21,9 @@ pub use native_limits::{
 };
 mod native_security;
 pub use native_security::{ConnectionSecurityError, enable_defensive};
+#[cfg(test)]
 mod trusted_ddl;
+#[cfg(test)]
 pub use trusted_ddl::{DdlFingerprintError, fingerprint_trusted_ddl};
 
 #[cfg(target_os = "linux")]
@@ -39,174 +39,17 @@ pub use crate::platform::schema_identity::{
     ProductMetadataRow, SCHEMA_FINGERPRINT_ALGORITHM_VERSION, SchemaIdentity, SchemaRow,
 };
 
-pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-pub const DEFAULT_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
+pub use fixture::*;
+
 /// Maximum fingerprinted schema objects; an excess is rejected in full.
 pub const MAX_SCHEMA_OBJECTS: usize = 1024;
 /// Maximum aggregate UTF-8 bytes in the four fingerprinted fields.
 pub const MAX_SCHEMA_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum retained foreign-key violation evidence, independent of row count.
 pub const MAX_FOREIGN_KEY_EVIDENCE: usize = 32;
-
-/// The intentionally small set of product-selectable pool settings.
-///
-/// Durability and correctness PRAGMAs are not configurable: every connection
-/// uses WAL, foreign keys, a five-second busy timeout and FULL synchronous.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PoolOptions {
-    max_connections: u32,
-    min_connections: u32,
-    acquire_timeout: Duration,
-    connection_limits: Option<ConnectionLimits>,
-}
-
-impl PoolOptions {
-    pub const fn new(max_connections: u32) -> Self {
-        Self {
-            max_connections,
-            min_connections: 0,
-            acquire_timeout: DEFAULT_ACQUIRE_TIMEOUT,
-            connection_limits: None,
-        }
-    }
-
-    pub const fn with_min_connections(mut self, min_connections: u32) -> Self {
-        self.min_connections = min_connections;
-        self
-    }
-
-    pub const fn with_acquire_timeout(mut self, acquire_timeout: Duration) -> Self {
-        self.acquire_timeout = acquire_timeout;
-        self
-    }
-
-    /// Apply native limits before product statements on every new connection,
-    /// including connections replacing closed or failed pool members.
-    pub const fn with_connection_limits(mut self, limits: ConnectionLimits) -> Self {
-        self.connection_limits = Some(limits);
-        self
-    }
-
-    pub const fn max_connections(&self) -> u32 {
-        self.max_connections
-    }
-
-    pub const fn min_connections(&self) -> u32 {
-        self.min_connections
-    }
-
-    pub const fn acquire_timeout(&self) -> Duration {
-        self.acquire_timeout
-    }
-
-    pub fn validate(&self) -> Result<(), PoolOptionsError> {
-        if self.max_connections == 0 {
-            return Err(PoolOptionsError::ZeroMaxConnections);
-        }
-        if self.min_connections > self.max_connections {
-            return Err(PoolOptionsError::MinConnectionsExceedMax {
-                min_connections: self.min_connections,
-                max_connections: self.max_connections,
-            });
-        }
-        if self.acquire_timeout.is_zero() {
-            return Err(PoolOptionsError::ZeroAcquireTimeout);
-        }
-        if let Some(limits) = self.connection_limits {
-            limits
-                .validate()
-                .map_err(|_| PoolOptionsError::InvalidConnectionLimits)?;
-        }
-        Ok(())
-    }
-}
-
-impl Default for PoolOptions {
-    fn default() -> Self {
-        Self::new(10)
-    }
-}
-
-/// Open an existing SQLite file. This operation never asks SQLite to create a
-/// missing file and reports an initially missing path as a typed error.
-pub async fn open_existing(
-    database_path: impl AsRef<Path>,
-    options: PoolOptions,
-) -> Result<SqlitePool, Error> {
-    options.validate()?;
-    let database_path = database_path.as_ref();
-    match database_path.try_exists() {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(Error::DatabaseDoesNotExist {
-                path: database_path.to_path_buf(),
-            });
-        }
-        Err(source) => {
-            return Err(Error::InspectDatabase {
-                path: database_path.to_path_buf(),
-                source,
-            });
-        }
-    }
-    connect(database_path, false, options).await
-}
-
-/// Open a SQLite file, explicitly allowing SQLite to create it when missing.
-/// This is not a schema initializer and may also open an already-existing file.
-pub async fn create_if_missing(
-    database_path: impl AsRef<Path>,
-    options: PoolOptions,
-) -> Result<SqlitePool, Error> {
-    options.validate()?;
-    connect(database_path.as_ref(), true, options).await
-}
-
-async fn connect(
-    database_path: &Path,
-    create_if_missing: bool,
-    options: PoolOptions,
-) -> Result<SqlitePool, Error> {
-    let connect_options = SqliteConnectOptions::new()
-        .filename(database_path)
-        .create_if_missing(create_if_missing)
-        .journal_mode(SqliteJournalMode::Wal)
-        .foreign_keys(true)
-        .busy_timeout(BUSY_TIMEOUT)
-        .synchronous(SqliteSynchronous::Full);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(options.max_connections)
-        .min_connections(options.min_connections)
-        .acquire_timeout(options.acquire_timeout)
-        .after_connect(move |connection, _| {
-            Box::pin(async move {
-                if let Some(limits) = options.connection_limits {
-                    apply_connection_limits(connection, limits)
-                        .await
-                        .map_err(|error| sqlx::Error::Io(io::Error::other(error)))?;
-                }
-                Ok(())
-            })
-        })
-        .connect_with(connect_options)
-        .await
-        .map_err(pool_connect_error)?;
-    Ok(pool)
-}
-
-fn pool_connect_error(error: sqlx::Error) -> Error {
-    if let sqlx::Error::Io(source) = error {
-        let kind = source.kind();
-        if let Some(inner) = source.into_inner() {
-            return match inner.downcast::<ConnectionLimitError>() {
-                Ok(error) => Error::ConnectionLimits(*error),
-                Err(inner) => Error::Sqlx(sqlx::Error::Io(io::Error::new(kind, inner))),
-            };
-        }
-        return Error::Sqlx(sqlx::Error::Io(io::Error::from(kind)));
-    }
-    Error::Sqlx(error)
-}
 
 /// Require the complete integrity-check result to be the single value `ok`.
 pub async fn integrity_check(pool: &SqlitePool) -> Result<(), Error> {
@@ -364,12 +207,14 @@ pub async fn require_current_schema(
     Ok(actual)
 }
 
+#[cfg(test)]
 /// Pool convenience wrapper around [`read_schema_identity`].
 pub async fn read_pool_schema_identity(pool: &SqlitePool) -> Result<SchemaIdentity, Error> {
     let mut connection = pool.acquire().await?;
     read_schema_identity(&mut connection).await
 }
 
+#[cfg(test)]
 /// Pool convenience wrapper around [`require_current_schema`].
 pub async fn require_pool_current_schema(
     pool: &SqlitePool,
@@ -452,29 +297,15 @@ async fn read_metadata_rows(
     Ok(metadata)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
-pub enum PoolOptionsError {
-    #[error("max_connections must be greater than zero")]
-    ZeroMaxConnections,
-    #[error(
-        "min_connections ({min_connections}) must not exceed max_connections ({max_connections})"
-    )]
-    MinConnectionsExceedMax {
-        min_connections: u32,
-        max_connections: u32,
-    },
-    #[error("acquire_timeout must be greater than zero")]
-    ZeroAcquireTimeout,
-    #[error("connection limits are outside the supported bounds")]
-    InvalidConnectionLimits,
-}
-
 #[derive(Debug, Error)]
 pub enum Error {
+    #[cfg(test)]
     #[error(transparent)]
     InvalidPoolOptions(#[from] PoolOptionsError),
+    #[cfg(test)]
     #[error("SQLite database does not exist: {path}", path = .path.display())]
     DatabaseDoesNotExist { path: PathBuf },
+    #[cfg(test)]
     #[error("cannot inspect SQLite database {path}: {source}", path = .path.display())]
     InspectDatabase { path: PathBuf, source: io::Error },
     #[error("SQLite operation failed: {0}")]

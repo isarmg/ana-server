@@ -1,6 +1,10 @@
 //! Private test fixtures built from current published DDL and credential primitives.
 #![allow(dead_code)]
-use sqlx::SqlitePool;
+use ana_server::platform::platform_db;
+use sqlx::{
+    SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+};
 use std::{
     fs::{self, OpenOptions},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -22,17 +26,18 @@ pub async fn initialize_empty(pool: &SqlitePool) -> anyhow::Result<()> {
     .execute(&mut *tx)
     .await?;
 
-    let now = u64::try_from(
+    let now = i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_micros(),
     )?;
-    ana_server::platform::platform_db::initialize_current_platform_metadata(
-        &mut tx,
-        "server-control-plane",
-        now,
-    )
-    .await?;
+    sqlx::query(platform_db::PLATFORM_METADATA_INSERT_SQL)
+        .bind(i64::from(platform_db::PLATFORM_GENERATION))
+        .bind(i64::from(platform_db::PLATFORM_SCHEMA_REVISION))
+        .bind(platform_db::PROFILE)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
     let fingerprint = ana_server::platform::sqlite::schema_fingerprint(&mut *tx).await?;
     sqlx::query(ana_server::platform::schema_identity::PRODUCT_METADATA_INSERT_SQL)
         .bind(PRODUCT)
@@ -61,11 +66,17 @@ pub async fn open_or_initialize(path: &Path) -> anyhow::Result<SqlitePool> {
     if !created {
         anyhow::bail!("test fixture database already exists");
     }
-    let pool = ana_server::platform::sqlite::open_existing(
-        path,
-        ana_server::platform::sqlite::PoolOptions::new(16),
-    )
-    .await?;
+    let connection = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(false)
+        .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true)
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .synchronous(SqliteSynchronous::Full);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(16)
+        .connect_with(connection)
+        .await?;
     if let Err(error) = initialize_empty(&pool).await {
         pool.close().await;
         return Err(error);

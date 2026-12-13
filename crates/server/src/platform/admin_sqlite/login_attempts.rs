@@ -195,7 +195,6 @@ mod tests {
     #[tokio::test]
     async fn fresh_stores_and_pools_share_one_physical_database()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::platform::admin_core::AdministratorStore;
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("administrator.sqlite3");
         let options = SqliteConnectOptions::new()
@@ -239,7 +238,6 @@ mod tests {
     #[tokio::test]
     async fn unlinked_database_scope_stays_pinned_and_new_database_is_independent()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::platform::admin_core::AdministratorStore;
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("administrator.sqlite3");
         let options = || {
@@ -352,8 +350,8 @@ mod tests {
     #[ignore = "isolated child process used by the real writer-lock regression"]
     fn sqlite_writer_probe_child() -> Result<(), Box<dyn std::error::Error>> {
         use sqlx::Connection as _;
-        let path = std::env::var("XCSS_TEST_WRITER_DATABASE")?;
-        let expected_busy = std::env::var("XCSS_TEST_WRITER_BUSY")? == "true";
+        let path = std::env::var("ANA_TEST_WRITER_DATABASE")?;
+        let expected_busy = std::env::var("ANA_TEST_WRITER_BUSY")? == "true";
         crate::platform::sqlite::block_on_sqlite_connection(async {
             let mut connection = sqlx::SqliteConnection::connect_with(
                 &SqliteConnectOptions::new()
@@ -390,8 +388,8 @@ mod tests {
     fn assert_child_writer(path: &std::path::Path, blocked: bool) {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .env_clear()
-            .env("XCSS_TEST_WRITER_DATABASE", path)
-            .env("XCSS_TEST_WRITER_BUSY", blocked.to_string())
+            .env("ANA_TEST_WRITER_DATABASE", path)
+            .env("ANA_TEST_WRITER_BUSY", blocked.to_string())
             .args([
                 "--exact",
                 "platform::admin_sqlite::login_attempts::tests::sqlite_writer_probe_child",
@@ -412,7 +410,6 @@ mod tests {
     #[tokio::test]
     async fn repeated_scope_lookup_preserves_live_sqlite_writer_lock()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::platform::admin_core::AdministratorStore;
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("writer.sqlite3");
         let pool = sqlx::sqlite::SqlitePoolOptions::new()

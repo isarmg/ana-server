@@ -11,11 +11,10 @@ name = "ana-server"
 path = "src/main.rs"
 
 [dependencies]
+ana-server-installer = { path = "../../tools/install" }
 argon2 = { version = "0.5", features = ["std"] }
-async-trait = "0.1"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-futures-executor = "0.3"
 getrandom = "0.4"
 hmac = "0.13.0"
 http = "1"
@@ -25,7 +24,6 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 libsqlite3-sys = { version = "=0.39.1", features = ["bundled"] }
 mime = "0.3"
-schemars = "=1.2.3"
 serde_path_to_error = "0.1.20"
 socket2 = "0.6"
 subtle = "2.6"
@@ -52,13 +50,14 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+futures-executor = "0.3"
+hex.workspace = true
 http-body = "1"
 tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 anyhow.workspace = true
 argon2 = { version = "0.5", features = ["std"] }
-async-trait = "0.1"
 base64.workspace = true
 bytes = "1"
 getrandom = "0.4"
@@ -66,13 +65,11 @@ hex.workspace = true
 hmac = "0.13.0"
 http = "1"
 rustix = { workspace = true, features = ["process"] }
-schemars = "=1.2.3"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle = "2.6"
 thiserror.workspace = true
-tokio = { version = "1.53.2", features = ["rt", "sync", "time"] }
 
 [lints.rust]
 unsafe_code = "deny"

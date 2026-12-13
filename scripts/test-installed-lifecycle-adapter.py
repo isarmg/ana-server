@@ -20,6 +20,8 @@ class AdapterContract(unittest.TestCase):
         account = {'id': 'id-1', 'username': 'lifecycle.user@example.test'}
         overview = {'users': [account]}
         password = None
+        operation = None
+        final_asset = b'abc'
         event = {'sequence': 1, 'action': 'account.create', 'entity_id': 'id-1', 'occurred_at': '2026-10-14T00:00:00Z'}
         logs = {'date': '2026-10-14', 'logs': [event]}
         session = {'csrf_token': 'csrf', 'authenticated': True, 'user_id': 'admin-id'}
@@ -27,7 +29,7 @@ class AdapterContract(unittest.TestCase):
 
         def request(path, method, body, headers):
             calls.append((path, method))
-            nonlocal password
+            nonlocal password, operation
             if path == '/api/v1/admin/users':
                 self.assertEqual(method, 'POST')
                 fields = json.loads(body)
@@ -43,6 +45,23 @@ class AdapterContract(unittest.TestCase):
             elif path == '/v1/devices':
                 self.assertEqual(headers['Authorization'], 'Bearer device-token')
                 result = []
+            elif path == '/v1/uploads':
+                self.assertEqual(method, 'POST')
+                self.assertEqual(headers['Authorization'], 'Bearer device-token')
+                operation = headers['X-Upload-Operation']
+                self.assertEqual(json.loads(body)['content_blake3'], adapter.MEDIA_BLAKE3)
+                result = {'upload_id': operation}
+            elif path == f'/v1/uploads/{operation}/parts/0':
+                self.assertEqual((method, body), ('PUT', b'abc'))
+                self.assertEqual(headers['Content-Type'], 'application/octet-stream')
+                return 204, b''
+            elif path == f'/v1/uploads/{operation}/complete':
+                self.assertEqual(method, 'POST')
+                self.assertEqual(headers['Authorization'], 'Bearer device-token')
+                result = {'resource_id': 'resource-1'}
+            elif path == '/v1/resources/resource-1/content':
+                self.assertEqual(headers['Authorization'], 'Bearer device-token')
+                return 200, final_asset
             elif path == '/api/v1/auth/session':
                 result = session
             elif path == '/api/v1/admin/overview':
@@ -57,6 +76,11 @@ class AdapterContract(unittest.TestCase):
         adapter.persisted(request, session, state, require)
         self.assertEqual(sensitive, [password, 'device-token'])
         self.assertIn(('/api/v1/admin/logs?date=2026-10-14', 'GET'), calls)
+        self.assertEqual(calls.count((f'/v1/uploads/{operation}/complete', 'POST')), 2)
+        final_asset = b'bad'
+        with self.assertRaisesRegex(RuntimeError, 'backup bytes differ'):
+            adapter.persisted(request, session, state, require)
+        final_asset = b'abc'
         session['authenticated'] = False
         with self.assertRaisesRegex(RuntimeError, 'session did not survive'):
             adapter.persisted(request, session, state, require)

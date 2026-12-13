@@ -123,7 +123,7 @@ async fn table_counts(pool: &SqlitePool, tables: &[&str]) -> Vec<i64> {
     counts
 }
 
-async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
+pub(crate) async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
     if !database.exists() {
         database::initialize(database).expect("explicit test initialization");
     }
@@ -150,7 +150,6 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
     let service = crate::platform::admin_core::AdministratorService::new(
         crate::platform::admin_sqlite::SqliteAdministratorStore::new(pool.clone()),
     );
-    use crate::platform::admin_core::AdministratorStore as _;
     if service.store().administrator_count().await.unwrap() == 0 {
         crate::test_support::seed_administrator(
             &service,
@@ -169,14 +168,11 @@ async fn test_state(database: &Path, data: &Path) -> (AppState, SqlitePool) {
 }
 
 async fn test_router(state: AppState) -> Router {
-    let runtime = crate::platform::server_runtime::ServerRuntime::builder("ana-server")
-        .build()
-        .expect("build test runtime");
-    router(state, runtime.handle())
-        .expect("build current product router")
-        .layer(axum::middleware::from_fn(
-            crate::platform::server_http::request_context_middleware,
-        ))
+    let runtime = crate::platform::server_runtime::ServerRuntime::new();
+    runtime.refresh(&state).await;
+    router(state, runtime).layer(axum::middleware::from_fn(
+        crate::platform::server_http::request_context_middleware,
+    ))
 }
 
 fn json_request(

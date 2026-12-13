@@ -8,7 +8,6 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -19,6 +18,10 @@ import tomllib
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import package
+import frontend_receipt
+import release_sbom
+import sbom
+import sqlite_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = 'x86_64-unknown-linux-gnu'
@@ -35,9 +38,11 @@ def source_version(source):
 def environment():
     value = {key: item for key, item in os.environ.items()
              if not any(part in key.upper() for part in ('TOKEN', 'PASSWORD', 'SECRET', 'SIGNING', 'PRIVATE_KEY'))}
-    value.update(GIT_NO_REPLACE_OBJECTS='1', PYTHONDONTWRITEBYTECODE='1')
+    value.update(GIT_NO_REPLACE_OBJECTS='1', PYTHONDONTWRITEBYTECODE='1', TZ='UTC')
     for key in ('ANA_SERVER_BUILD_METADATA_DIR', 'ANA_SERVER_BUILD_RECEIPT_DIR', 'ANA_SERVER_BUILD_SOURCE_REVISION',
-                'ANA_SERVER_IDENTITY_FILE', 'ANA_SERVER_SCHEMA_FILE', 'ANA_SERVER_FRONTEND_METADATA_FILE', 'ANA_SERVER_MEDIA_ARCHIVE'):
+                'ANA_SERVER_IDENTITY_FILE', 'ANA_SERVER_SCHEMA_FILE', 'ANA_SERVER_FRONTEND_METADATA_FILE', 'ANA_SERVER_MEDIA_ARCHIVE',
+                'SQLITE3_LIB_DIR', 'SQLITE3_INCLUDE_DIR', 'LIBSQLITE3_SYS_USE_PKG_CONFIG', 'SQLCIPHER_LIB_DIR',
+                'SQLCIPHER_INCLUDE_DIR'):
         value.pop(key, None)
     return value
 
@@ -93,6 +98,8 @@ def validate_build(binary, materials, product, version, revision):
             or not isinstance(receipt.get('identity'), dict) or not isinstance(identity, dict)
             or any(receipt['identity'].get(key) != value or identity.get(key) != value for key, value in expected.items())):
         raise ValueError('candidate build and package identities differ from the source product/version/revision/target')
+    if receipt.get('installation_sha256') != hashlib.sha256(materials['contracts/install.json']).hexdigest():
+        raise ValueError('candidate installation contract differs from the compiled release')
     inventory = materials[f'{product}-web-assets.json']
     build_identity = materials[f'{product}-build-identity.json']
     if (receipt.get('inventory_sha256') != hashlib.sha256(inventory).hexdigest()
@@ -160,8 +167,54 @@ def stage_notices(source, destination):
         ('LICENSE', 'LICENSE'),
         ('crates/server/src/platform/LICENSE', 'XCSS-LICENSE-APACHE'),
         ('tools/install/src/support/LICENSE', 'XCSC-LICENSE-APACHE'),
+        ('tools/install/LICENSE-APACHE', 'XSSI-LICENSE-APACHE'),
+        ('tools/install/ORIGIN.md', 'ANA-LIFECYCLE-ORIGIN.md'),
     ):
-        shutil.copyfile(source / relative, destination / name)
+        write(destination / name, package.bytes_regular(source / relative))
+
+
+def archive_source(source, revision, work):
+    """Generate dependency evidence from the exact, unlinked source tree."""
+    snapshot = work / 'source'
+    snapshot.mkdir(mode=0o700)
+    archive = work / 'source.tar'
+    with archive.open('xb') as output:
+        subprocess.run(['git', '-C', str(source), 'archive', '--format=tar', revision],
+                       stdout=output, env=environment(), stdin=subprocess.DEVNULL, check=True)
+    with tarfile.open(archive) as tar:
+        total = 0
+        for count, member in enumerate(tar, start=1):
+            path = Path(member.name)
+            total += member.size
+            if count > 200_000 or total > package.MAX_TOTAL_BYTES:
+                raise ValueError('source snapshot exceeds the release bounds')
+            if path.is_absolute() or '..' in path.parts or not (member.isdir() or member.isfile()):
+                raise ValueError('unsupported path or link in release sources')
+        tar.extractall(snapshot, filter='data')
+    return snapshot
+
+
+def release_inventory(source, work, stage, inputs, identity):
+    revision = identity['source_revision']
+    snapshot = archive_source(source, revision, work)
+    env = environment()
+    locked = package.bytes_regular(snapshot / 'Cargo.lock', 8 * 1024 * 1024)
+    sbom.tools(env)
+    sbom.run(['cargo', 'audit', '--deny', 'yanked', '--file', str(snapshot / 'Cargo.lock')],
+             snapshot, env)
+    sbom.vendor(snapshot, env)
+    home = work / 'cargo-home'
+    home.mkdir(mode=0o700)
+    frozen = {**env, 'CARGO_HOME': str(home), 'CARGO_NET_OFFLINE': 'true'}
+    dependencies = sbom.inventory(snapshot, snapshot / 'crates/server/Cargo.toml',
+                                  PRODUCT, frozen, stage, 'server', revision)
+    if package.bytes_regular(snapshot / 'Cargo.lock', 8 * 1024 * 1024) != locked:
+        raise ValueError('release dependency inventory changed the audited lock')
+    write(stage / 'share/server-Cargo.lock', locked)
+    receipt = sqlite_receipt.generate(snapshot, stage, dependencies)
+    frontend_receipt.generate(source, stage, inputs / 'frontend.json', 'bin/ana-server')
+    release_sbom.finalize(stage, [dependencies], receipt, PRODUCT, identity['version'],
+                          revision, TARGET, build_input_root=source)
 
 
 def build_candidate(source, binary, metadata, output, *, installer=ROOT):
@@ -195,14 +248,13 @@ def build_candidate(source, binary, metadata, output, *, installer=ROOT):
                 write(stage / 'share' / relative, value)
         for suffix in ('state-contract', 'web-assets'):
             write(stage / 'share' / f'{suffix}.json', materials[f'{product}-{suffix}.json'])
-        write(stage / 'config/config.json.example', package.bytes_regular(source / 'config/ana-server.json.example'))
+        write(stage / 'share/config/config.json.example', package.bytes_regular(source / 'config/ana-server.json.example'))
         write(stage / 'share/README.md', package.bytes_regular(source / 'docs/server-release-readme.md'))
-        env = environment()
-        env.update({'ANA_SERVER_IDENTITY_FILE': str(inputs / f'{product}-identity.json'),
-                    'ANA_SERVER_SCHEMA_FILE': str(inputs / f'{product}-schema.json'),
-                    'ANA_SERVER_FRONTEND_METADATA_FILE': str(inputs / 'frontend.json')})
-        subprocess.run(['bash', str(installer / 'scripts/build-package.sh'), product, str(source), str(stage)],
-                       cwd=installer, env=env, stdin=subprocess.DEVNULL, check=True)
+        unit = package.bytes_regular(installer / 'templates/server.service.in').decode('utf-8')
+        unit = unit.replace('@PRODUCT@', product).replace('@SERVER@', 'bin/' + product)
+        write(stage / package.SERVICES[0]['path'], unit.encode('utf-8'))
+        release_inventory(source, work, stage, inputs, identity)
+        package.finalize(stage, inputs / f'{product}-identity.json', inputs / f'{product}-schema.json')
         verified = package.verify(stage)
         server_entry = next(entry for entry in verified['files'] if entry['path'] == verified['server'])
         if verified['identity'] != identity or server_entry['sha256'] != digest:

@@ -24,6 +24,12 @@ export async function checkLogs(page, state, adminUrl) {
   await expect(page.getByRole("heading", { name: "日志", exact: true })).toHaveCount(0);
   await expect(page.getByText("按服务器日期显示所选日期的全部日志。", { exact: true })).toHaveCount(0);
   await assertLogControlsLayout(page);
+  const records = page.getByRole("region", { name: "日志明细", exact: true });
+  await records.focus();
+  await expect(records).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => records.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   const logRows = page.getByRole("table").locator("tbody tr");
   await expect(logRows).toHaveCount(50);
   await expect(page.getByText("fixture.audit.224", { exact: true })).toBeVisible();
@@ -83,6 +89,7 @@ export async function checkLogs(page, state, adminUrl) {
   const scopedLogs = page.getByRole("table", { name: "备份日志记录", exact: true });
   await expect(scopedLogs).toBeVisible();
   await expect(scopedLogs.locator("tbody tr")).toHaveCount(0);
+  await expect(records).toContainText("所选日期范围内没有日志。");
   await page.getByRole("button", {name:"日志", exact:true}).click();
   assert.equal(new URL(page.url()).hash, `#logs/${account.id}/${secondInstance.id}`);
   const beforeInvalidScope = logQueries.length;

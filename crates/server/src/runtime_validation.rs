@@ -45,7 +45,6 @@ pub(crate) async fn validate_database(
         crate::platform::sqlite::foreign_key_check(snapshot.pool()).await?;
         let administrator =
             crate::platform::admin_sqlite::SqliteAdministratorStore::new(snapshot.pool().clone());
-        use crate::platform::admin_core::AdministratorStore as _;
         anyhow::ensure!(
             administrator.administrator_count().await? > 0,
             "administrator initialization is required"

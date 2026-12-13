@@ -17,9 +17,8 @@ use axum::{
 use sqlx::SqlitePool;
 
 use crate::{
-    account_login, admin, api_access, auth::require_auth, config::Config,
-    database_definition::APPLICATION, error::AppError, library, login_admission::LoginAdmission,
-    metrics, storage::LocalStorage,
+    account_login, admin, api_access, auth::require_auth, config::Config, error::AppError, library,
+    login_admission::LoginAdmission, metrics, storage::LocalStorage,
 };
 
 use self::admission::UploadAdmission;
@@ -32,18 +31,11 @@ pub struct AppState {
     pub login_admission: LoginAdmission,
     pub upload_admission: UploadAdmission,
     pub completion_admission: UploadAdmission,
-    pub administrator: Arc<
-        crate::platform::admin_core::AdministratorService<
-            crate::platform::admin_sqlite::SqliteAdministratorStore,
-        >,
-    >,
+    pub administrator: Arc<crate::platform::admin_core::AdministratorService>,
     pub administrator_origin: crate::platform::admin_axum::AdministratorOriginPolicy,
 }
 
-pub fn router(
-    state: AppState,
-    runtime: crate::platform::server_runtime::RuntimeHandle,
-) -> Result<Router, AppError> {
+pub fn router(state: AppState, runtime: crate::platform::server_runtime::ServerRuntime) -> Router {
     const JSON_BODY_LIMIT: usize = 256 * 1024;
     let protected = Router::new()
         .route("/auth/logout", post(account_login::logout))
@@ -72,24 +64,22 @@ pub fn router(
         .nest(API_BASE_PATH, mobile_api)
         .merge(admin::router(&state));
 
-    let platform = crate::platform::server_runtime::platform_router(
-        runtime,
-        APPLICATION,
+    let administrators = crate::platform::admin_axum::administrator_router(
         state.administrator_origin,
         Arc::clone(&state.administrator),
-    )
-    .map_err(|error| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    );
     let product = sensitive
         .layer(DefaultBodyLimit::max(JSON_BODY_LIMIT))
         .with_state(state);
-    Ok(Router::new()
-        .merge(platform)
+    runtime
+        .health_routes()
+        .merge(administrators)
         .merge(product)
         .fallback(|| async { AppError::not_found("Not Found") })
         .method_not_allowed_fallback(|| async {
             AppError::new(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
         })
-        .layer(axum::middleware::from_fn(log_request)))
+        .layer(axum::middleware::from_fn(log_request))
 }
 
 async fn log_request(

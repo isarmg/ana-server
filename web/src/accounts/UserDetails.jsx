@@ -14,7 +14,7 @@ export function UserDetails({ userId }) {
 
   return (
     <>
-      <h1 className="xcss-visually-hidden">{t("备份详细信息", "Backup details")}</h1>
+      <h1>{t("备份详细信息", "Backup details")}</h1>
       <Failure
         error={error}
         message={t("备份数据暂不可用，请重试。", "Backup data is temporarily unavailable. Please retry.")}
@@ -34,35 +34,33 @@ function DetailsContent({ user, path, setData, hidden }) {
   const devices = useDeviceAction(mutations.action("device"));
 
   return (
-    <div className="xcss-content-stack" hidden={hidden}>
-      <ResetBackupPassword user={user} mutation={credentials} blocked={busy} />
-      <section className="xcss-content-panel" aria-label={t("备份账号信息", "Backup account information")}>
+    <div className="profile" hidden={hidden}>
+      <section className="panel identity" aria-label={t("备份账号信息", "Backup account information")}>
+        <span>{t("账号名称", "Account name")}</span>
         <h2>{user.display_name}</h2>
-        <dl className="media-detail-list">
-          <dt>{t("账号名称", "Account name")}</dt><dd>{user.display_name}</dd>
-        </dl>
       </section>
-      <section className="xcss-content-panel xcss-content-stack" aria-label={t("备份状态", "Backup status")}>
+      <section className="panel devices" aria-label={t("备份状态", "Backup status")}>
         <h2>{t("备份状态", "Backup status")}</h2>
+        {!user.instances.length && <p>{t("尚未连接设备。", "No devices connected yet.")}</p>}
         {user.instances.map(device => (
-          <section className="xcss-content-stack" key={device.id} aria-label={device.name}>
-            <dl className="media-detail-list">
+          <section className="stack" key={device.id} aria-label={device.name}>
+            <dl>
               <dt>{t("客户端", "Client")}</dt><dd>{device.name}</dd>
               <dt>{t("设备 ID", "Device ID")}</dt><dd><code>{device.id}</code></dd>
               <dt>{t("平台", "Platform")}</dt><dd>{device.platform}</dd>
               <dt>{t("设备状态", "Device status")}</dt><dd>{deviceStatus(device.status, t)}</dd>
-              <dt>{t("在线状态", "Online status")}</dt><dd>{device.online ? t("在线", "Online") : t("离线", "Offline")}</dd>
+              <dt>{t("在线状态", "Online status")}</dt><dd className={device.online ? "online" : undefined}>{device.online ? t("在线", "Online") : t("离线", "Offline")}</dd>
               <dt>{t("最后在线", "Last seen")}</dt><dd>{timestamp(device.last_seen_at, locale, t)}</dd>
             </dl>
-            <div className="xcss-actions">
+            <div className="actions">
               <a
-                className="xcss-button"
+                className="device-log"
                 href={`#${routes.logs(user.id, device.id)}`}
                 aria-label={`${t("设备日志", "Device logs")}: ${device.name}`}
               >
                 {t("设备日志", "Device logs")}
               </a>
-              <button className="xcss-button" type="button" disabled={busy} onClick={() => devices.selectDevice(device)}>
+              <button type="button" className="destructive" disabled={busy} onClick={() => devices.selectDevice(device)}>
                 {device.status === "revoked" ? t("删除设备", "Delete device") : t("撤销设备", "Revoke device")}
               </button>
             </div>
@@ -70,6 +68,7 @@ function DetailsContent({ user, path, setData, hidden }) {
         ))}
       </section>
       <ProfileForm user={user} path={path} setData={setData} mutation={profile} busy={busy} />
+      <ResetBackupPassword user={user} mutation={credentials} blocked={busy} />
       {devices.operation && !hidden && (
         <DeviceConfirmation
           name={devices.operation.name}
@@ -102,11 +101,11 @@ function DeviceConfirmation({ name, deleting, error, busy, onClose, onConfirm })
       <p>{t("设备：", "Device: ")}{name}</p>
       <p>{description}</p>
       <Failure error={error} message={failure} />
-      <div className="xcss-actions">
-        <button className="xcss-button" type="button" data-xcss-initial-focus disabled={busy} onClick={onClose}>
+      <div className="actions">
+        <button type="button" data-initial-focus disabled={busy} onClick={onClose}>
           {t("取消", "Cancel")}
         </button>
-        <button className="xcss-button xcss-danger" type="button" disabled={busy} onClick={onConfirm}>
+        <button className="destructive" type="button" disabled={busy} onClick={onConfirm}>
           {busy ? t("正在处理…", "Working…") : t("确认", "Confirm")}
         </button>
       </div>

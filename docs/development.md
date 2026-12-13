@@ -8,10 +8,9 @@ npm run build --prefix web
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo test --manifest-path tools/install/Cargo.toml --locked
 ~~~
 
-`crates/server` 管理配置、认证、存储和持久状态，`crates/protocol` 定义与移动端同步的线上类型。`web` 提供管理界面，`tools/install` 提供离线安装与维护。`schema` 和产品定义生成带源码标识的数据库、配置和安装材料。版本、依赖和持久身份分别由 Cargo、锁文件、schema 定义管理。
+`crates/server` 管理配置、认证、存储和持久状态，`crates/protocol` 定义与移动端同步的线上类型。`web` 提供管理界面，`tools/install` 提供编入服务端的离线初始化、校验与维护，以及发行打包。`schema` 和产品定义生成带源码标识的数据库、配置和安装材料。版本、依赖和持久身份分别由 Cargo、锁文件、schema 定义管理。离线契约与建库 SQL 和服务一起编进二进制，普通开发构建也可运行这些命令。正式构建脚本额外导出相同的材料供打包校验。
 
 业务入口和测试分别位于 `crates/server/src` 与 `crates/server/src/database_tests`。本地平台和安装器支撑的来源与许可随代码维护。 [服务端导入记录](../crates/server/src/platform/ORIGIN.md) · [安装器导入记录](../tools/install/ORIGIN.md)
 

@@ -1,14 +1,17 @@
-#[path = "src/config_definition.rs"]
-mod config_definition;
+#[path = "src/admin_policy.rs"]
+#[allow(dead_code)]
+mod admin_policy;
 #[path = "src/database_definition.rs"]
 mod database_definition;
 #[path = "src/installation_definition.rs"]
 mod installation_definition;
+#[path = "src/installation_plan.rs"]
+mod installation_plan;
 #[path = "build_platform.rs"]
 mod platform;
 use std::{env, path::PathBuf};
 
-const SERVER_TARGET: &str = "x86_64-unknown-linux-gnu";
+use installation_plan::SERVER_TARGET;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=ANA_SERVER_BUILD_METADATA_DIR");
@@ -24,12 +27,6 @@ fn main() {
     }
     println!("cargo:rustc-env=ANA_SERVER_SOURCE_REVISION={revision}");
     println!("cargo:rustc-env=ANA_SERVER_BUILD_TARGET={target}");
-    let imported_revision = include_str!("src/platform/IMPORT_REVISION").trim();
-    assert!(
-        git_revision(imported_revision),
-        "the local XCSS import requires a full lowercase Git revision for provenance",
-    );
-    println!("cargo:rerun-if-changed=src/platform/IMPORT_REVISION");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
     let web_root = env::var_os("ANA_SERVER_WEB_DIST")
         .map(PathBuf::from)
@@ -51,94 +48,61 @@ fn git_revision(revision: &str) -> bool {
 }
 
 fn emit_installation_metadata(revision: &str) {
-    use platform::contracts::{
-        ReleaseIdentity, STATE_CONTRACT_VERSION, SchemaIdentity, StateContract, StateResource,
-        StateResourceKind, StateSchemaIdentity,
+    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build output"));
+    let release = std::env::var_os("ANA_SERVER_BUILD_METADATA_DIR").map(PathBuf::from);
+    let destination = release
+        .as_ref()
+        .map_or_else(|| output.join("native-material"), PathBuf::clone);
+    if release.is_some() {
+        assert!(
+            destination.is_absolute() && destination.is_dir(),
+            "explicit metadata destination must exist and be absolute"
+        );
+        assert_ne!(
+            revision, "unbound",
+            "release metadata requires a source-bound build"
+        );
+    } else {
+        std::fs::create_dir_all(&destination).expect("create native material directory");
+    }
+    let revision = if revision == "unbound" {
+        "0000000000000000000000000000000000000000"
+    } else {
+        revision
     };
-    use sha2::{Digest, Sha256};
-    let Some(destination) = std::env::var_os("ANA_SERVER_BUILD_METADATA_DIR") else {
-        return;
-    };
-    let destination = std::path::PathBuf::from(destination);
-    assert!(
-        destination.is_absolute() && destination.is_dir(),
-        "explicit metadata destination must exist and be absolute"
-    );
-    assert_ne!(
-        revision, "unbound",
-        "release metadata requires a source-bound build"
-    );
-    let version = std::env::var("CARGO_PKG_VERSION").unwrap();
-    let hash = database_definition::SCHEMA_SHA256;
-    let schema = SchemaIdentity::new(
-        database_definition::APPLICATION,
-        database_definition::SCHEMA_APPLICATION_VERSION,
-        u64::try_from(database_definition::SCHEMA_REVISION)
-            .expect("schema revision is non-negative"),
-        hash,
-    )
-    .expect("schema identity");
-    let contract = StateContract {
-        contract_version: STATE_CONTRACT_VERSION,
-        application: database_definition::APPLICATION.into(),
-        application_version: version.clone(),
-        source_revision: revision.into(),
-        schema: Some(StateSchemaIdentity {
-            revision: u64::try_from(database_definition::SCHEMA_REVISION)
-                .expect("schema revision is non-negative"),
-            sha256: hash.into(),
-        }),
-        maintenance_locks: vec![".state-instance.lock".into()],
-        resources: vec![
-            StateResource {
-                name: "state".into(),
-                kind: StateResourceKind::DataTree,
-                required: true,
-            },
-            StateResource {
-                name: "media".into(),
-                kind: StateResourceKind::DataTree,
-                required: true,
-            },
-            StateResource {
-                name: "config".into(),
-                kind: StateResourceKind::Configuration,
-                required: true,
-            },
-        ],
-        external_requirements: vec![],
-        companion_contracts: vec![],
-    };
-    contract.validate().expect("current state contract");
-    let bytes = serde_json::to_vec(&contract).unwrap();
-    let digest = hex::encode(Sha256::digest(&bytes));
-    let identity = ReleaseIdentity {
-        product: database_definition::APPLICATION.into(),
-        version,
-        source_revision: revision.into(),
-        target: SERVER_TARGET.into(),
-        state_contract_sha256: digest,
-    };
-    identity.validate().expect("release identity");
-    std::fs::write(
-        destination.join("ana-server-identity.json"),
-        serde_json::to_vec(&identity).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        destination.join("ana-server-schema.json"),
-        serde_json::to_vec(&schema).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(destination.join("ana-server-state-contract.json"), bytes).unwrap();
-    let generated = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
-        .join("ana-server-web-assets.rs.manifest.json");
-    std::fs::copy(generated, destination.join("ana-server-web-assets.json"))
-        .expect("copy exact embedded Web manifest");
+    let plan = installation_plan::Release::new(revision, env!("CARGO_PKG_VERSION"))
+        .expect("valid Ana release identity");
+    for (name, bytes) in [
+        (
+            "ana-server-identity.json",
+            serde_json::to_vec(&plan.identity).unwrap(),
+        ),
+        (
+            "ana-server-schema.json",
+            serde_json::to_vec(&plan.schema).unwrap(),
+        ),
+        ("ana-server-state-contract.json", plan.state),
+    ] {
+        std::fs::write(destination.join(name), bytes).expect("write Ana release metadata");
+    }
+    if release.is_some() {
+        let generated = output.join("ana-server-web-assets.rs.manifest.json");
+        std::fs::copy(generated, destination.join("ana-server-web-assets.json"))
+            .expect("copy exact embedded Web manifest");
+    }
     installation_definition::emit(
         &destination,
-        &identity,
-        &schema,
+        &plan.identity,
+        &plan.schema,
         include_str!("../../schema/generated/current_schema.sql"),
+    );
+    use sha2::{Digest, Sha256};
+    let lifecycle = std::fs::read(destination.join("contracts/install.json"))
+        .expect("read the exact emitted Ana installation contract");
+    std::fs::write(output.join("ana-native-install.json"), &lifecycle)
+        .expect("embed the exact Ana lifecycle contract");
+    println!(
+        "cargo:rustc-env=ANA_SERVER_INSTALL_CONTRACT_SHA256={}",
+        hex::encode(Sha256::digest(lifecycle)),
     );
 }

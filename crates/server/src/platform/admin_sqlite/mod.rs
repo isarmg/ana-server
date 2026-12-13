@@ -7,9 +7,9 @@ mod login_attempts;
 mod management;
 
 use crate::platform::admin_core::{
-    AdministratorRecord, AdministratorStore, DIGEST_BYTES, Identifier, LoginSuccess,
-    SESSIONS_GLOBAL, SESSIONS_PER_ADMINISTRATOR, SecurityAction, SecurityAuditEvent,
-    SessionAndAdministrator, SessionRecord,
+    AdministratorRecord, DIGEST_BYTES, Identifier, LoginSuccess, SESSIONS_GLOBAL,
+    SESSIONS_PER_ADMINISTRATOR, SecurityAction, SecurityAuditEvent, SessionAndAdministrator,
+    SessionRecord,
 };
 use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use std::sync::{Arc, OnceLock};
@@ -89,7 +89,7 @@ impl SqliteAdministratorStore {
         Ok(deleted.rows_affected())
     }
 
-    /// Validates every stored administrator against the current xcss
+    /// Validates every stored administrator against the current Ana
     /// identity and password-hash contract before a server starts accepting
     /// requests.
     pub async fn validate_all_administrators(&self) -> Result<(), Error> {
@@ -98,11 +98,8 @@ impl SqliteAdministratorStore {
     }
 }
 
-#[async_trait::async_trait]
-impl AdministratorStore for SqliteAdministratorStore {
-    type StoreError = Error;
-
-    async fn authentication_state(
+impl SqliteAdministratorStore {
+    pub(crate) async fn authentication_state(
         &self,
     ) -> Result<
         Arc<crate::platform::admin_core::AuthenticationState>,
@@ -116,22 +113,14 @@ impl AdministratorStore for SqliteAdministratorStore {
         Ok(state)
     }
 
-    async fn manage_administrator(
-        &self,
-        context: &crate::platform::admin_core::AdministratorManagementContext,
-        mutation: crate::platform::admin_core::AdministratorMutation,
-    ) -> Result<(), crate::platform::admin_core::ManagementError<Error>> {
-        management::execute(self, context, mutation).await
-    }
-
-    async fn administrator_count(&self) -> Result<u64, Error> {
+    pub(crate) async fn administrator_count(&self) -> Result<u64, Error> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _common_administrators")
             .fetch_one(&self.pool)
             .await?;
         u64::try_from(count).map_err(|_| Error::IntegerRange)
     }
 
-    async fn administrator_by_username(
+    pub(crate) async fn administrator_by_username(
         &self,
         username: &str,
     ) -> Result<Option<AdministratorRecord>, Error> {
@@ -147,7 +136,7 @@ impl AdministratorStore for SqliteAdministratorStore {
         row.map(|value| administrator_from_row(&value)).transpose()
     }
 
-    async fn session_by_token_hash(
+    pub(crate) async fn session_by_token_hash(
         &self,
         token_hash: [u8; DIGEST_BYTES],
     ) -> Result<Option<SessionAndAdministrator>, Error> {
@@ -173,7 +162,7 @@ impl AdministratorStore for SqliteAdministratorStore {
         .transpose()
     }
 
-    async fn create_administrator(
+    pub async fn create_administrator(
         &self,
         administrator: AdministratorRecord,
         event: SecurityAuditEvent,
@@ -187,7 +176,7 @@ impl AdministratorStore for SqliteAdministratorStore {
         Ok(())
     }
 
-    async fn commit_login_success(&self, login: LoginSuccess) -> Result<(), Error> {
+    pub(crate) async fn commit_login_success(&self, login: LoginSuccess) -> Result<(), Error> {
         login.session.validate()?;
         require_action(&login.session_created_event, SecurityAction::SessionCreated)?;
         require_action(&login.login_succeeded_event, SecurityAction::LoginSucceeded)?;
@@ -228,7 +217,7 @@ impl AdministratorStore for SqliteAdministratorStore {
         Ok(())
     }
 
-    async fn touch_session(
+    pub(crate) async fn touch_session(
         &self,
         session_id: &Identifier,
         expected_csrf_hash: [u8; DIGEST_BYTES],
@@ -254,7 +243,7 @@ impl AdministratorStore for SqliteAdministratorStore {
         Ok(changed.rows_affected() == 1)
     }
 
-    async fn revoke_session(
+    pub(crate) async fn revoke_session(
         &self,
         session_id: &Identifier,
         now_micros: u64,
@@ -444,7 +433,7 @@ pub enum Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::admin_core::{AdministratorStore, AuditOutcome};
+    use crate::platform::admin_core::AuditOutcome;
 
     fn event(
         id: &str,

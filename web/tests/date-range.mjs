@@ -40,7 +40,7 @@ export async function checkDateRangeValidation(editor, requests, start, end) {
   await expect(editor.root.locator('input[aria-invalid="true"]')).toHaveCount(1);
   await expect(editor.root.locator('input[aria-invalid="true"]')).toHaveAttribute("id", /start-day$/);
   await expect(editor.root.getByRole("alert")).toContainText("有效的年月日");
-  const colors = await editor.root.evaluate(root => ({ bad: getComputedStyle(root.querySelector('[aria-invalid="true"]')).color, separators: [...root.querySelectorAll('.xcss-date-range-separator')].map(node => getComputedStyle(node).color) }));
+  const colors = await editor.root.evaluate(root => ({ bad: getComputedStyle(root.querySelector('[aria-invalid="true"]')).color, separators: [...root.querySelectorAll('[aria-hidden=true]')].map(node => getComputedStyle(node).color) }));
   assert.ok(colors.separators.every(color => color !== colors.bad), "slashes and range separator keep their normal color");
   await editor.apply();
   await editor.draft("2024-13-01", "2025-01-01");

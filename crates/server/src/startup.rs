@@ -47,9 +47,10 @@ pub async fn serve(config: Config) -> Result<()> {
     let signals = crate::platform::server_runtime::ProcessSignals::install()?;
     let transport = crate::platform::server_runtime::HttpServer::bind(config.bind, signals)?;
     let (directory, database_path) = runtime_validation::open_runtime_inputs(&config)?;
-    let _common_lock = directory.try_instance_lock()?;
+    let instance = directory.try_instance_lock()?;
     let _runtime_lock = runtime_lock::RuntimeLock::acquire(&database_path, &config.storage_dir)?;
     runtime_validation::validate_database(&config, database_path).await?;
+    instance.verify_identity()?;
     enable_runtime_logging(&config.root)?;
     tracing::info!(event = "common.config.loaded");
     let pool = database::connect_validated_location(&_runtime_lock.database_path()?).await?;
@@ -57,59 +58,13 @@ pub async fn serve(config: Config) -> Result<()> {
     storage.verify_publication(&config.storage_dir).await?;
     storage.verify_account_assignments(&pool).await?;
     let state = build_state(&config, pool, storage);
+    instance.verify_identity()?;
     reconcile_at_startup(&state, &_runtime_lock).await?;
-    let health_pool = state.pool.clone();
-    let health_storage = state.storage.clone();
-    let reconcile_state = state.clone();
-    let runtime = crate::platform::server_runtime::ServerRuntime::builder(APPLICATION)
-        .register_health_check(
-            "database",
-            crate::platform::server_runtime::health_check(move || {
-                let pool = health_pool.clone();
-                async move { database::ready(&pool).await }
-            }),
-        )
-        .register_health_check(
-            "storage",
-            crate::platform::server_runtime::health_check(move || {
-                let storage = health_storage.clone();
-                async move { storage.probe_readiness().await.is_ok() }
-            }),
-        )
-        .register_background_task(
-            "upload-reconciliation",
-            crate::platform::server_runtime::TaskCriticality::NonCritical,
-            move |shutdown| async move {
-                upload_commit::reconcile_periodically(
-                    &reconcile_state,
-                    shutdown,
-                    std::time::Duration::from_secs(120),
-                )
-                .await;
-                Ok(())
-            },
-        )
-        .register_background_task(
-            "shutdown-log",
-            crate::platform::server_runtime::TaskCriticality::NonCritical,
-            |mut shutdown| async move {
-                if !*shutdown.borrow() {
-                    let _ = shutdown.changed().await;
-                }
-                tracing::info!(event = "common.runtime.shutdown_started");
-                Ok(())
-            },
-        )
-        .build()?;
-    let runtime_handle = runtime.handle();
+    let runtime = crate::platform::server_runtime::ServerRuntime::new();
+    let app = routes::router(state.clone(), runtime.clone());
     tracing::info!(event = "common.runtime.started");
-    let app =
-        routes::router(state, runtime_handle.clone())?.layer(axum::middleware::from_fn_with_state(
-            APPLICATION.to_owned(),
-            crate::platform::server_http::service_identity_middleware,
-        ));
-    info!(address = %config.bind, "ana-server listening");
-    runtime.serve(transport, app).await?;
+    info!(address=%config.bind,"ana-server listening");
+    transport.serve(app, runtime, state).await?;
     tracing::info!(event = "common.runtime.stopped");
     Ok(())
 }

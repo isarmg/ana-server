@@ -3,15 +3,15 @@ import { expect } from "@playwright/test";
 
 /** Run against product-owned API fixtures. Exempt only fixture names, not UI text. */
 export async function checkWebLanguage(page, { routes, names = [] }) {
-  const fontsReady = () => expect(page.locator("html")).toHaveAttribute("data-xcss-fonts", "ready", { timeout: 30_000 });
-  await fontsReady();
+  const consoleReady = () => expect(page.locator("html")).toHaveAttribute("data-startup", "ready", { timeout: 30_000 });
+  await consoleReady();
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
-  await fontsReady();
+  await consoleReady();
   const chineseUrl = page.url();
   await page.getByRole("button", { name: "切换为英文", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "切换语言", exact: true })).toHaveCount(0);
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
-  await fontsReady();
+  await consoleReady();
   await expect(page.getByRole("button", { name: "Switch to Chinese", exact: true })).toBeVisible();
   for (const [hash, label] of routes) {
     await page.getByRole("button", { name: label, exact: true }).click();
@@ -27,14 +27,14 @@ export async function checkWebLanguage(page, { routes, names = [] }) {
   // Storage preference survives a URL without a language parameter.
   const url = new URL(page.url()); url.searchParams.delete("lang");
   await page.goto(url.href); await expect(page.locator("html")).toHaveAttribute("lang", "en");
-  await fontsReady();
+  await consoleReady();
   await page.getByRole("button", { name: "Switch to Chinese", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Change language", exact: true })).toHaveCount(0);
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
-  await fontsReady();
+  await consoleReady();
   // The static HTML may already say zh-CN before scripts commit the preference.
   await expect(page.getByRole("button", { name: "切换为英文", exact: true })).toBeVisible();
   await page.goto(chineseUrl);
-  await fontsReady();
+  await consoleReady();
   await expect(page.getByRole("button", { name: "切换为英文", exact: true })).toBeVisible();
 }

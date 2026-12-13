@@ -4,7 +4,10 @@ use super::{
     ADMIN_PERSISTENT_DDL, ADMINISTRATOR_INSERT_SQL, ADMINISTRATOR_PASSWORD_RESET_SQL,
     ADMINISTRATOR_SESSIONS_REVOKE_SQL, SECURITY_AUDIT_INSERT_SQL,
 };
-use crate::platform::{admin_auth, admin_core, schema_identity};
+use crate::{
+    admin_policy as admin_core,
+    platform::{admin_auth, schema_identity},
+};
 
 /// Generate authoritative public data for a product's installation
 /// contract. The product adds its own identity, DDL and business validation.
@@ -13,7 +16,7 @@ pub fn installation_contract() -> Result<serde_json::Value, admin_auth::Error> {
         "format": "common-administrator-installation-v1",
         "sources": [
             "crates/server/src/platform/admin_auth/mod.rs",
-            "crates/server/src/platform/admin_core/mod.rs",
+            "crates/server/src/admin_policy.rs",
             "crates/server/src/platform/admin_sqlite/mod.rs",
             "crates/server/src/platform/admin_sqlite/definition.rs",
             "crates/server/src/platform/admin_sqlite/installation_contract.rs",

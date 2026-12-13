@@ -112,10 +112,6 @@ mod tests {
                     "OFL.txt" | "NORMAL-LICENSE.txt" | "CJK-LICENSE.txt" => {
                         assert!(license.contains("SIL OPEN FONT LICENSE"));
                     }
-                    "LICENSE-xcss-Apache-2.0.txt" => {
-                        assert!(license.contains("Apache License"));
-                        assert!(license.contains("Version 2.0, January 2004"));
-                    }
                     _ => panic!("unreviewed embedded license: {path}"),
                 }
             }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create/verify exact SHA256 payloads. No product SQL or password algorithms."""
+"""Seal and verify the single-executable Ana Server v2 release tree."""
 import argparse
 import hashlib
 import json
@@ -23,14 +23,6 @@ MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 VERSION_PATTERN = r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 
 
-class MachineParser(argparse.ArgumentParser):
-    def error(self, message):
-        if '--json' in sys.argv:
-            print(json.dumps({'error': {'code': 'INVALID_ARGUMENT',
-                                      'message': 'Invalid tool arguments; see --help.', 'retryable': False}}))
-            raise SystemExit(1)
-        super().error(message)
-
 def loads(value):
     def unique(pairs):
         result={}
@@ -47,10 +39,8 @@ def relative(value):
         raise ValueError('payload path must be canonical and relative')
     if len(value.encode('utf-8'))>4096 or any(ord(character)<32 or ord(character)==127 for character in value):
         raise ValueError('payload path exceeds its bound or contains control characters')
-    if value in ('install.sh', 'upgrade.sh', 'maintenance.sh'):
-        return value
-    if not p.parts or p.parts[0] not in ('bin', 'libexec', 'share'):
-        raise ValueError('payload path is outside the immutable package directories')
+    if value != 'bin/ana-server' and (len(p.parts)<2 or p.parts[0] != 'share'):
+        raise ValueError('Ana packages contain only bin/ana-server and share/ resources')
     if value in (MANIFEST, CHECKSUM): raise ValueError('manifest cannot hash itself')
     return value
 
@@ -98,33 +88,28 @@ def bytes_regular(path, maximum=1024 * 1024, expected=None):
     _read_regular(path, maximum, expected, chunks.append)
     return b''.join(chunks)
 
-def fingerprint(path, expected=None, *, write=None):
+def fingerprint(path, expected=None):
     checksum = hashlib.sha256()
-    def consume(chunk):
-        checksum.update(chunk)
-        if write is not None:
-            write(chunk)
-    size = _read_regular(path, MAX_FILE_BYTES, expected, consume)
+    size = _read_regular(path, MAX_FILE_BYTES, expected, checksum.update)
     return size, checksum.hexdigest()
 
-def digest(path):
-    return fingerprint(path)[1]
-
 def verify_checksum(package):
-    manifest = bytes_regular(package / MANIFEST)
-    checksum = bytes_regular(package / CHECKSUM, 65)
+    owner = package.lstat().st_uid
+    manifest = bytes_regular(package / MANIFEST, expected=(0o644, owner))
+    checksum = bytes_regular(package / CHECKSUM, 65, (0o644, owner))
     if checksum != (hashlib.sha256(manifest).hexdigest()+'\n').encode('ascii'):
         raise ValueError('package manifest SHA256 differs')
-    if bytes_regular(package / MANIFEST) != manifest or bytes_regular(package / CHECKSUM, 65) != checksum:
+    if (bytes_regular(package / MANIFEST, expected=(0o644, owner)) != manifest
+            or bytes_regular(package / CHECKSUM, 65, (0o644, owner)) != checksum):
         raise ValueError('package authority changed during verification')
     return manifest
 
-def verify(package, *, installed=False):
+def verify(package):
     package = private_chain(Path(package).absolute())
     raw = verify_checksum(package)
     manifest = loads(raw)
-    required = {'manifest_version', 'identity', 'schema_identity', 'server', 'setup', 'services', 'files'}
-    if set(manifest) != required or type(manifest['manifest_version']) is not int or manifest['manifest_version'] != 1:
+    required = {'manifest_version', 'identity', 'schema_identity', 'server', 'services', 'files'}
+    if set(manifest) != required or type(manifest['manifest_version']) is not int or manifest['manifest_version'] != 2:
         raise ValueError('unsupported package manifest contract')
     identity = manifest['identity']
     if set(identity) != {'product', 'version', 'source_revision', 'target', 'state_contract_sha256'}:
@@ -139,7 +124,7 @@ def verify(package, *, installed=False):
         raise ValueError('schema identity is not canonical')
     if not isinstance(schema['application_version'],str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',schema['application_version']):
         raise ValueError('schema format name is not canonical')
-    if manifest['server'] != 'bin/'+product or manifest['setup'] != 'libexec/setup':
+    if manifest['server'] != 'bin/'+product:
         raise ValueError('package entry points differ from the controlled layout')
     owner = package.lstat().st_uid
     files = manifest['files']
@@ -151,7 +136,8 @@ def verify(package, *, installed=False):
         if set(entry) != {'path', 'mode', 'size', 'sha256'}: raise ValueError('invalid payload record')
         name = relative(entry['path'])
         if name in declared: raise ValueError('duplicate payload path')
-        if entry['mode'] not in ('0755', '0644'): raise ValueError('unsupported payload mode')
+        if entry['mode'] != ('0755' if name == manifest['server'] else '0644'):
+            raise ValueError('only bin/ana-server may be executable')
         if type(entry['size']) is not int or not 0 <= entry['size'] <= MAX_FILE_BYTES:
             raise ValueError('invalid payload size')
         total += entry['size']
@@ -162,32 +148,43 @@ def verify(package, *, installed=False):
             raise ValueError('verified payload bytes differ')
         declared[name] = entry
     actual = set()
+    parents = {parent for name in declared for parent in Path(name).parents}
     inspected=0
     for current, directories, filenames in os.walk(package,followlinks=False):
-        if installed and Path(current)==package:
-            # Business data may use another declared ROOT directory, such as
-            # files/media. Only these three directories contain executable
-            # package material; their inventory remains exact and complete.
-            directories[:]=[name for name in directories if name in ('bin','libexec','share')]
-            filenames[:]=[name for name in filenames if name in ('install.sh','upgrade.sh','maintenance.sh')]
+        if Path(current)==package and set(directories)!={'bin','share'}:
+            raise ValueError('unexpected Ana package directories')
         for name in directories+filenames:
             inspected+=1
             if inspected>MAX_FILES+256:raise ValueError('payload tree exceeds its entry bound')
             path=Path(current)/name;relative_path=path.relative_to(package)
             info = path.lstat()
             if stat.S_ISDIR(info.st_mode):
+                if relative_path not in parents:
+                    raise ValueError('package contains an undeclared directory')
                 if info.st_uid != owner or stat.S_IMODE(info.st_mode) != 0o755:
                     raise ValueError('payload directory ownership or mode mismatch')
             elif stat.S_ISREG(info.st_mode): actual.add(relative_path.as_posix())
             else: raise ValueError('unsupported package entry type')
     if actual != set(declared) | {MANIFEST, CHECKSUM}:
         raise ValueError('package contains undeclared or missing files')
-    for entrypoint in (manifest['server'], manifest['setup']):
-        if declared.get(entrypoint, {}).get('mode') != '0755': raise ValueError('entrypoint must be executable')
     if manifest['services'] != SERVICES:
         raise ValueError('invalid service writer coverage')
-    if SERVICES[0]['path'] not in declared:
-        raise ValueError('service unit template is not verified payload')
+    required = {manifest['server'], SERVICES[0]['path'], 'share/config/config.json.example',
+                'share/contracts/install.json', 'share/contracts/current-schema.sql', 'share/state-contract.json'}
+    if not required <= declared.keys():
+        raise ValueError('required Ana release material is missing')
+    if declared['share/state-contract.json']['sha256'] != identity['state_contract_sha256']:
+        raise ValueError('state contract differs from the compiled identity')
+    definitions = loads(bytes_regular(package / 'share/contracts/install.json'))
+    if (definitions.get('contract_version') != 2 or definitions.get('identity') != identity
+            or definitions.get('schema_identity') != schema):
+        raise ValueError('offline definitions differ from the compiled release')
+    databases = definitions.get('databases')
+    sql = 'share/contracts/current-schema.sql'
+    if (not isinstance(databases, list) or len(databases) != 1 or not isinstance(databases[0], dict)
+            or databases[0].get('name') != PRODUCT
+            or databases[0].get('ddl') != {'path': sql, 'sha256': declared[sql]['sha256']}):
+        raise ValueError('Ana database SQL differs from the compiled contract')
     return manifest
 
 def finalize(stage, identity_path, schema_path):
@@ -206,12 +203,12 @@ def finalize(stage, identity_path, schema_path):
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError('payload must contain only single-link regular files')
         name = relative(path.relative_to(stage).as_posix())
-        mode = 0o755 if name.startswith('bin/') or name == 'libexec/setup' or name.endswith('.sh') else 0o644
+        mode = 0o755 if name == 'bin/ana-server' else 0o644
         path.chmod(mode)
         size, checksum = fingerprint(path)
         files.append({'path': name, 'mode': f'{mode:04o}', 'size': size, 'sha256': checksum})
-    manifest = {'manifest_version':1, 'identity':identity, 'schema_identity':schema,
-                'server':f'bin/{product}', 'setup':'libexec/setup', 'services':SERVICES, 'files':files}
+    manifest = {'manifest_version':2, 'identity':identity, 'schema_identity':schema,
+                'server':f'bin/{product}', 'services':SERVICES, 'files':files}
     manifest_bytes = (json.dumps(manifest,sort_keys=True,separators=(',', ':'))+'\n').encode()
     (stage / 'share').mkdir(exist_ok=True)
     with (stage / MANIFEST).open('xb') as stream:

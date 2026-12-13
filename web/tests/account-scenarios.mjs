@@ -222,4 +222,5 @@ export async function checkDeviceLifecycle(page, state, adminUrl) {
   await expect(page.locator("body")).not.toContainText("SECRET backup path");
   await confirmDelete.click();
   await expect(phone).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "备份状态", exact: true })).toContainText("尚未连接设备。");
 }

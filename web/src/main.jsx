@@ -1,67 +1,70 @@
-import "./styles/design-tokens/tokens.css";
-import "./styles/design-tokens/tokens.dark.css";
-import "./styles/design-tokens/reset.css";
-import "./styles/design-tokens/accessibility.css";
-import "./styles/web-fonts/fonts.css";
-import "./styles/admin-ui/styles.css";
 import "./app/styles.css";
-import "./app/startup.css";
 import { applyTheme, initialLocale, initialTheme } from "./app/preferences.js";
 
-const html = document.documentElement;
-const panel = document.getElementById("xcss-startup-error");
+const page = document.documentElement;
+const root = document.getElementById("root");
+const status = document.getElementById("loading");
+const recovery = document.getElementById("recovery");
 const locale = initialLocale();
 const theme = initialTheme();
-panel.hidden = true;
-html.lang = locale;
+
+// Leave the bilingual recovery link usable even when this module never runs.
+page.lang = locale;
 applyTheme(theme);
-html.dataset.xcssStartup = "pending";
-html.dataset.xcssSelection = "underline";
-const timeout = setTimeout(() => fail("timeout"), 30_000);
+recovery.hidden = true;
+status.textContent = locale === "zh-CN" ? "正在加载管理后台…" : "Loading administration console…";
+status.hidden = false;
+page.dataset.startup = "pending";
+const deadline = setTimeout(() => fail("timeout"), 30_000);
 
-function fail(stage, error) {
-  if (html.dataset.xcssStartup !== "pending") return;
-  clearTimeout(timeout);
-  html.dataset.xcssStartup = "failed";
-  html.dataset.xcssFonts = "failed";
-  const chinese = locale === "zh-CN";
-  panel.dataset.stage = stage;
-  panel.querySelector("h1").textContent = chinese ? "页面启动失败" : "Page could not start";
-  panel.querySelector("p").textContent = chinese
-    ? "页面所需资源加载失败或超时。请检查网络连接，然后重新加载页面。"
-    : "Required page resources failed to load or timed out. Check your connection, then reload the page.";
-  const retry = panel.querySelector("a");
+function fail(stage) {
+  if (page.dataset.startup === "failed") return;
+  clearTimeout(deadline);
+  page.dataset.startup = "failed";
+  root.hidden = true;
+  status.remove();
+  const chinese = page.lang === "zh-CN";
+  recovery.dataset.stage = stage;
+  recovery.querySelector("h1").textContent = chinese ? "管理后台无法启动" : "Console unavailable";
+  recovery.querySelector("p").textContent = chinese
+    ? "请检查网络连接，然后重新加载页面。"
+    : "Check your connection and reload the page.";
+  const retry = recovery.querySelector("a");
   retry.textContent = chinese ? "重新加载页面" : "Reload page";
-  retry.addEventListener("click", event => {
+  retry.onclick = event => {
     event.preventDefault();
-    if (retry.getAttribute("aria-disabled") === "true") return;
+    if (retry.hasAttribute("aria-disabled")) return;
     retry.setAttribute("aria-disabled", "true");
-    window.location.reload();
-  });
-  panel.hidden = false;
-  panel.focus({ preventScroll: true });
-  console.error("Application startup failed", stage, error ?? "");
+    location.reload();
+  };
+  if (!recovery.isConnected) document.body.append(recovery);
+  recovery.hidden = false;
+  recovery.focus();
 }
 
-async function loadFonts() {
-  const [regular, bold] = await Promise.all([
-    document.fonts.load('16px "Sarmg Maple"'),
-    document.fonts.load('bold 16px "Sarmg Maple"'),
+function ready() {
+  if (page.dataset.startup !== "pending") return;
+  clearTimeout(deadline);
+  page.dataset.startup = "ready";
+  status.remove();
+  recovery.remove();
+  root.hidden = false;
+}
+
+async function loadTypeface() {
+  const weights = [400, 700];
+  const faces = await Promise.all(weights.map(weight => document.fonts.load(`${weight} 16px "Ana Maple"`)));
+  if (faces.some(matches => !matches.length)) throw new Error("Missing console font declarations");
+}
+
+async function start() {
+  // Both resources must be available before any administrator session request.
+  const [{ mount }] = await Promise.all([
+    import("./app/App.jsx"),
+    loadTypeface().catch(() => fail("fonts")),
   ]);
-  if (!regular.length || !bold.length) throw new Error("Application font styles are missing");
-  await document.fonts.ready;
+  if (page.dataset.startup !== "pending") return;
+  mount(root, { locale, theme }, ready, () => fail("runtime"));
 }
 
-const app = import("./app/App.jsx").catch(error => fail("runtime", error));
-const fonts = loadFonts().catch(error => fail("resources", error));
-Promise.all([app, fonts]).then(([application]) => {
-  if (html.dataset.xcssStartup !== "pending") return;
-  application.mount(document.getElementById("root"), { locale, theme }, () => {
-    if (html.dataset.xcssStartup !== "pending") return;
-    clearTimeout(timeout);
-    panel.remove();
-    html.dataset.xcssFonts = "ready";
-    html.dataset.xcssRuntime = "react";
-    html.dataset.xcssStartup = "ready";
-  }, error => fail("runtime", error));
-}).catch(error => fail("runtime", error));
+start().catch(() => fail("runtime"));

@@ -1,4 +1,4 @@
-"""Generate and validate the actual locked server/helper dependency inventories."""
+"""Generate and validate the Ana server's locked dependency inventory."""
 import json
 import os
 from pathlib import Path

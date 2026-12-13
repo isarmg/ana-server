@@ -8,10 +8,11 @@ Type=simple
 User=isarmg-@PRODUCT@
 Group=isarmg-@PRODUCT@
 Environment=TZ=UTC
-ExecStart="@ROOT@/@SERVER@" --root "@ROOT@"
+ExecStart="@ROOT@/@SERVER@" --root "@ROOT@" serve
 UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
+ReadWritePaths="@ROOT@/state" "@ROOT@/logs" "@ROOT@/run"
 ProtectHome=read-only
 PrivateDevices=true
 ProtectKernelTunables=true

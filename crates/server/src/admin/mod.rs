@@ -19,7 +19,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 
-use crate::{database_definition::APPLICATION, routes::AppState};
+use crate::routes::AppState;
 
 // Administrator JSON is consumed as exact JavaScript integers.
 const MAX_JSON_INTEGER: i64 = (1_i64 << 53) - 1;
@@ -63,7 +63,6 @@ async fn require_admin(
         request.headers(),
         request.uri(),
         request.method(),
-        APPLICATION,
         state.administrator_origin,
     )
     .await

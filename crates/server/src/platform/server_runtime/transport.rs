@@ -1,16 +1,21 @@
-use crate::platform::server_runtime::http1::{
-    AcceptBackoff, WriteIdleTimeout, accept_with_backoff, create_listener, log_connection_error,
+//! One HTTP listener, a fixed media-server worker, and bounded draining.
+use super::{
+    ServerRuntime,
+    http1::{
+        AcceptBackoff, WriteIdleTimeout, accept_with_backoff, create_listener, log_connection_error,
+    },
+    wait_for_shutdown,
 };
-use crate::platform::server_runtime::{
-    Error, LifecycleParticipant, ProcessSignals, ServerRuntime, ShutdownFailure, ShutdownLimits,
-    ShutdownPhase, ShutdownReport, request_service, wait_for_shutdown,
+use crate::{
+    database_definition::APPLICATION, platform::server_http::request_service, routes::AppState,
 };
-use axum::{body::Body, extract::Request, response::Response};
+use axum::{Router, body::Body, extract::Request, response::Response};
 use futures_util::{FutureExt, future::FusedFuture};
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
     convert::Infallible,
+    io,
     net::SocketAddr,
     sync::{
         Arc,
@@ -40,221 +45,190 @@ impl Default for Http1Limits {
     }
 }
 
-pub struct HttpServer {
-    listener: TcpListener,
-    pub limits: Http1Limits,
-    pub shutdown_limits: ShutdownLimits,
-    pub signals: ProcessSignals,
-    pub participant: Option<Arc<dyn LifecycleParticipant>>,
+/// Install before binding or constructing synchronous product state.
+pub struct ProcessSignals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
 }
+
+impl ProcessSignals {
+    pub fn install() -> io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+    pub async fn recv(&mut self) -> io::Result<&'static str> {
+        tokio::select! {
+            value = self.interrupt.recv() => value.map(|()| "SIGINT"),
+            value = self.terminate.recv() => value.map(|()| "SIGTERM"),
+        }
+        .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "process signal stream closed"))
+    }
+}
+
+pub(crate) struct HttpServer {
+    listener: TcpListener,
+    signals: ProcessSignals,
+    limits: Http1Limits,
+}
+
+const GRACE: Duration = Duration::from_secs(30);
+const FORCED_DRAIN: Duration = Duration::from_secs(10);
+
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error("HTTP listener stopped unexpectedly")]
+    ListenerStopped,
+    #[error(
+        "HTTP shutdown incomplete: {connections} active sockets, maintenance pending: {maintenance}"
+    )]
+    Incomplete {
+        connections: usize,
+        maintenance: bool,
+    },
+    #[error("HTTP server failed")]
+    Io(#[from] io::Error),
+}
+
 impl HttpServer {
-    /// Bind before opening product state. Acceptance starts in `serve` once the runtime is ready.
-    pub fn bind(address: SocketAddr, signals: ProcessSignals) -> std::io::Result<Self> {
+    pub(crate) fn bind(address: SocketAddr, signals: ProcessSignals) -> io::Result<Self> {
         Ok(Self {
             listener: create_listener(address)?,
             signals,
             limits: Http1Limits::default(),
-            shutdown_limits: ShutdownLimits::default(),
-            participant: None,
         })
     }
-}
 
-impl ServerRuntime {
-    /// The sole process HTTP entry point. The Tower service may wrap an Axum
-    /// Router with a product-owned raw-URI validator, before routing happens.
-    pub async fn serve<S>(self, mut server: HttpServer, service: S) -> Result<ShutdownReport, Error>
-    where
-        S: Service<Request, Response = Response, Error = Infallible>
-            + Clone
-            + Send
-            + Sync
-            + 'static,
-        S::Future: Send,
-    {
-        let limits = server.limits;
-        if limits.max_connections == 0
-            || limits.max_connections > Semaphore::MAX_PERMITS
-            || limits.max_connections > u32::MAX as usize
-            || limits.max_buffer_bytes < 8192
-            || limits.header_read_timeout.is_zero()
-            || limits.write_idle_timeout.is_zero()
-            || server.shutdown_limits.grace.is_zero()
-            || server.shutdown_limits.forced.is_zero()
-        {
-            return Err(Error::InvalidLimits);
-        }
-        crate::platform::server_runtime::install_panic_hook();
-        let handle = self.handle();
-        let logging_service = self.service;
-        let mut runtime_shutdown = handle.shutdown_signal();
+    pub(crate) async fn serve(
+        self,
+        router: Router,
+        runtime: ServerRuntime,
+        state: AppState,
+    ) -> anyhow::Result<()> {
+        // Never print handler panic payloads: they may contain credentials.
+        std::panic::set_hook(Box::new(|_| eprintln!("runtime panic; task terminated")));
+        runtime.refresh(&state).await;
+        self.run(router, runtime.clone(), runtime.maintenance(&state))
+            .await?;
+        Ok(())
+    }
+
+    async fn run(
+        self,
+        router: Router,
+        runtime: ServerRuntime,
+        worker: impl Future<Output = ()>,
+    ) -> Result<(), Failure> {
+        let Self {
+            listener,
+            limits,
+            mut signals,
+        } = self;
+        let address = listener.local_addr()?.to_string();
+        let mut requested = runtime.stop.subscribe();
         let stop = CancellationToken::new();
-        if *runtime_shutdown.borrow() {
+        if *requested.borrow() {
             stop.cancel();
         }
         let force = CancellationToken::new();
         let connections = TaskTracker::new();
         let slots = Arc::new(Semaphore::new(limits.max_connections));
-        // Initial health checks precede the first accept; no partially ready
-        // application is advertised during state recovery.
-        self.refresh_health().await;
-        let runtime = self.run_until_shutdown().fuse();
-        tokio::pin!(runtime);
-        let listener = server.listener;
-        let label = listener.local_addr()?.to_string();
         let mut accepting = {
-            let (stop, force, slots, connections, service) = (
-                stop.clone(),
-                force.clone(),
-                slots.clone(),
-                connections.clone(),
-                request_service(service),
-            );
+            let service = request_service(router);
+            let stop = stop.clone();
+            let force = force.clone();
+            let connections = connections.clone();
+            let slots = slots.clone();
             tokio::spawn(async move {
                 let mut backoff = AcceptBackoff::default();
                 while let Some((socket, permit)) = accept_with_backoff(
                     &listener,
-                    logging_service,
-                    &label,
+                    APPLICATION,
+                    &address,
                     &stop,
                     &slots,
                     &mut backoff,
                 )
                 .await
                 {
-                    let service = service.clone();
-                    let (stop, force) = (stop.clone(), force.clone());
-                    connections.spawn(async move {
-                        serve_connection(
-                            socket,
-                            logging_service,
-                            service,
-                            limits,
-                            stop,
-                            force,
-                            permit,
-                        )
-                        .await;
-                    });
+                    connections.spawn(serve_connection(
+                        socket,
+                        service.clone(),
+                        limits,
+                        stop.clone(),
+                        force.clone(),
+                        permit,
+                    ));
                 }
             })
             .fuse()
         };
-        let stopped = tokio::select! {
+
+        let worker = worker.fuse();
+        tokio::pin!(worker);
+        let outcome = tokio::select! {
             biased;
-            result = server.signals.recv() => result.map(drop).map_err(Error::from),
-            () = wait_for_shutdown(&mut runtime_shutdown) => Ok(()),
-            () = &mut runtime => Ok(()),
-            _ = &mut accepting => Err(Error::ListenerStopped),
+            signal=signals.recv()=>signal.map(drop).map_err(Failure::Io),
+            ()=wait_for_shutdown(&mut requested)=>Ok(()),
+            ()=&mut worker=>Ok(()),
+            _=&mut accepting=>Err(Failure::ListenerStopped),
         };
-        handle.shutdown();
+        runtime.shutdown();
+        tracing::info!(event = "common.runtime.shutdown_started");
         stop.cancel();
-        if let Some(participant) = &server.participant {
-            participant.quiesce();
-        }
         if !accepting.is_terminated() {
             let _ = accepting.await;
         }
         connections.close();
-        let phase = Arc::new(std::sync::Mutex::new(ShutdownPhase::DrainingRequests));
-        let phase_worker = phase.clone();
-        let participant = server.participant.clone();
-        let drain = async {
-            // A paused runtime health probe may itself hold a product request
-            // admission guard. Poll its shutdown alongside request draining;
-            // waiting for the product gate first would deadlock that probe.
-            tokio::join!(
-                async {
-                    connections.wait().await;
-                    if let Some(participant) = &participant {
-                        participant.drain_requests().await;
+
+        // Keep polling the same maintenance future while sockets drain:
+        // cancelling and re-starting reconciliation could split a file commit.
+        let drained = {
+            let drain = async {
+                tokio::join!(connections.wait(), async {
+                    if !worker.is_terminated() {
+                        (&mut worker).await;
                     }
-                },
-                async {
-                    if !runtime.is_terminated() {
-                        (&mut runtime).await;
-                    }
-                },
-            );
-            // All background and request producers have now ended; only then
-            // is it safe to close durable commit registration.
-            // Upgraded sockets also own connection capacity until their real
-            // I/O object drops, not merely until the HTTP handshake returns.
-            let all_sockets = slots
-                .clone()
-                .acquire_many_owned(limits.max_connections as u32)
-                .await
-                .expect("connection quota remains open");
-            // This is a barrier, not an active connection. Release it before
-            // commit draining so incomplete reports count real sockets only.
-            drop(all_sockets);
-            *phase_worker.lock().expect("phase lock") = ShutdownPhase::DrainingCommits;
-            if let Some(participant) = &participant {
-                participant.drain_commits().await;
-            }
-            *phase_worker.lock().expect("phase lock") = ShutdownPhase::ClosingState;
-            if let Some(participant) = &participant {
-                participant
-                    .close_state()
+                });
+                // Upgraded streams retain their connection permit until the
+                // underlying I/O ends, even after HTTP has stopped tracking it.
+                let all = slots
+                    .acquire_many(limits.max_connections as u32)
                     .await
-                    .map_err(|_| Error::StateCloseFailed)?;
-            }
-            Ok::<_, Error>(())
-        };
-        tokio::pin!(drain);
-        let first = tokio::select! {
-            result = &mut drain => Some(result),
-            _ = tokio::time::sleep(server.shutdown_limits.grace) => None,
-            _ = server.signals.recv() => None,
-        };
-        let clean = if let Some(result) = first {
-            result?;
-            true
-        } else {
-            *phase.lock().expect("phase lock") = ShutdownPhase::CancellingOrdinaryWork;
-            force.cancel();
-            if let Some(participant) = &server.participant {
-                participant.cancel_ordinary_work();
-            }
-            tokio::select! {
-                result = &mut drain => { result?; true },
-                _ = tokio::time::sleep(server.shutdown_limits.forced) => false,
-                _ = server.signals.recv() => false,
-            }
-        };
-        let (ordinary, commits) = server
-            .participant
-            .as_ref()
-            .map_or((0, 0), |p| p.active_tasks());
-        let background = handle.background.len();
-        let report = ShutdownReport {
-            clean,
-            phase: if clean {
-                ShutdownPhase::Stopped
+                    .expect("socket budget remains open");
+                drop(all);
+            };
+            tokio::pin!(drain);
+            let clean = tokio::select! {
+                ()=&mut drain=>true,
+                _=tokio::time::sleep(GRACE)=>false,
+                _=signals.recv()=>false,
+            };
+            if clean {
+                true
             } else {
-                *phase.lock().expect("phase lock")
-            },
-            unfinished_connections: limits.max_connections - slots.available_permits(),
-            unfinished_ordinary_work: ordinary + background,
-            unfinished_commits: commits,
+                force.cancel();
+                tokio::select! {
+                    ()=&mut drain=>true,
+                    _=tokio::time::sleep(FORCED_DRAIN)=>false,
+                    _=signals.recv()=>false,
+                }
+            }
         };
-        if !clean {
-            return Err(Error::ShutdownIncomplete(ShutdownFailure {
-                report,
-                _retained: server.participant,
-            }));
+        if !drained {
+            return Err(Failure::Incomplete {
+                connections: limits.max_connections - slots.available_permits(),
+                maintenance: !worker.is_terminated(),
+            });
         }
-        stopped?;
-        if !handle.health().await.live {
-            return Err(Error::CriticalTaskStopped);
-        }
-        Ok(report)
+        outcome
     }
 }
 
 async fn serve_connection<S>(
     socket: tokio::net::TcpStream,
-    logging_service: &'static str,
     service: S,
     limits: Http1Limits,
     stop: CancellationToken,
@@ -295,31 +269,15 @@ async fn serve_connection<S>(
         result = &mut connection => result,
     };
     if let Err(error) = result {
-        log_connection_error(logging_service, seen.load(Ordering::Relaxed), &error);
+        log_connection_error(APPLICATION, seen.load(Ordering::Relaxed), &error);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, routing::get};
+    use axum::routing::get;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    async fn launch(
-        limits: Http1Limits,
-        router: Router,
-    ) -> (
-        SocketAddr,
-        crate::platform::server_runtime::RuntimeHandle,
-        tokio::task::JoinHandle<Result<ShutdownReport, Error>>,
-    ) {
-        let mut server = test_server();
-        let address = server.listener.local_addr().unwrap();
-        server.limits = limits;
-        let runtime = ServerRuntime::builder("fixture").build().unwrap();
-        let handle = runtime.handle();
-        (address, handle, tokio::spawn(runtime.serve(server, router)))
-    }
 
     fn test_server() -> HttpServer {
         HttpServer::bind(
@@ -329,116 +287,58 @@ mod tests {
         .unwrap()
     }
 
-    struct ScopeParticipant(crate::platform::server_runtime::WorkScope);
-    #[async_trait::async_trait]
-    impl LifecycleParticipant for ScopeParticipant {
-        fn quiesce(&self) {
-            self.0.quiesce();
-        }
-        fn cancel_ordinary_work(&self) {
-            self.0.cancel_ordinary_work();
-        }
-        fn active_tasks(&self) -> (usize, usize) {
-            (self.0.work_tasks.len(), self.0.commit_tasks.len())
-        }
-        async fn drain_requests(&self) {
-            self.0.drain_requests().await;
-        }
-        async fn drain_commits(&self) {
-            self.0.drain_commits().await;
-        }
-        async fn close_state(&self) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn shutdown_polls_a_paused_health_probe_while_draining_product_requests() {
-        use crate::platform::server_runtime::HEALTH_REFRESH_INTERVAL;
-        use futures_util::poll;
-        use std::sync::atomic::AtomicUsize;
-        use tokio::sync::Notify;
-
-        let scope = crate::platform::server_runtime::WorkScope::new();
-        let checking = scope.clone();
-        let probes = Arc::new(AtomicUsize::new(0));
-        let calls = probes.clone();
-        let release_initial = Arc::new(Notify::new());
-        let initial = release_initial.clone();
-        let runtime = ServerRuntime::builder("fixture")
-            .register_health_check(
-                "scoped",
-                crate::platform::server_runtime::health_check(move || {
-                    let scope = checking.clone();
-                    let calls = calls.clone();
-                    let initial = initial.clone();
-                    async move {
-                        let Some(_request) = scope.enter_request().await else {
-                            return false;
-                        };
-                        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                            initial.notified().await;
-                        } else {
-                            scope.shutdown.cancelled().await;
-                        }
-                        true
-                    }
-                }),
-            )
-            .build()
-            .unwrap();
-        let handle = runtime.handle();
+    async fn launch(
+        limits: Http1Limits,
+        router: Router,
+    ) -> (
+        SocketAddr,
+        ServerRuntime,
+        tokio::task::JoinHandle<Result<(), Failure>>,
+    ) {
         let mut server = test_server();
-        server.participant = Some(Arc::new(ScopeParticipant(scope)));
-        server.shutdown_limits = ShutdownLimits {
-            grace: Duration::from_secs(1),
-            forced: Duration::from_secs(1),
-        };
-        let serving = runtime.serve(server, Router::new());
-        tokio::pin!(serving);
-        assert!(poll!(&mut serving).is_pending());
-        assert_eq!(probes.load(Ordering::SeqCst), 1);
-        assert!(!handle.health().await.ready);
-
-        release_initial.notify_one();
-        assert!(poll!(&mut serving).is_pending());
-        assert!(handle.health().await.ready);
-        tokio::time::advance(HEALTH_REFRESH_INTERVAL - Duration::from_millis(1)).await;
-        assert!(poll!(&mut serving).is_pending());
-        assert_eq!(probes.load(Ordering::SeqCst), 1);
-
-        tokio::time::advance(Duration::from_millis(1)).await;
-        assert!(poll!(&mut serving).is_pending());
-        assert_eq!(probes.load(Ordering::SeqCst), 2);
-        assert!(handle.health().await.ready);
-        handle.shutdown();
-        assert!(!handle.health().await.ready);
-        let report = tokio::time::timeout(Duration::from_secs(1), serving)
-            .await
-            .expect("paused runtime probe deadlocked product admission drain")
-            .unwrap();
-        assert!(report.clean);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn stalled_commit_report_does_not_count_the_socket_drain_barrier() {
-        let scope = crate::platform::server_runtime::WorkScope::new();
-        let (release, blocked) = tokio::sync::oneshot::channel::<()>();
-        scope.commit_tasks.spawn(async move {
-            let _ = blocked.await;
+        server.limits = limits;
+        let address = server.listener.local_addr().unwrap();
+        let runtime = ServerRuntime::new();
+        let handle = runtime.clone();
+        let mut signal = handle.stop.subscribe();
+        let worker = tokio::spawn(async move {
+            server
+                .run(router, handle, wait_for_shutdown(&mut signal))
+                .await
         });
-        let runtime = ServerRuntime::builder("fixture").build().unwrap();
-        runtime.handle().shutdown();
-        let mut server = test_server();
-        server.participant = Some(Arc::new(ScopeParticipant(scope.clone())));
-        let Err(Error::ShutdownIncomplete(failure)) = runtime.serve(server, Router::new()).await
-        else {
-            panic!("stalled commit must fail shutdown");
+        (address, runtime, worker)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_waits_for_current_pass_but_fails_if_it_never_finishes() {
+        let runtime = ServerRuntime::new();
+        runtime.shutdown();
+        let result = test_server()
+            .run(Router::new(), runtime, std::future::pending())
+            .await;
+        assert!(matches!(
+            result,
+            Err(Failure::Incomplete {
+                connections: 0,
+                maintenance: true
+            })
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn forced_socket_close_does_not_abort_a_running_reconciliation() {
+        let runtime = ServerRuntime::new();
+        runtime.shutdown();
+        let done = Arc::new(AtomicBool::new(false));
+        let work = async {
+            tokio::time::sleep(GRACE + Duration::from_secs(1)).await;
+            done.store(true, Ordering::Release);
         };
-        assert_eq!(failure.report.unfinished_connections, 0);
-        assert_eq!(failure.report.unfinished_commits, 1);
-        release.send(()).unwrap();
-        scope.commit_tasks.wait().await;
+        test_server()
+            .run(Router::new(), runtime, work)
+            .await
+            .unwrap();
+        assert!(done.load(Ordering::Acquire));
     }
 
     async fn request(address: SocketAddr, bytes: &[u8]) -> Vec<u8> {
@@ -485,7 +385,7 @@ mod tests {
             assert_eq!(response.matches("x-request-id:").count(), 1);
         }
         handle.shutdown();
-        assert!(serving.await.unwrap().unwrap().clean);
+        serving.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -542,7 +442,7 @@ mod tests {
             .unwrap();
         assert!(String::from_utf8(response).unwrap().contains("second"));
         handle.shutdown();
-        assert!(serving.await.unwrap().unwrap().clean);
+        serving.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -558,6 +458,6 @@ mod tests {
         let response = request(address, b"GET / HTTP/1.1\r\nHost:").await;
         assert!(response.is_empty() || response.starts_with(b"HTTP/1.1 408"));
         handle.shutdown();
-        assert!(serving.await.unwrap().unwrap().clean);
+        serving.await.unwrap().unwrap();
     }
 }

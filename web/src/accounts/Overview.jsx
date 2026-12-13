@@ -14,25 +14,23 @@ function Statistics({ overview, t }) {
     [t("已分配配额", "Allocated quota"), quota],
   ];
   return (
-    <section className="xcss-content-stack">
-      <div className="xcss-table-scroll">
-        <table className="xcss-table xcss-statistics-table" aria-label={t("账号统计", "Account statistics")}>
-          <thead>
-            <tr>
-              <th scope="col">{t("统计项", "Metric")}</th>
-              <th scope="col">{t("总数 / 在线", "Total / online")}</th>
+    <section className="panel">
+      <table className="totals" aria-label={t("账号统计", "Account statistics")}>
+        <thead>
+          <tr>
+            <th scope="col">{t("统计项", "Metric")}</th>
+            <th scope="col">{t("总数 / 在线", "Total / online")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {metrics.map(([label, value]) => (
+            <tr key={label}>
+              <th scope="row">{label}</th>
+              <td>{value}</td>
             </tr>
-          </thead>
-          <tbody>
-            {metrics.map(([label, value]) => (
-              <tr key={label}>
-                <th scope="row">{label}</th>
-                <td>{value}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+          ))}
+        </tbody>
+      </table>
     </section>
   );
 }
@@ -51,39 +49,38 @@ export function Overview() {
   ];
   return (
     <>
-      <h1 className="xcss-visually-hidden">{t("备份账号列表", "Backup account list")}</h1>
+      <h1>{t("备份账号列表", "Backup account list")}</h1>
       <Failure
         error={error}
         message={t("备份数据暂不可用，请重试。", "Backup data is temporarily unavailable. Please retry.")}
       />
       {data && (
-        <div className="media-sections">
+        <>
           <Statistics overview={data} t={t} />
-          <section className="xcss-content-stack" aria-label={t("账号", "Accounts")}>
-            <div className="xcss-table-scroll">
-              <table className="xcss-table" aria-label={t("账号列表", "Account list")}>
-                <thead>
-                  <tr>{columns.map(label => <th scope="col" key={label}>{label}</th>)}</tr>
-                </thead>
-                <tbody>
-                  {data.users.map(user => {
-                    const quota = user.quota_bytes === 0 ? t("不限", "Unlimited") : bytes(user.quota_bytes);
-                    return (
-                      <tr key={user.id}>
-                        <th scope="row">
-                          <a className="ana-account-link" href={`#${routes.details(user.id)}`}>{user.display_name}</a>
-                        </th>
-                        <td>{user.online_device_count} / {user.device_count}</td>
-                        <td>{timestamp(user.last_seen_at, locale, t)}</td>
-                        <td>{bytes(user.used_bytes)} / {quota}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+          <section className="records" tabIndex={0} aria-label={t("账号", "Accounts")}>
+            <table aria-label={t("账号列表", "Account list")}>
+              <thead>
+                <tr>{columns.map(label => <th scope="col" key={label}>{label}</th>)}</tr>
+              </thead>
+              <tbody>
+                {data.users.map(user => {
+                  const quota = user.quota_bytes === 0 ? t("不限", "Unlimited") : bytes(user.quota_bytes);
+                  return (
+                    <tr key={user.id}>
+                      <th scope="row">
+                        <a href={`#${routes.details(user.id)}`}>{user.display_name}</a>
+                      </th>
+                      <td>{user.online_device_count} / {user.device_count}</td>
+                      <td>{timestamp(user.last_seen_at, locale, t)}</td>
+                      <td>{bytes(user.used_bytes)} / {quota}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {!data.users.length && <p>{t("暂无备份账号。", "No backup accounts yet.")}</p>}
           </section>
-        </div>
+        </>
       )}
       <Pagination
         page={data}

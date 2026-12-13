@@ -1,11 +1,11 @@
 //! Test account fixtures; never included in a Server runtime build.
 use ana_server::platform::admin_core::{
-    AdministratorRecord, AdministratorService, AdministratorStore, AuditOutcome, Identifier,
-    SecurityAction, SecurityAuditEvent,
+    AdministratorRecord, AdministratorService, AuditOutcome, Identifier, SecurityAction,
+    SecurityAuditEvent,
 };
 
-pub async fn seed_administrator<S: AdministratorStore>(
-    service: &AdministratorService<S>,
+pub async fn seed_administrator(
+    service: &AdministratorService,
     username: &str,
     password: &str,
     now: u64,

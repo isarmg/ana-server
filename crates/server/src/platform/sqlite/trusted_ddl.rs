@@ -129,6 +129,27 @@ mod tests {
     use crate::platform::sqlite::MAX_SCHEMA_OBJECTS;
 
     #[test]
+    fn installed_ana_schema_matches_both_published_and_source_ddl()
+    -> Result<(), DdlFingerprintError> {
+        let components = [
+            crate::platform::schema_identity::PRODUCT_METADATA_DDL,
+            crate::platform::platform_db::PLATFORM_METADATA_DDL,
+            crate::platform::admin_sqlite::ADMIN_PERSISTENT_DDL,
+            include_str!("../../../../../schema/product.sql"),
+        ];
+        let installed = [include_str!(
+            "../../../../../schema/generated/current_schema.sql"
+        )];
+        for ddl in [components.as_slice(), installed.as_slice()] {
+            assert_eq!(
+                fingerprint_trusted_ddl(ddl)?,
+                crate::database_definition::SCHEMA_SHA256
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn fingerprints_canonical_schema_inside_and_outside_tokio()
     -> Result<(), Box<dyn std::error::Error>> {
         let ddl = [

@@ -1,31 +1,20 @@
 use super::*;
 use crate::platform::admin_core::{AdministratorManagementContext, ManagementError};
-pub(super) fn account_routes<Store: AdministratorStore + 'static>(
-    router: Router<AdapterState<Store>>,
-) -> Router<AdapterState<Store>> {
+pub(super) fn account_routes(router: Router<AdapterState>) -> Router<AdapterState> {
     router.route(
         crate::platform::contracts::ADMIN_ACCOUNT_PATH,
-        post(account::<Store>),
+        post(account),
     )
 }
 
-async fn account<Store: AdministratorStore + 'static>(
-    State(state): State<AdapterState<Store>>,
-    request: Request,
-) -> Response {
+async fn account(State(state): State<AdapterState>, request: Request) -> Response {
     let context = match authorize(&state, request.headers(), request.uri(), request.method()).await
     {
         Ok(value) => value,
         Err(response) => return *response,
     };
     let id = context_id(&context);
-    let input = match input::<crate::platform::contracts::AdministratorAccountRequest>(
-        request,
-        &state.body_admission,
-        id.as_ref(),
-    )
-    .await
-    {
+    let input = match input(request, &state.body_admission, id.as_ref()).await {
         Ok(value) => value,
         Err(response) => return *response,
     };
@@ -43,22 +32,14 @@ async fn account<Store: AdministratorStore + 'static>(
     )
 }
 
-async fn authorize<Store: AdministratorStore + 'static>(
-    state: &AdapterState<Store>,
+async fn authorize(
+    state: &AdapterState,
     headers: &HeaderMap,
     uri: &Uri,
     method: &Method,
 ) -> Result<AdministratorManagementContext, Box<Response>> {
     let id = request_id(headers)?;
-    let identity = authenticate_request(
-        &state.service,
-        headers,
-        uri,
-        method,
-        &state.product_id,
-        state.policy,
-    )
-    .await?;
+    let identity = authenticate_request(&state.service, headers, uri, method, state.policy).await?;
     Ok(AdministratorManagementContext {
         identity,
         request_id: id.map(|id| id.to_string()),
@@ -73,11 +54,11 @@ fn context_id(context: &AdministratorManagementContext) -> Option<RequestId> {
         .map(|id| RequestId::new(id.clone()).expect("authorization validated request id"))
 }
 
-async fn input<T: serde::de::DeserializeOwned>(
+async fn input(
     request: Request,
     admission: &body::BodyAdmission,
     id: Option<&RequestId>,
-) -> Result<T, Box<Response>> {
+) -> Result<crate::platform::contracts::AdministratorAccountRequest, Box<Response>> {
     let bytes = admission
         .read(request, body::Scope::Management, true, id)
         .await?;
@@ -88,20 +69,14 @@ fn invalid(id: Option<&RequestId>) -> Response {
     error(StatusCode::BAD_REQUEST, "admin.invalid_request", false, id)
 }
 
-fn mutation_response<E: std::error::Error + Send + Sync + 'static>(
-    result: Result<(), ManagementError<E>>,
-    id: Option<&RequestId>,
-) -> Response {
+fn mutation_response(result: Result<(), ManagementError>, id: Option<&RequestId>) -> Response {
     match result {
         Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
         Err(failure) => management_error(failure, id),
     }
 }
 
-fn management_error<E: std::error::Error + Send + Sync + 'static>(
-    failure: ManagementError<E>,
-    id: Option<&RequestId>,
-) -> Response {
+fn management_error(failure: ManagementError, id: Option<&RequestId>) -> Response {
     let (status, code, retryable) = match failure {
         ManagementError::Unauthorized => (StatusCode::UNAUTHORIZED, "auth.session_required", false),
         ManagementError::Conflict => (StatusCode::CONFLICT, "admin.conflict", false),
